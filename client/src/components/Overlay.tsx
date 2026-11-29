@@ -22,7 +22,7 @@ function VoiceWidget({ s }: { s: OverlaySnapshot }) {
       <div className="ov-head">
         <Icon name="speaker" size={14} /> {s.channelName}
         {s.muted && <Icon name="micOff" size={14} className="ov-red" />}
-        {s.deafened && <Icon name="deaf" size={14} className="ov-red" />}
+        {s.deafened && <Icon name="headsetOff" size={14} className="ov-red" />}
       </div>
       {s.rec && <div className="ov-rec">● REC · {s.rec}</div>}
       {s.replay && <div className="ov-replay">⏪ Alt+F10 saves the last {s.replay}</div>}
@@ -31,7 +31,7 @@ function VoiceWidget({ s }: { s: OverlaySnapshot }) {
           {p.voiceAvatars && <Face name={x.name} avatar={x.avatar} speaking={x.speaking} size={24} />}
           <span className="ov-name">{x.name}</span>
           {x.screen && <span className="ov-live">LIVE</span>}
-          {x.deafened ? <Icon name="deaf" size={13} className="ov-red" /> : x.muted ? <Icon name="micOff" size={13} className="ov-red" /> : null}
+          {x.deafened ? <Icon name="headsetOff" size={13} className="ov-red" /> : x.muted ? <Icon name="micOff" size={13} className="ov-red" /> : null}
         </div>
       ))}
       {p.voiceMode === "speaking" && list.length === 0 && <div className="ov-empty small">Nobody talking</div>}

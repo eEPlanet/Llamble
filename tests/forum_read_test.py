@@ -79,4 +79,32 @@ assert f["tags"] == ["solved-ish"] and f["title"] == "Shield stutters on Wi-Fi"
 t = ok(requests.get(f"{B}/api/channels/{fid}/forum/{p1}", headers=H(X)))["post"]
 assert t["forum"]["title"] == "Shield stutters on Wi-Fi" and t["content"] == "every few minutes, on Wi-Fi"
 print("editing ok")
+
+# ---- categories: staff set them; each post can be in one; filter by one
+C = f"{B}/api/channels/{fid}/forum/categories"
+ok(requests.put(C, headers=H(W), json={"categories": [{"name": "Questions"}]}), 403)  # not staff
+cats = ok(requests.put(C, headers=H(A), json={"categories": [{"name": " Questions "}, {"name": "Builds"}, {"name": ""}]}))["categories"]
+assert [c["name"] for c in cats] == ["Questions", "Builds"], cats
+q, b = cats[0]["id"], cats[1]["id"]
+ok(requests.put(C, headers=H(A), json={"categories": [{"name": "A"}, {"name": "a"}]}), 400)
+pq = send(W, {"title": "How do I share?", "content": "?", "category": q})["id"]
+pb = send(X, {"title": "My setup", "content": "pics", "category": b})["id"]
+ok(requests.post(f"{B}/api/channels/{fid}/messages", headers=H(W), json={"title": "x", "content": "y", "category": "nope"}), 400)
+L = ok(requests.get(f"{B}/api/channels/{fid}/forum?category={q}", headers=H(X)))
+assert [p["id"] for p in L["posts"]] == [pq] and L["categories"] == cats and L["posts"][0]["forum"]["category_id"] == q
+assert len(ok(requests.get(f"{B}/api/channels/{fid}/forum", headers=H(X)))["posts"]) >= 4  # no category: all
+# the writer moves their post; staff can too; others can't
+ok(requests.patch(f"{B}/api/forum/{pq}", headers=H(W), json={"category": b}))
+assert {p["id"] for p in ok(requests.get(f"{B}/api/channels/{fid}/forum?category={b}", headers=H(X)))["posts"]} == {pq, pb}
+ok(requests.patch(f"{B}/api/forum/{pq}", headers=H(X), json={"category": q}), 403)
+ok(requests.patch(f"{B}/api/forum/{pq}", headers=H(A), json={"category": ""}))
+assert ok(requests.get(f"{B}/api/channels/{fid}/forum/{pq}", headers=H(X)))["post"]["forum"]["category_id"] is None
+# rename, reorder (ids kept), remove one: its posts stay, with no category
+cats2 = ok(requests.put(C, headers=H(A), json={"categories": [{"id": b, "name": "Builds and setups"}, {"id": "made-up", "name": "News"}]}))["categories"]
+assert [c["name"] for c in cats2] == ["Builds and setups", "News"] and cats2[0]["id"] == b and cats2[1]["id"] != "made-up"
+t = ok(requests.get(f"{B}/api/channels/{fid}/forum/{pb}", headers=H(X)))
+assert t["post"]["forum"]["category_id"] == b and t["categories"] == cats2
+ok(requests.put(C, headers=H(A), json={"categories": [{"id": cats2[1]["id"], "name": "News"}]}))
+assert ok(requests.get(f"{B}/api/channels/{fid}/forum/{pb}", headers=H(X)))["post"]["forum"]["category_id"] is None
+print("categories ok")
 print("FORUM READ OK")

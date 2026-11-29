@@ -17,7 +17,8 @@ import { Avatar, Icon, formatTime } from "./common";
 import { useIsPhone } from "../phone";
 import { block, report } from "../safety";
 
-type ForumParts = { thread_id: string | null; title: string; tags: string[]; quotes: string[]; best_reply_id: string | null };
+type ForumParts = { thread_id: string | null; title: string; tags: string[]; quotes: string[]; best_reply_id: string | null; category_id?: string | null };
+type Cat = { id: string; name: string };
 type FMsg = Message & { forum: ForumParts; likes: number; liked: boolean; reply_count?: number; last_activity?: number; following?: boolean; unread?: boolean };
 
 
@@ -80,16 +81,24 @@ function PostList({ channel, onColors }: { channel: Channel; onColors: () => voi
   const tick = useStore((s) => s.forumTick[channel.id] || 0);
   const [filter, setFilter] = useState("all");
   const [tag, setTag] = useState("");
-  const [data, setData] = useState<{ posts: FMsg[]; tags: string[] } | null>(null);
+  const [cat, setCat] = useState("");
+  const [data, setData] = useState<{ posts: FMsg[]; tags: string[]; categories: Cat[] } | null>(null);
   const [writing, setWriting] = useState(false);
+  const [editCats, setEditCats] = useState(false);
+  const staff = !!channel.guild_id && can(channel.guild_id, P.MANAGE_CHANNELS);
   useEffect(() => {
     const t = setTimeout(() => {
-      api(`/api/channels/${channel.id}/forum?filter=${filter}&tag=${encodeURIComponent(tag)}`)
-        .then(setData)
+      api(`/api/channels/${channel.id}/forum?filter=${filter}&tag=${encodeURIComponent(tag)}&category=${encodeURIComponent(cat)}`)
+        .then((d) => {
+          setData(d);
+          // the category was removed: show them all
+          if (cat && !d.categories.some((c: Cat) => c.id === cat)) setCat("");
+        })
         .catch((e) => toast(e.message, "error"));
     }, 120);
     return () => clearTimeout(t);
-  }, [channel.id, filter, tag, tick]);
+  }, [channel.id, filter, tag, cat, tick]);
+  const cats = data?.categories || [];
   return (
     <div className="forum-scroll">
       <header className="chat-header">
@@ -97,6 +106,11 @@ function PostList({ channel, onColors }: { channel: Channel; onColors: () => voi
         <span className="chat-title">{channel.name}</span>
         {channel.topic && <span className="chat-topic ellipsis">{channel.topic}</span>}
         <div className="grow" />
+        {staff && (
+          <button className={"btn small" + (editCats ? " primary" : "")} title="Set up this forum's categories" onClick={() => setEditCats(!editCats)}>
+            Categories
+          </button>
+        )}
         <button className="icon-btn" title="Colors" onClick={(e) => colorsMenu(e, channel, onColors)}>
           🎨
         </button>
@@ -118,7 +132,20 @@ function PostList({ channel, onColors }: { channel: Channel; onColors: () => voi
         </button>
       </header>
       <div className="forum-body">
-        {writing && <NewPost channel={channel} onDone={(pid) => (setWriting(false), pid && openForumPost(channel.id, pid))} />}
+        {editCats && <CategoryEditor channel={channel} cats={cats} onDone={(list) => (setEditCats(false), list && setData((d) => (d ? { ...d, categories: list } : d)))} />}
+        {writing && <NewPost channel={channel} cats={cats} startCat={cat} onDone={(pid) => (setWriting(false), pid && openForumPost(channel.id, pid))} />}
+        {cats.length > 0 && (
+          <div className="forum-cats" role="tablist" aria-label="Categories">
+            <button className={"forum-cat" + (!cat ? " on" : "")} onClick={() => setCat("")}>
+              All categories
+            </button>
+            {cats.map((c) => (
+              <button key={c.id} className={"forum-cat" + (cat === c.id ? " on" : "")} onClick={() => setCat(c.id)}>
+                {c.name}
+              </button>
+            ))}
+          </div>
+        )}
         <div className="forum-filters">
           {[
             ["all", "All"],
@@ -147,14 +174,14 @@ function PostList({ channel, onColors }: { channel: Channel; onColors: () => voi
             <p className="muted">{filter === "all" && !tag ? "No posts yet. Start one with New post." : filter === "unread" && !tag ? "You're all caught up." : "Nothing here."}</p>
           </div>
         ) : (
-          data.posts.map((p) => <PostCard key={p.id} p={p} onOpen={() => openForumPost(channel.id, p.id)} />)
+          data.posts.map((p) => <PostCard key={p.id} p={p} cat={!cat ? cats.find((c) => c.id === p.forum.category_id)?.name : undefined} onOpen={() => openForumPost(channel.id, p.id)} />)
         )}
       </div>
     </div>
   );
 }
 
-function PostCard({ p, onOpen }: { p: FMsg; onOpen: () => void }) {
+function PostCard({ p, cat, onOpen }: { p: FMsg; cat?: string; onOpen: () => void }) {
   const author = useStore((s) => s.users[p.author.id] || p.author);
   const pics = p.attachments.filter((a) => (a.mime.startsWith("image/") && a.mime !== "image/svg+xml") || a.mime.startsWith("video/"));
   const first = pics[0];
@@ -168,6 +195,7 @@ function PostCard({ p, onOpen }: { p: FMsg; onOpen: () => void }) {
           <span className="muted small">{when(p.created_at)}</span>
           {p.forum.best_reply_id && <span className="fc-badge solved">✓ Solved</span>}
           {p.unread && <span className="fc-badge new" title="New since you last looked">New</span>}
+          {cat && <span className="fc-badge cat">{cat}</span>}
         </div>
         <div className="fc-title">{p.forum.title}</div>
         {p.content && <div className="fc-preview muted">{p.content.slice(0, 200)}</div>}
@@ -220,8 +248,66 @@ function colorsMenu(e: React.MouseEvent, channel: Channel, changed: () => void) 
   openMenu(e, items);
 }
 
-function NewPost({ channel, onDone }: { channel: Channel; onDone: (pid?: string) => void }) {
+/** Staff: this forum's categories, in order. A removed one's posts stay, with no category. */
+function CategoryEditor({ channel, cats, onDone }: { channel: Channel; cats: Cat[]; onDone: (list?: Cat[]) => void }) {
+  const [rows, setRows] = useState<{ id?: string; name: string }[]>(() => (cats.length ? cats.map((c) => ({ ...c })) : [{ name: "" }]));
+  const [busy, setBusy] = useState(false);
+  const move = (i: number, d: number) => {
+    const j = i + d;
+    if (j < 0 || j >= rows.length) return;
+    const r = [...rows];
+    [r[i], r[j]] = [r[j], r[i]];
+    setRows(r);
+  };
+  const save = async () => {
+    setBusy(true);
+    try {
+      const r = await api(`/api/channels/${channel.id}/forum/categories`, { method: "PUT", body: { categories: rows.filter((x) => x.name.trim()) } });
+      toast("Categories saved");
+      onDone(r.categories);
+    } catch (e: any) {
+      toast(e.message, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="forum-card forum-cat-edit">
+      <div className="bold">Categories</div>
+      <p className="muted small">Like "Announcements", "Questions" or "Builds". Each post can be in one, and everyone can pick a category to see just its posts.</p>
+      {rows.map((r, i) => (
+        <div key={i} className="row gap forum-cat-row">
+          <input value={r.name} maxLength={40} placeholder="Category name" onChange={(e) => setRows(rows.map((x, k) => (k === i ? { ...x, name: e.target.value } : x)))} />
+          <button className="icon-btn small" title="Move up" disabled={i === 0} onClick={() => move(i, -1)}>
+            ↑
+          </button>
+          <button className="icon-btn small" title="Move down" disabled={i === rows.length - 1} onClick={() => move(i, 1)}>
+            ↓
+          </button>
+          <button className="btn small" onClick={() => setRows(rows.filter((_, k) => k !== i))}>
+            Remove
+          </button>
+        </div>
+      ))}
+      <div className="row gap">
+        <button className="btn small" disabled={rows.length >= 20} onClick={() => setRows([...rows, { name: "" }])}>
+          Add category
+        </button>
+        <span className="grow" />
+        <button className="btn small link" onClick={() => onDone()}>
+          Cancel
+        </button>
+        <button className="btn small primary" disabled={busy} onClick={save}>
+          Save
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function NewPost({ channel, cats, startCat, onDone }: { channel: Channel; cats: Cat[]; startCat: string; onDone: (pid?: string) => void }) {
   const [title, setTitle] = useState("");
+  const [category, setCategory] = useState(startCat);
   const [text, setText] = useState("");
   const [tags, setTags] = useState("");
   const [files, setFiles] = useState<File[]>([]);
@@ -234,7 +320,7 @@ function NewPost({ channel, onDone }: { channel: Channel; onDone: (pid?: string)
       const attachments = [];
       for (const f of files) attachments.push({ id: (await upload(f, f.name)).id, spoiler: false });
       const m = await api(`/api/channels/${channel.id}/messages`, {
-        body: { title, content: text, tags: tags.split(/[,\s]+/).filter(Boolean), attachments },
+        body: { title, content: text, tags: tags.split(/[,\s]+/).filter(Boolean), attachments, category: category || undefined },
       });
       onDone(m.id);
     } catch (err: any) {
@@ -245,6 +331,16 @@ function NewPost({ channel, onDone }: { channel: Channel; onDone: (pid?: string)
   };
   return (
     <form className="forum-card forum-new" onSubmit={send}>
+      {cats.length > 0 && (
+        <select value={category} onChange={(e) => setCategory(e.target.value)} aria-label="Category">
+          <option value="">No category</option>
+          {cats.map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.name}
+            </option>
+          ))}
+        </select>
+      )}
       <input placeholder="Title" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={200} autoFocus />
       <textarea placeholder="What's on your mind? (optional for a picture or video post)" value={text} onChange={(e) => setText(e.target.value)} rows={5} maxLength={4000} />
       <input placeholder="Tags (up to 5, separated by spaces)" value={tags} onChange={(e) => setTags(e.target.value)} />
@@ -293,13 +389,13 @@ function Thread({ channel, pid }: { channel: Channel; pid: string }) {
   const phone = useIsPhone();
   const focus = useForumNav((s) => s.focus[channel.id] || null);
   const flash = useForumNav((s) => s.flash);
-  const [data, setData] = useState<{ post: FMsg; replies: FMsg[] } | null>(null);
+  const [data, setData] = useState<{ post: FMsg; replies: FMsg[]; categories?: Cat[] } | null>(null);
   const [gone, setGone] = useState(false);
   const [replyTo, setReplyTo] = useState<string | null>(null);
   const [quotes, setQuotes] = useState<string[]>([]);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   // the card being edited: its text, and for the post its title and tags
-  const [editing, setEditing] = useState<{ id: string; text: string; title: string; tags: string; own: boolean } | null>(null);
+  const [editing, setEditing] = useState<{ id: string; text: string; title: string; tags: string; own: boolean; category: string } | null>(null);
   const bottom = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     api(`/api/channels/${channel.id}/forum/${pid}`)
@@ -363,7 +459,7 @@ function Thread({ channel, pid }: { channel: Channel; pid: string }) {
   const pickBest = (id: string | null) => api(`/api/forum/${pid}/best`, { method: "PUT", body: { reply_id: id } }).catch((e) => toast(e.message, "error"));
   const quote = (id: string) => (setQuotes((q) => (q.includes(id) ? q : [...q, id])), setTimeout(() => bottom.current?.focus(), 50));
   const jump = (id: string) => useForumNav.setState({ flash: id });
-  const startEdit = (m: FMsg, own: boolean) => setEditing({ id: m.id, text: m.content || "", title: m.forum.title || "", tags: (m.forum.tags || []).join(", "), own });
+  const startEdit = (m: FMsg, own: boolean) => setEditing({ id: m.id, text: m.content || "", title: m.forum.title || "", tags: (m.forum.tags || []).join(", "), own, category: m.forum.category_id || "" });
   const saveEdit = async () => {
     if (!editing) return;
     const m = byId[editing.id];
@@ -375,7 +471,8 @@ function Thread({ channel, pid }: { channel: Channel; pid: string }) {
       if (editing.id === pid) {
         const tags = editing.tags.split(",").map((t) => t.trim()).filter(Boolean);
         if (!editing.title.trim()) return toast("A post needs a title", "error");
-        if (editing.title.trim() !== post.forum.title || tags.join(",") !== post.forum.tags.join(",")) await api(`/api/forum/${pid}`, { method: "PATCH", body: { title: editing.title, tags } });
+        if (editing.title.trim() !== post.forum.title || tags.join(",") !== post.forum.tags.join(",") || editing.category !== (post.forum.category_id || ""))
+          await api(`/api/forum/${pid}`, { method: "PATCH", body: { title: editing.title, tags, category: editing.category } });
       }
       setEditing(null);
       api(`/api/channels/${channel.id}/forum/${pid}`).then(setData).catch(() => {});
@@ -389,7 +486,7 @@ function Thread({ channel, pid }: { channel: Channel; pid: string }) {
     const items: any[] = [{ label: "Copy link", onClick: () => (navigator.clipboard.writeText(`llamble://forum/${channel.id}/${pid}/${m.id}`), toast("Link copied")) }];
     // your own words; staff can fix a post's title and tags
     if (mine) items.push({ label: m.id === pid ? "Edit post" : "Edit reply", onClick: () => startEdit(m, true) });
-    else if (m.id === pid && staff) items.push({ label: "Edit title and tags", onClick: () => startEdit(m, false) });
+    else if (m.id === pid && staff) items.push({ label: data.categories?.length ? "Edit title, tags and category" : "Edit title and tags", onClick: () => startEdit(m, false) });
     if (m.id !== pid && canPickBest) items.push(post.forum.best_reply_id === m.id ? { label: "Remove best answer", onClick: () => pickBest(null) } : { label: "Mark as best answer", onClick: () => pickBest(m.id) });
     if (mine || staff)
       items.push({
@@ -447,6 +544,9 @@ function Thread({ channel, pid }: { channel: Channel; pid: string }) {
             {m.edited_at ? " (edited)" : ""}
           </span>
           {post.forum.best_reply_id === m.id && <span className="fc-badge solved">✓ Best answer</span>}
+          {isPost && m.forum.category_id && data.categories?.find((c) => c.id === m.forum.category_id) && (
+            <span className="fc-badge cat">{data.categories.find((c) => c.id === m.forum.category_id)!.name}</span>
+          )}
           <span className="grow" />
           <button className="icon-btn small" title="More" onClick={(e) => menu(e, m)}>
             ⋯
@@ -454,6 +554,16 @@ function Thread({ channel, pid }: { channel: Channel; pid: string }) {
         </div>
         {editing?.id === m.id ? (
           <div className="fc-edit">
+            {isPost && !!data.categories?.length && (
+              <select value={editing.category} onChange={(e) => setEditing({ ...editing, category: e.target.value })} aria-label="Category">
+                <option value="">No category</option>
+                {data.categories.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            )}
             {isPost && <input className="fc-edit-title" value={editing.title} maxLength={200} placeholder="Title" onChange={(e) => setEditing({ ...editing, title: e.target.value })} />}
             {editing.own && (
               <textarea

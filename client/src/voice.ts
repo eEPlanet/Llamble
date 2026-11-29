@@ -34,6 +34,8 @@ export interface VoiceUI {
   held: boolean;
   /** "Mute people": everyone else's voice is silenced for me (shows and movies still play) */
   peopleMuted: boolean;
+  /** every shared screen's sound off, just for me (until I turn it back on or leave) */
+  screensMuted: boolean;
   /** "Friends only": I hear only my friends here, and only they hear my voice (my screen and
    * camera still go to everyone) */
   friendsOnly: boolean;
@@ -59,7 +61,8 @@ export const useVoice = create<VoiceUI>(() => ({
   canSpeak: true,
   held: false,
   peopleMuted: false,
-  friendsOnly: false,
+  screensMuted: false,
+  friendsOnly: localStorage.getItem("llamble.friendsOnly") === "1",
   canVideo: true,
   error: null,
   version: 0,
@@ -397,12 +400,44 @@ function voiceVolume(uid: string): number {
   return userVolume(uid);
 }
 
-/** Set everyone's voice volume from my choices (screen-share sound follows their volume only). */
+/** A shared screen's own sound, just for me: its volume (0..1) and mute, apart from the
+ * person's voice (remembered on this device). */
+export function screenVolume(uid: string): number {
+  const v = Number(prefs.get("svol." + uid, "1"));
+  return Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 1;
+}
+export function screenMuted(uid: string): boolean {
+  return prefs.get("smute." + uid, "") === "1";
+}
+function screenLevel(uid: string): number {
+  return vget().screensMuted || screenMuted(uid) ? 0 : screenVolume(uid);
+}
+export function setScreenVolume(uid: string, v: number) {
+  v = Math.max(0, Math.min(1, v));
+  prefs.set("svol." + uid, String(v));
+  // turning it up un-mutes it
+  if (v > 0 && screenMuted(uid)) prefs.set("smute." + uid, "");
+  applyVolumes();
+  bump();
+}
+export function setScreenMuted(uid: string, on: boolean) {
+  prefs.set("smute." + uid, on ? "1" : "");
+  applyVolumes();
+  bump();
+}
+/** "Mute all screens" in a room: every shared screen's sound off for me. */
+export function setScreensMuted(on: boolean) {
+  vset({ screensMuted: on });
+  applyVolumes();
+  bump();
+}
+
+/** Set everyone's voice and screen sound volume from my choices. */
 function applyVolumes() {
   for (const p of room?.remoteParticipants.values() || []) {
     try {
       p.setVolume(voiceVolume(p.identity), Track.Source.Microphone);
-      p.setVolume(userVolume(p.identity), Track.Source.ScreenShareAudio);
+      p.setVolume(screenLevel(p.identity), Track.Source.ScreenShareAudio);
     } catch {}
   }
 }
@@ -440,10 +475,11 @@ export function setPeopleMuted(on: boolean) {
 
 /** "Friends only": hear only friends, and only friends hear my voice. */
 export function setFriendsOnly(on: boolean) {
+  localStorage.setItem("llamble.friendsOnly", on ? "1" : "0");
   vset({ friendsOnly: on, peopleMuted: on ? false : vget().peopleMuted });
   applyVolumes();
   applyListeners();
-  syncServerState();
+  if (room) syncServerState();
 }
 
 export function setUserVolume(uid: string, v: number) {
@@ -470,22 +506,24 @@ function syncServerState() {
   api("/api/voice/state", { method: "PATCH", body: { muted: s.muted || !s.canSpeak, deafened: s.deafened, video: s.camera, screen: s.screen, friends_only: s.friendsOnly } }).catch(() => {});
 }
 
+/** Headphones off ("silent"): nobody's voice, but shared screens and movies keep their sound. */
 function applyDeafen() {
   const deaf = vget().deafened;
-  audioBox.querySelectorAll("audio").forEach((a) => ((a as HTMLAudioElement).muted = deaf));
+  audioBox.querySelectorAll("audio").forEach((a) => ((a as HTMLAudioElement).muted = deaf && (a as HTMLAudioElement).dataset.share !== "1"));
 }
 
 function attachAudio(track: RemoteTrack, p: RemoteParticipant) {
   if (track.kind !== Track.Kind.Audio) return;
   const el = track.attach() as HTMLAudioElement;
   el.dataset.uid = p.identity;
-  el.muted = vget().deafened;
+  if (track.source === Track.Source.ScreenShareAudio) el.dataset.share = "1";
+  el.muted = vget().deafened && track.source !== Track.Source.ScreenShareAudio;
   const out = prefs.get("audioOutput");
   if (out && "setSinkId" in el) (el as any).setSinkId(out).catch(() => {});
   audioBox.appendChild(el);
   try {
     const share = track.source === Track.Source.ScreenShareAudio;
-    p.setVolume(share ? userVolume(p.identity) : voiceVolume(p.identity), share ? Track.Source.ScreenShareAudio : Track.Source.Microphone);
+    p.setVolume(share ? screenLevel(p.identity) : voiceVolume(p.identity), share ? Track.Source.ScreenShareAudio : Track.Source.Microphone);
   } catch (e) {
     console.warn("volume", e); // never let a volume setting stop you hearing someone
   }
@@ -545,10 +583,11 @@ async function connect(channelId: string, rejoining: boolean) {
   // a call (DM or party) starts like a phone call: your mic on and their sound on, whatever
   // mute you last left a server voice room with
   const kind = useStore.getState().channels[channelId]?.kind;
-  if (!rejoining && (kind === "dm" || kind === "party") && (vget().muted || vget().deafened)) {
-    vset({ muted: false, deafened: false });
+  if (!rejoining && (kind === "dm" || kind === "party") && (vget().muted || vget().deafened || vget().friendsOnly)) {
+    vset({ muted: false, deafened: false, friendsOnly: false });
     localStorage.setItem("llamble.muted", "0");
     localStorage.setItem("llamble.deafened", "0");
+    localStorage.setItem("llamble.friendsOnly", "0");
   }
   vset({ channelId, status: rejoining ? "reconnecting" : "connecting", error: null, camera: false, screen: false, speaking: [] });
   await refreshDevices();
@@ -726,7 +765,7 @@ export async function leaveVoice(notify = true) {
   audioBox.innerHTML = "";
   stopSpeaking();
   localSpeaking = false;
-  vset({ channelId: null, status: "idle", camera: false, screen: false, speaking: [], held: false, peopleMuted: false, friendsOnly: false });
+  vset({ channelId: null, status: "idle", camera: false, screen: false, speaking: [], held: false, peopleMuted: false, screensMuted: false });
   stopPtt();
   if (r) {
     await r.disconnect();

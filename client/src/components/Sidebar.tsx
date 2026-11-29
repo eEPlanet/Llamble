@@ -12,7 +12,7 @@ import { can, canInvite, channelSort, currentChannelId, homeOf, isMessages, isUn
 import { P, type Channel } from "../types";
 import { copy, openMenu, openModal, toggleCollapsed, toast, useUI } from "../ui";
 import { canShareScreen, joinVoice, leaveVoice, stopScreenShare, toggleCamera, toggleDeafen, toggleMute, setUserMuted, setUserVolume, userMuted, useVoice } from "../voice";
-import { HearButton } from "./HearButton";
+import { FriendsButton } from "./FriendsButton";
 import { Avatar, BotTag, Icon } from "./common";
 import { markGuildRead } from "./Shell";
 import { FriendsSidebar, PartiesSidebar } from "./Friends";
@@ -400,9 +400,9 @@ function ChannelRow({ ch }: { ch: Channel }) {
               {v.screen && <span className="live-tag">LIVE</span>}
               {v.video && <Icon name="video" size={14} />}
               {v.muted && <Icon name="micOff" size={14} className="red" />}
-              {v.deafened && <Icon name="deaf" size={14} className="red" />}
+              {v.deafened && <Icon name="headsetOff" size={14} className="red" />}
               {v.friends_only && (
-                <span title="Friends only: only their friends hear them" className="vu-mark">
+                <span title="Just friends: only their friends hear them" className="vu-mark">
                   <Icon name="usersHeart" size={14} className="green" />
                 </span>
               )}
@@ -803,10 +803,10 @@ function UserPanel() {
       <button className={"icon-btn" + (v.muted ? " red" : "")} title={v.muted ? "Unmute (Ctrl+Shift+M)" : "Mute (Ctrl+Shift+M)"} onClick={toggleMute}>
         <Icon name={v.muted ? "micOff" : "mic"} size={18} />
       </button>
-      {v.channelId && <HearButton />}
-      <button className={"icon-btn" + (v.deafened ? " red" : "")} title={v.deafened ? "Undeafen (Ctrl+Shift+D)" : "Deafen (Ctrl+Shift+D)"} onClick={toggleDeafen}>
-        <Icon name={v.deafened ? "deaf" : "headphones"} size={18} />
+      <button className={"icon-btn" + (v.deafened ? " red" : "")} title={v.deafened ? "Silent is on: you hear nobody and nobody hears you (Ctrl+Shift+D)" : "Silent: mic off and hear nobody (Ctrl+Shift+D)"} onClick={toggleDeafen}>
+        <Icon name={v.deafened ? "headsetOff" : "headset"} size={18} />
       </button>
+      <FriendsButton />
       <button className="icon-btn" title="User Settings" onClick={() => openModal({ kind: "userSettings" })}>
         <Icon name="gear" size={18} />
       </button>

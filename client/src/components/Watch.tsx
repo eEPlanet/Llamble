@@ -9,8 +9,8 @@ import { useIsPhone } from "../phone";
 import { P } from "../types";
 import type { Channel } from "../types";
 import { toast } from "../ui";
-import { joinVoice, leaveVoice, needVideo, participants, setFriendsOnly, setPeopleMuted, toggleDeafen, toggleMute, useVoice } from "../voice";
-import { HearButton } from "./HearButton";
+import { joinVoice, leaveVoice, needVideo, participants, screenVolume, setScreenMuted, setScreenVolume, toggleDeafen, toggleMute, useVoice } from "../voice";
+import { FriendsButton } from "./FriendsButton";
 import { goOnline } from "../viewing";
 import { canStreamFromDevice, loadWatch, startDeviceStream, stopDeviceStream, targetMs, useMyStream, useWatch, watchAction, type WatchItem, type WatchState } from "../watch";
 import { ChatView } from "./ChatView";
@@ -112,13 +112,13 @@ export function WatchView({ channel }: { channel: Channel }) {
           <>
             <Player cid={cid} st={st} full={full} onFull={toggleFull} fullChat={fullChat} onFullChat={() => setFullChat(!fullChat)} />
             <div className="call-controls watch-call">
-              <button className={"call-btn" + (v.muted ? " off" : "")} onClick={toggleMute} title="Mute" disabled={!v.canSpeak}>
+              <button className={"call-btn" + (v.muted ? " off" : "")} onClick={toggleMute} title={v.muted ? "Mic off: click to talk" : "Mute your mic"} disabled={!v.canSpeak}>
                 <Icon name={v.muted ? "micOff" : "mic"} size={22} />
               </button>
-              <button className={"call-btn" + (v.deafened ? " off" : "")} onClick={toggleDeafen} title="Deafen">
-                <Icon name={v.deafened ? "deaf" : "headphones"} size={22} />
+              <button className={"call-btn" + (v.deafened ? " off" : "")} onClick={toggleDeafen} title={v.deafened ? "Silent is on: you hear nobody and nobody hears you (movies and shared screens keep playing)" : "Silent: mic off and hear nobody (movies and shared screens keep playing)"}>
+                <Icon name={v.deafened ? "headsetOff" : "headset"} size={22} />
               </button>
-              <HearButton call />
+              <FriendsButton call />
               <button className="call-btn hang" onClick={() => leaveVoice()} title="Disconnect">
                 <Icon name="phoneOff" size={22} />
               </button>
@@ -173,18 +173,35 @@ function Player({ cid, st, full, onFull, fullChat, onFullChat }: { cid: string; 
   const item = now?.item;
   const mayRun = !!item && (item.added_by === me || st.run);
   const users = useStore((s) => s.users);
-  const [vol, setVol] = useState(() => Number(localStorage.getItem("llamble.watchVol") ?? "1"));
-  useEffect(() => localStorage.setItem("llamble.watchVol", String(vol)), [vol]);
+  const [rawVol, setVol] = useState(() => Number(localStorage.getItem("llamble.watchVol") ?? "1"));
+  useEffect(() => localStorage.setItem("llamble.watchVol", String(rawVol)), [rawVol]);
+  // the movie's mute (just for you), apart from its volume
+  const [quiet, setQuiet] = useState(() => localStorage.getItem("llamble.watchMuted") === "1");
+  useEffect(() => localStorage.setItem("llamble.watchMuted", quiet ? "1" : "0"), [quiet]);
+  const vol = quiet ? 0 : rawVol;
   // phones: one row of controls; volume and mute choices sit behind "⋯"
   const phone = useIsPhone();
   const [more, setMore] = useState(false);
   const extras = (
     <>
-      <label className="watch-vol" title="Volume (just for you)">
-        🔊
-        <input type="range" min={0} max={1} step={0.05} value={vol} onChange={(e) => setVol(Number(e.target.value))} />
-      </label>
-      <MuteChoices />
+      <span className={"watch-vol" + (quiet ? " off" : "")}>
+        <button className="icon-btn" title={quiet ? "The movie's sound is off: click to hear it" : "Mute the movie (just for you)"} aria-label={quiet ? "Movie sound off" : "Movie sound on"} onClick={() => setQuiet(!quiet)}>
+          <Icon name={quiet ? "speakerOff" : "speaker"} size={18} />
+        </button>
+        <input
+          type="range"
+          min={0}
+          max={1}
+          step={0.05}
+          value={vol}
+          title="The movie's volume, just for you"
+          aria-label="Movie volume"
+          onChange={(e) => {
+            setVol(Number(e.target.value));
+            setQuiet(Number(e.target.value) === 0);
+          }}
+        />
+      </span>
     </>
   );
 
@@ -312,28 +329,6 @@ function SeekButton({ cid, itemId, dir, onSeek }: { cid: string; itemId: string;
 }
 
 /** Mute everyone else, or hear only friends (and only friends hear you): for whoever picks it. */
-function MuteChoices() {
-  const v = useVoice();
-  return (
-    <>
-      <button
-        className={"btn small" + (v.peopleMuted ? " red" : "")}
-        onClick={() => setPeopleMuted(!v.peopleMuted)}
-        title="Silence everyone else's voices for you (the movie keeps playing)"
-      >
-        🔇 {v.peopleMuted ? "Everyone muted" : "Mute everyone"}
-      </button>
-      <button
-        className={"btn small" + (v.friendsOnly ? " green" : "")}
-        onClick={() => setFriendsOnly(!v.friendsOnly)}
-        title="Hear only your friends, and only they hear you"
-      >
-        💚 {v.friendsOnly ? "Friends only: on" : "Friends only"}
-      </button>
-    </>
-  );
-}
-
 /** Held late joiners: ask to talk. Whoever runs what's playing: let them talk. */
 function TalkRequests({ cid, st, mayRun }: { cid: string; st: WatchState; mayRun: boolean }) {
   const me = useMe();
@@ -949,7 +944,10 @@ function TheirStream({ item, vol }: { item: WatchItem; vol: number }) {
   }, [track]);
   useEffect(() => {
     if (ref.current) ref.current.volume = vol;
-  }, [vol]);
+    // the stream's sound plays through the call: the movie's volume and mute set it
+    setScreenVolume(item.src, vol || screenVolume(item.src));
+    setScreenMuted(item.src, vol === 0);
+  }, [vol, item.src]);
   return (
     <>
       <video ref={ref} className="watch-video" playsInline autoPlay muted={false} />

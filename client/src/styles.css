@@ -1707,7 +1707,7 @@ body.pop-body > .pop { height: 100vh; }
 
 /* who you hear, and per-person volume */
 .icon-btn.green { color: var(--green) !important; }
-.call-btn.friends { background: var(--green); color: #fff; }
+.call-btn.friends, .call-controls .call-btn.friends:hover:not(:disabled) { background: var(--green); color: #fff; }
 .vu-mark { display: inline-flex; }
 .green { color: var(--green); }
 .ctx-volume { display: block; padding: 6px 8px; min-width: 220px; }
@@ -1928,3 +1928,21 @@ body.pop-body > .pop { height: 100vh; }
 .fc-edit { display: flex; flex-direction: column; gap: 8px; margin: 6px 0; }
 .fc-edit input, .fc-edit textarea { width: 100%; box-sizing: border-box; }
 .fc-edit-title { font-size: 18px; font-weight: 700; }
+
+/* Forum categories */
+.forum-cats { display: flex; flex-wrap: wrap; gap: 4px; padding: 3px; border-radius: 12px; background: rgba(0, 0, 0, 0.22); margin: 0 0 10px; width: fit-content; max-width: 100%; }
+.forum-cat { border: 0; background: none; color: inherit; cursor: pointer; font-size: 13px; font-weight: 700; padding: 6px 12px; border-radius: 9px; opacity: 0.75; }
+.forum-cat:hover { opacity: 1; background: rgba(127, 127, 127, 0.15); }
+.forum-cat.on { opacity: 1; background: #3f84eb; color: #fff; }
+.fc-badge.cat { background: rgba(63, 132, 235, 0.18); color: #8cc3ff; border-radius: 6px; padding: 1px 8px; font-size: 12px; font-weight: 600; }
+.forum-cat-edit { display: flex; flex-direction: column; gap: 8px; }
+.forum-cat-row input { flex: 1; min-width: 0; }
+.forum-new select, .fc-edit select { width: fit-content; min-width: 200px; }
+
+/* a shared screen's own sound (volume and mute, just for you) */
+.tile-sound { position: absolute; left: 8px; bottom: 34px; display: flex; align-items: center; gap: 6px; padding: 3px 8px 3px 4px; border-radius: 16px; background: rgba(0, 0, 0, 0.55); opacity: 0; transition: opacity 0.15s; }
+.tile:hover .tile-sound, .tile-sound.off, .tile-sound:focus-within { opacity: 1; }
+.tile-sound.off .icon-btn { color: var(--red); }
+.tile-sound input { width: 90px; }
+@media (hover: none) { .tile-sound { opacity: 1; } }
+.watch-vol.off .icon-btn { color: var(--red); }

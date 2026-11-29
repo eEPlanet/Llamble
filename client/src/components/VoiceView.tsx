@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { HearButton } from "./HearButton";
+import { FriendsButton } from "./FriendsButton";
 import { Track, type Participant } from "livekit-client";
 import { isUnread, memberName, useStore } from "../store";
 import { ChatView } from "./ChatView";
@@ -35,6 +35,11 @@ import {
   useVoice,
   type ShareQuality,
   cameraFacing,
+  screenMuted,
+  screenVolume,
+  setScreenMuted,
+  setScreenVolume,
+  setScreensMuted,
 } from "../voice";
 import { Avatar, Icon } from "./common";
 import { SoundboardPanel, SoundboardTicker } from "./Soundboard";
@@ -364,18 +369,19 @@ function VoiceRoom({ channel, chat, onChat }: { channel: Channel; chat: boolean;
         <button
           className={"call-btn" + (v.muted ? " off" : "")}
           onClick={toggleMute}
-          title="Mute"
+          title={v.muted ? "Mic off: click to talk" : "Mute your mic"}
         >
           <Icon name={v.muted ? "micOff" : "mic"} size={22} />
         </button>
         <button
           className={"call-btn" + (v.deafened ? " off" : "")}
           onClick={toggleDeafen}
-          title="Deafen"
+          title={v.deafened ? "Silent is on: you hear nobody and nobody hears you (movies and shared screens keep playing)" : "Silent: mic off and hear nobody (movies and shared screens keep playing)"}
         >
-          <Icon name={v.deafened ? "deaf" : "headphones"} size={22} />
+          <Icon name={v.deafened ? "headsetOff" : "headset"} size={22} />
         </button>
-        <HearButton call />
+        <FriendsButton call />
+        <ScreensButton />
         <button
           className="call-btn hang"
           onClick={() => leaveVoice()}
@@ -385,6 +391,25 @@ function VoiceRoom({ channel, chat, onChat }: { channel: Channel; chat: boolean;
         </button>
       </div>
     </div>
+  );
+}
+
+/** "Mute all screens": shows while someone's screen with sound is shared. */
+function ScreensButton() {
+  useVoice((s) => s.version);
+  const off = useVoice((s) => s.screensMuted);
+  const r = getRoom();
+  const any = !!r && [...r.remoteParticipants.values()].some((p) => !!p.getTrackPublication(Track.Source.ScreenShareAudio));
+  if (!any && !off) return null;
+  return (
+    <button
+      className={"call-btn" + (off ? " off" : "")}
+      onClick={() => setScreensMuted(!off)}
+      title={off ? "All screens are muted: click to hear them again" : "Mute all screens (their sound, just for you)"}
+      aria-label={off ? "Screens muted" : "Mute all screens"}
+    >
+      <Icon name={off ? "screenMute" : "screen"} size={22} />
+    </button>
   );
 }
 
@@ -443,6 +468,9 @@ export function Tile({
     e.stopPropagation();
     videoRef.current?.requestFullscreen?.();
   };
+  // someone else's screen with sound: its own volume and mute, just for me
+  const screenSound = isScreen && !local && !!spec.participant.getTrackPublication(Track.Source.ScreenShareAudio);
+  const allScreensOff = useVoice((s) => s.screensMuted);
   return (
     <div
       className={
@@ -488,6 +516,32 @@ export function Tile({
         {memberName(guildId, user)}
         {isScreen ? "'s screen" : ""}
       </div>
+      {screenSound && track && !hidden && (
+        <div className={"tile-sound" + (screenMuted(id) || allScreensOff ? " off" : "")} onClick={(e) => e.stopPropagation()}>
+          <button
+            className="icon-btn"
+            title={allScreensOff ? "All screens are muted (turn them back on with the screen button below)" : screenMuted(id) ? "Turn this screen's sound on" : "Mute this screen's sound"}
+            aria-label={screenMuted(id) || allScreensOff ? "Screen sound off" : "Screen sound on"}
+            onClick={() => (allScreensOff ? setScreensMuted(false) : setScreenMuted(id, !screenMuted(id)))}
+          >
+            <Icon name={screenMuted(id) || allScreensOff ? "speakerOff" : "speaker"} size={16} />
+          </button>
+          <input
+            type="range"
+            min={0}
+            max={1}
+            step={0.05}
+            value={screenMuted(id) || allScreensOff ? 0 : screenVolume(id)}
+            title="This screen's volume, just for you"
+            aria-label="Screen volume"
+            onChange={(e) => {
+              if (allScreensOff) setScreensMuted(false);
+              setScreenVolume(id, Number(e.target.value));
+              if (Number(e.target.value) === 0) setScreenMuted(id, true);
+            }}
+          />
+        </div>
+      )}
       {hidden && !isScreen && (
         <button
           className="tile-show btn small"

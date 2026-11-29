@@ -85,6 +85,8 @@ pub struct CreateMsg {
     pub thread_id: Option<String>,
     #[serde(default)]
     pub quotes: Vec<String>,
+    /// forum spaces: a new post's category (one the forum's staff set up)
+    pub category: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -187,7 +189,7 @@ pub async fn create_message(State(state): State<Shared>, auth: AuthUser, Path(ci
         if req.voice.is_some() {
             return Err(AppError::bad("voice messages aren't for forums"));
         }
-        let f = crate::api::forum::ForumIn { title: req.title.clone(), tags: req.tags.clone(), thread_id: req.thread_id.clone(), quotes: req.quotes.clone() };
+        let f = crate::api::forum::ForumIn { title: req.title.clone(), tags: req.tags.clone(), thread_id: req.thread_id.clone(), quotes: req.quotes.clone(), category: req.category.clone() };
         Some(crate::api::forum::check(&state, &ch, f, &reply_to).await?)
     } else {
         None

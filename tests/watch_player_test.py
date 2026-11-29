@@ -1,6 +1,6 @@
 # The Watch Party player in a browser, in a real room (needs a real LiveKit: LLAMBLE_LIVEKIT_BIN).
 # - Back/forward 15 seconds, and holding the button keeps going
-# - "Mute everyone" and "Friends only" buttons under the player
+# - Mic, headphones (Silent: hear nobody, the movie keeps its sound) and Just friends under the player
 # - Full screen: the bar fades after a few seconds, comes back on a move; chat opens over the
 #   movie; Esc leaves full screen
 # - Coming back to a playing movie: the picture plays (not a black frame)
@@ -86,14 +86,29 @@ with sync_playwright() as p:
     wait(lambda: room_pos() > before + 40_000, 10, "hold to fast forward")
     print("back/forward 15 s, and hold to keep going")
 
-    # the two mute choices under the player
-    pg.click(".watch-controls button:has-text('Mute everyone')")
-    pg.wait_for_selector(".watch-controls button.red:has-text('Everyone muted')")
-    pg.click(".watch-controls button:has-text('Friends only')")
-    pg.wait_for_selector(".watch-controls button.green:has-text('Friends only: on')")
-    assert pg.locator(".watch-controls button.red").count() == 0, "picking one turns the other off"
-    pg.click(".watch-controls button:has-text('Friends only: on')")
-    print("mute everyone / friends only buttons")
+    # mic, headphones (Silent) and Just friends, side by side under the player
+    bar = ".watch-call"
+    assert [pg.locator(f"{bar} .call-btn").nth(i).get_attribute("title")[:4] for i in range(3)] == ["Mute", "Sile", "Just"]
+    pg.click(f"{bar} .call-btn[title^='Silent']"); pg.wait_for_timeout(500)
+    assert pg.locator(f"{bar} .call-btn.off[title^='Silent is on']").count()
+    assert pg.evaluate("() => { const v = document.querySelector('video.watch-video'); return !v.muted && !v.paused }"), "the movie keeps playing"
+    pg.click(f"{bar} .call-btn[title^='Silent is on']"); pg.wait_for_timeout(300)
+    pg.click(f"{bar} button[aria-label='Just friends: off']"); pg.wait_for_timeout(500)
+    assert pg.locator(f"{bar} .call-btn.friends[aria-label='Just friends: on']").count()
+    pg.wait_for_selector(".voice-user [title^='Just friends']", timeout=10000)  # everyone sees the mark
+    pg.locator(bar).screenshot(path="/tmp/voice-modes.png")
+    pg.click(f"{bar} button[aria-label='Just friends: on']"); pg.wait_for_timeout(300)
+    print("mic, Silent and Just friends under the player")
+    # the movie's own mute and volume (just for me)
+    vol = lambda: pg.evaluate("() => document.querySelector('video.watch-video').volume")
+    pg.click(".watch-vol button[aria-label='Movie sound on']"); pg.wait_for_timeout(300)
+    assert vol() == 0 and pg.locator(".watch-vol.off").count()
+    pg.click(".watch-vol button[aria-label='Movie sound off']"); pg.wait_for_timeout(300)
+    assert vol() == 1
+    pg.locator(".watch-vol input").fill("0.5"); pg.wait_for_timeout(300)
+    assert vol() == 0.5
+    pg.locator(".watch-vol input").fill("1"); pg.wait_for_timeout(200)
+    print("the movie's mute and volume")
 
     # Next: the next movie starts by itself, picture and all (no pause/play needed)
     ok(requests.post(f"{B}/api/channels/{cid}/watch/queue", headers=H, json={"kind": "library", "src": up2["id"]}))

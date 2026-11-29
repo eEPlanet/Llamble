@@ -64,9 +64,10 @@ with sync_playwright() as p:
     print("three people in the room, everyone hears everyone")
 
     A = pages["alex"]
-    A.click("button[aria-label^='Who you hear']")
+    # one click on the friends button (with the mic and headphones); both copies light up
+    A.click(".user-panel button[aria-label='Just friends: off']")
+    A.wait_for_selector(".user-panel button.green[aria-label='Just friends: on']")
     A.wait_for_timeout(300); A.screenshot(path="/tmp/shots/fo-menu.png")
-    A.click(".ctx-menu >> text=Friends only")
     # Cara loses Alex's voice; Ben keeps it
     pages["cara"].wait_for_function(f"(a) => !({GETS_VOICE})(a)", arg=[ids["alex"]], timeout=30000, polling=500)
     time.sleep(2)
@@ -76,7 +77,7 @@ with sync_playwright() as p:
     assert A.evaluate(VOICE_VOL, [ids["ben"]]) == 1, A.evaluate(VOICE_VOL, [ids["ben"]])
     # everyone sees the mark on Alex
     for pg in pages.values():
-        pg.wait_for_selector(".voice-user:has-text('alex') [title^='Friends only']", timeout=10000)
+        pg.wait_for_selector(".voice-user:has-text('alex') [title^='Just friends']", timeout=10000)
     A.screenshot(path="/tmp/shots/fo-alex.png"); pages["cara"].screenshot(path="/tmp/shots/fo-cara.png")
     print("friends only: Cara can't get Alex's voice, Ben can; Alex hears only Ben; everyone sees the mark")
 
@@ -103,11 +104,11 @@ with sync_playwright() as p:
     print("volume menu: shows %, Mute and Unmute just for you")
 
     # back to everyone
-    A.click("button[aria-label^='Friends only']")
-    A.click(".ctx-menu >> text=Hear everyone")
+    A.click(".user-panel button[aria-label='Just friends: on']")
     pages["cara"].wait_for_function(GETS_VOICE, arg=[ids["alex"]], timeout=30000, polling=500)
     assert A.evaluate(VOICE_VOL, [ids["cara"]]) == 1
-    pages["cara"].wait_for_function("(a) => !document.querySelector(\".voice-user [title^='Friends only']\")", arg=None, timeout=10000)
+    pages["cara"].wait_for_function("(a) => !document.querySelector(\".voice-user [title^='Just friends']\")", arg=None, timeout=10000)
+    assert A.evaluate("() => localStorage.getItem('llamble.friendsOnly')") == "0"
     print("hear everyone again: Cara gets Alex's voice back")
     br.close()
 print("OK friends only")

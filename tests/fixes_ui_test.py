@@ -119,5 +119,36 @@ with sync_playwright() as p:
     pg.locator(".is-post button[title='More']").click(); pg.wait_for_timeout(300)
     assert not pg.locator(".menu >> text=Edit post").count() and pg.locator("text=Edit title and tags").count(), "staff can fix titles, not words"
     print("editing: own post text and title; staff only title and tags on others'")
+
+    # ---- categories: staff set them up, posts pick one, everyone filters by them
+    pg.click(".forum button[title='All posts']"); pg.wait_for_timeout(1000)
+    pg.click(".forum button:has-text('Categories')"); pg.wait_for_timeout(400)
+    rows = pg.locator(".forum-cat-edit .forum-cat-row input")
+    rows.nth(0).fill("Questions")
+    pg.click(".forum-cat-edit button:has-text('Add category')"); rows.nth(1).fill("Builds")
+    pg.click(".forum-cat-edit button:has-text('Save')"); pg.wait_for_timeout(1000)
+    assert pg.locator(".forum-cat").all_inner_texts() == ["All categories", "Questions", "Builds"], pg.locator(".forum-cat").all_inner_texts()
+    pg.click(".forum button:has-text('New post')"); pg.wait_for_timeout(300)
+    pg.locator(".forum-new select").select_option(label="Builds")
+    pg.locator(".forum-new input[placeholder='Title']").fill("My media shelf")
+    pg.locator(".forum-new textarea").fill("Shield plus NAS")
+    pg.click(".forum-new button:has-text('Post')"); pg.wait_for_timeout(1200)
+    assert pg.locator(".is-post .fc-badge.cat:has-text('Builds')").count(), "the open post shows its category"
+    pg.click(".forum button[title='All posts']"); pg.wait_for_timeout(1000)
+    assert pg.locator(".post-card:has-text('My media shelf') .fc-badge.cat:has-text('Builds')").count()
+    pg.click(".forum-cat:has-text('Builds')"); pg.wait_for_timeout(1000)
+    assert pg.locator(".post-card").count() == 1 and pg.locator(".post-card:has-text('My media shelf')").count()
+    pg.screenshot(path="/tmp/forum-cats.png")
+    pg.click(".forum-cat:has-text('Questions')"); pg.wait_for_timeout(800)
+    assert pg.locator(".post-card").count() == 0
+    # moving a post to another category from Edit
+    pg.click(".forum-cat:has-text('All categories')"); pg.wait_for_timeout(800)
+    pg.click(".post-card:has-text('My media shelf')"); pg.wait_for_timeout(1000)
+    pg.locator(".is-post button[title='More']").click(); pg.wait_for_timeout(300)
+    pg.click("text=Edit post"); pg.wait_for_timeout(300)
+    pg.locator(".fc-edit select").select_option(label="Questions")
+    pg.click(".fc-edit button:has-text('Save')"); pg.wait_for_timeout(1200)
+    assert pg.locator(".is-post .fc-badge.cat:has-text('Questions')").count()
+    print("categories: set up, post in one, filter, move with Edit")
 for w in held: w.close()
 print("FIXES UI OK")

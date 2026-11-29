@@ -272,6 +272,7 @@ pub fn router(state: Shared) -> Router<Shared> {
         .route("/api/forum/{pid}/best", put(forum::best))
         .route("/api/forum/{pid}", patch(forum::edit))
         .route("/api/channels/{cid}/forum/read", post(forum::read_all))
+        .route("/api/channels/{cid}/forum/categories", put(forum::set_categories))
         .route("/api/blocks", get(safety::list_blocks))
         .route("/api/blocks/{uid}", put(safety::block).delete(safety::unblock))
         .route("/api/reports", get(safety::list_reports).post(safety::report))

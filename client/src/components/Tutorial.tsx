@@ -200,7 +200,7 @@ export function PracticeVoice({ channel }: { channel: Channel }) {
           <Icon name={v.muted ? "micOff" : "mic"} size={22} />
         </button>
         <button className={"call-btn" + (v.deafened ? " red" : "")} onClick={toggleDeafen} title={v.deafened ? "Undeafen" : "Deafen"}>
-          <Icon name={v.deafened ? "deaf" : "headphones"} size={22} />
+          <Icon name={v.deafened ? "headsetOff" : "headset"} size={22} />
         </button>
         <button className={"call-btn" + (p.hearMe ? " on" : "")} onClick={() => setHearMe(!p.hearMe)} title="Hear myself (use headphones)">
           <Icon name="speaker" size={22} />

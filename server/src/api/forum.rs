@@ -47,6 +47,18 @@ pub async fn migrate(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
     )
     .execute(pool)
     .await?;
+    // categories staff set up inside a forum ("Announcements", "Questions"…); each post may be in one
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS forum_categories (
+            id TEXT PRIMARY KEY,
+            channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+            name TEXT NOT NULL,
+            position INTEGER NOT NULL DEFAULT 0
+        )",
+    )
+    .execute(pool)
+    .await?;
+    crate::db::add_column(pool, "forum_items", "category_id", "TEXT").await?;
     // how far each person has read each post (its newest message they've seen). A post with
     // nothing newer than this, or than the space's own read mark ("Mark all read"), is read.
     sqlx::query(
@@ -108,6 +120,7 @@ pub struct ForumIn {
     pub tags: Vec<String>,
     pub thread_id: Option<String>,
     pub quotes: Vec<String>,
+    pub category: Option<String>,
 }
 
 /// Checked forum parts of a new message, ready to store.
@@ -116,6 +129,20 @@ pub struct ForumOk {
     pub title: String,
     pub tags: Vec<String>,
     pub quotes: Vec<String>,
+    pub category: Option<String>,
+}
+
+/// A category id that really belongs to this forum (empty = none).
+async fn check_category(state: &Shared, cid: &str, cat: Option<&str>) -> ApiResult<Option<String>> {
+    let Some(c) = cat.map(str::trim).filter(|c| !c.is_empty()) else { return Ok(None) };
+    let ok: Option<i64> = sqlx::query_scalar("SELECT 1 FROM forum_categories WHERE id = ? AND channel_id = ?").bind(c).bind(cid).fetch_optional(&state.db).await?;
+    ok.map(|_| Some(c.to_string())).ok_or_else(|| AppError::bad("that category isn't in this forum"))
+}
+
+/// This forum's categories, in order.
+async fn categories(state: &Shared, cid: &str) -> Vec<Value> {
+    let rows: Vec<(String, String)> = sqlx::query_as("SELECT id, name FROM forum_categories WHERE channel_id = ? ORDER BY position, name").bind(cid).fetch_all(&state.db).await.unwrap_or_default();
+    rows.into_iter().map(|(id, name)| json!({ "id": id, "name": name })).collect()
 }
 
 fn clean_tags(tags: &[String]) -> Vec<String> {
@@ -157,7 +184,8 @@ pub async fn check(state: &Shared, ch: &Channel, f: ForumIn, reply_to: &Option<S
             if reply_to.is_some() {
                 return Err(AppError::bad("a new post can't be a reply"));
             }
-            Ok(ForumOk { thread_id: None, title, tags: clean_tags(&f.tags), quotes: vec![] })
+            let category = check_category(state, &ch.id, f.category.as_deref()).await?;
+            Ok(ForumOk { thread_id: None, title, tags: clean_tags(&f.tags), quotes: vec![], category })
         }
         Some(t) => {
             if !is_post(state, &ch.id, &t).await {
@@ -174,26 +202,26 @@ pub async fn check(state: &Shared, ch: &Channel, f: ForumIn, reply_to: &Option<S
                     quotes.push(q.clone());
                 }
             }
-            Ok(ForumOk { thread_id: Some(t), title: String::new(), tags: vec![], quotes })
+            Ok(ForumOk { thread_id: Some(t), title: String::new(), tags: vec![], quotes, category: None })
         }
     }
 }
 
 /// Store a checked forum message (inside create_message's transaction).
 pub async fn store(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, mid: &str, cid: &str, f: &ForumOk) -> sqlx::Result<()> {
-    sqlx::query("INSERT INTO forum_items (message_id, channel_id, thread_id, title, tags, quotes) VALUES (?,?,?,?,?,?)")
-        .bind(mid).bind(cid).bind(&f.thread_id).bind(&f.title).bind(json!(f.tags).to_string()).bind(json!(f.quotes).to_string())
+    sqlx::query("INSERT INTO forum_items (message_id, channel_id, thread_id, title, tags, quotes, category_id) VALUES (?,?,?,?,?,?,?)")
+        .bind(mid).bind(cid).bind(&f.thread_id).bind(&f.title).bind(json!(f.tags).to_string()).bind(json!(f.quotes).to_string()).bind(&f.category)
         .execute(&mut **tx).await?;
     Ok(())
 }
 
 /// The forum parts to put on a message's payload ({} for chat messages).
 pub async fn parts(state: &Shared, mid: &str) -> Option<Value> {
-    let r: Option<(Option<String>, String, String, String, Option<String>)> =
-        sqlx::query_as("SELECT thread_id, title, tags, quotes, best_reply_id FROM forum_items WHERE message_id = ?").bind(mid).fetch_optional(&state.db).await.ok().flatten();
-    r.map(|(thread, title, tags, quotes, best)| {
+    let r: Option<(Option<String>, String, String, String, Option<String>, Option<String>)> =
+        sqlx::query_as("SELECT thread_id, title, tags, quotes, best_reply_id, category_id FROM forum_items WHERE message_id = ?").bind(mid).fetch_optional(&state.db).await.ok().flatten();
+    r.map(|(thread, title, tags, quotes, best, cat)| {
         json!({
-            "thread_id": thread, "title": title,
+            "thread_id": thread, "title": title, "category_id": cat,
             "tags": serde_json::from_str::<Value>(&tags).unwrap_or(json!([])),
             "quotes": serde_json::from_str::<Value>(&quotes).unwrap_or(json!([])),
             "best_reply_id": best,
@@ -254,6 +282,8 @@ pub struct ListQ {
     /// all | unread | unanswered | solved | following | media (posts with pictures or videos)
     pub filter: Option<String>,
     pub tag: Option<String>,
+    /// one category's posts
+    pub category: Option<String>,
     /// posts older than this message id (paging)
     pub before: Option<String>,
 }
@@ -302,6 +332,7 @@ pub async fn list(State(state): State<Shared>, auth: AuthUser, Path(cid): Path<S
         "SELECT f.message_id FROM forum_items f WHERE f.channel_id = ?1 AND f.thread_id IS NULL{filter}
          AND (?2 = '' OR f.message_id < ?2)
          AND (?4 = '' OR EXISTS (SELECT 1 FROM json_each(f.tags) j WHERE lower(j.value) = lower(?4)))
+         AND (?5 = '' OR f.category_id = ?5)
          ORDER BY f.message_id DESC LIMIT 50"
     );
     let ids: Vec<String> = sqlx::query_scalar(&sql)
@@ -309,6 +340,7 @@ pub async fn list(State(state): State<Shared>, auth: AuthUser, Path(cid): Path<S
         .bind(q.before.clone().unwrap_or_default())
         .bind(&auth.id)
         .bind(q.tag.clone().unwrap_or_default())
+        .bind(q.category.clone().unwrap_or_default())
         .fetch_all(&state.db)
         .await?;
     let mut out = vec![];
@@ -319,7 +351,7 @@ pub async fn list(State(state): State<Shared>, auth: AuthUser, Path(cid): Path<S
     }
     let tags: Vec<String> = sqlx::query_scalar("SELECT DISTINCT j.value FROM forum_items f, json_each(f.tags) j WHERE f.channel_id = ? AND f.thread_id IS NULL ORDER BY j.value LIMIT 50")
         .bind(&ch.id).fetch_all(&state.db).await.unwrap_or_default();
-    Ok(Json(json!({ "posts": out, "tags": tags })))
+    Ok(Json(json!({ "posts": out, "tags": tags, "categories": categories(&state, &ch.id).await })))
 }
 
 async fn forum_channel(state: &Shared, cid: &str, auth: &AuthUser) -> ApiResult<Channel> {
@@ -361,7 +393,7 @@ pub async fn thread(State(state): State<Shared>, auth: AuthUser, Path((cid, pid)
     if unread_left(&state, &auth.id, &ch.id).await == 0 {
         read_space(&state, &auth.id, &ch.id).await;
     }
-    Ok(Json(json!({ "post": post, "replies": replies })))
+    Ok(Json(json!({ "post": post, "replies": replies, "categories": categories(&state, &ch.id).await })))
 }
 
 /// POST /api/channels/{cid}/forum/read: mark every post in this forum read.
@@ -380,6 +412,8 @@ pub async fn read_all(State(state): State<Shared>, auth: AuthUser, Path(cid): Pa
 pub struct EditPost {
     pub title: Option<String>,
     pub tags: Option<Vec<String>>,
+    /// a category id, or "" for none
+    pub category: Option<String>,
 }
 
 /// PATCH /api/forum/{pid} {title?, tags?}: the post's writer (or staff who can manage
@@ -401,8 +435,65 @@ pub async fn edit(State(state): State<Shared>, auth: AuthUser, Path(pid): Path<S
     if let Some(t) = &req.tags {
         sqlx::query("UPDATE forum_items SET tags = ? WHERE message_id = ?").bind(serde_json::to_string(&clean_tags(t)).unwrap_or_else(|_| "[]".into())).bind(&pid).execute(&state.db).await?;
     }
+    if let Some(c) = &req.category {
+        let cat = check_category(&state, &ch.id, Some(c)).await?;
+        sqlx::query("UPDATE forum_items SET category_id = ? WHERE message_id = ?").bind(&cat).bind(&pid).execute(&state.db).await?;
+    }
     state.emit_channel(&ch, "FORUM_BEST", &json!({ "channel_id": ch.id, "post_id": pid, "at": now_ms() })).await;
     Ok(Json(json!({ "ok": true, "forum": parts(&state, &pid).await })))
+}
+
+#[derive(Deserialize)]
+pub struct CatIn {
+    /// keep an existing one by its id; a new one has none
+    pub id: Option<String>,
+    pub name: String,
+}
+#[derive(Deserialize)]
+pub struct SetCategories {
+    pub categories: Vec<CatIn>,
+}
+
+/// PUT /api/channels/{cid}/forum/categories: staff set the forum's categories (in order).
+/// A category left out is gone; its posts stay, with no category.
+pub async fn set_categories(State(state): State<Shared>, auth: AuthUser, Path(cid): Path<String>, Json(req): Json<SetCategories>) -> ApiResult<Json<Value>> {
+    let ch = forum_channel(&state, &cid, &auth).await?;
+    let p = require_channel(&state.db, &ch, &auth.id, perms::VIEW).await?;
+    if p & perms::MANAGE_CHANNELS == 0 {
+        return Err(AppError::forbidden_msg("only staff who manage spaces can change categories"));
+    }
+    if req.categories.len() > 20 {
+        return Err(AppError::bad("up to 20 categories"));
+    }
+    let mut keep: Vec<(String, String)> = vec![];
+    for c in &req.categories {
+        let name: String = c.name.trim().chars().filter(|ch| !ch.is_control()).take(40).collect();
+        if name.is_empty() {
+            continue;
+        }
+        if keep.iter().any(|(_, n)| n.eq_ignore_ascii_case(&name)) {
+            return Err(AppError::bad(format!("\"{name}\" is listed twice")));
+        }
+        // an id from another forum (or made up) just becomes a new category
+        let id = match &c.id {
+            Some(i) if sqlx::query_scalar::<_, i64>("SELECT 1 FROM forum_categories WHERE id = ? AND channel_id = ?").bind(i).bind(&ch.id).fetch_optional(&state.db).await?.is_some() => i.clone(),
+            _ => crate::error::new_id(),
+        };
+        keep.push((id, name));
+    }
+    let mut tx = state.db.begin().await?;
+    let old: Vec<String> = sqlx::query_scalar("SELECT id FROM forum_categories WHERE channel_id = ?").bind(&ch.id).fetch_all(&mut *tx).await?;
+    for o in old.iter().filter(|o| !keep.iter().any(|(k, _)| k == *o)) {
+        sqlx::query("UPDATE forum_items SET category_id = NULL WHERE category_id = ?").bind(o).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM forum_categories WHERE id = ?").bind(o).execute(&mut *tx).await?;
+    }
+    for (i, (id, name)) in keep.iter().enumerate() {
+        sqlx::query("INSERT INTO forum_categories (id, channel_id, name, position) VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET name = excluded.name, position = excluded.position")
+            .bind(id).bind(&ch.id).bind(name).bind(i as i64).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    state.emit_channel(&ch, "FORUM_BEST", &json!({ "channel_id": ch.id, "at": now_ms() })).await;
+    Ok(Json(json!({ "categories": categories(&state, &ch.id).await })))
 }
 
 /// PUT / DELETE /api/forum/{pid}/follow
