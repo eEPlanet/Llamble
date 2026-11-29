@@ -52,7 +52,21 @@ export const useCalls = create<{
   noAnswer: { channel_id: string; reason: string } | null;
   /** we hung up a call some people never joined: offer them a voicemail */
   missedSome: { channel_id: string; users: string[] } | null;
-}>(() => ({ incoming: null, outgoing: null, view: false, since: null, guestOf: null, moving: null, keepParty: null, noAnswer: null, missedSome: null }));
+  /** they tapped Answer and their call is still connecting (our call: "Connecting…", not voicemail) */
+  answering: { channel_id: string; by: string } | null;
+  /** we tapped Answer just after the call had ended: a missed call, with Call back */
+  missed: { channel_id: string; from?: string } | null;
+}>(() => ({ incoming: null, outgoing: null, view: false, since: null, guestOf: null, moving: null, keepParty: null, noAnswer: null, missedSome: null, answering: null, missed: null }));
+
+/** Tapped Answer: the server says whether it counts (the ring may have just ended). */
+export async function claimAnswer(channelId: string): Promise<boolean> {
+  try {
+    const r = await api(`/api/channels/${channelId}/ring/answer`, { method: "POST" });
+    return !!r.answered;
+  } catch {
+    return true; // couldn't ask: try to join anyway (joining answers too)
+  }
+}
 
 /** Open (or bring back) the call screen. */
 export const showCallScreen = (on = true) => useCalls.setState({ view: on });
@@ -89,7 +103,7 @@ useCalls.subscribe((s, prev) => {
 export async function startCall(channelId: string, opts: { urgent?: boolean } = {}) {
   const { joinVoice, useVoice } = await import("./voice");
   // the call screen opens straight away ("Calling…") while the call connects
-  useCalls.setState({ outgoing: { channel_id: channelId, at: Date.now() }, view: true });
+  useCalls.setState({ outgoing: { channel_id: channelId, at: Date.now() }, view: true, answering: null, missed: null });
   if (useVoice.getState().channelId !== channelId) await joinVoice(channelId);
   if (useVoice.getState().channelId !== channelId || useVoice.getState().status === "idle") {
     useCalls.setState({ outgoing: null, view: false }); // couldn't join (the reason was shown)
@@ -127,8 +141,15 @@ export async function cancelCall() {
 export async function acceptCall() {
   const c = useCalls.getState().incoming;
   if (!c) return;
-  useCalls.setState({ incoming: null, view: true, guestOf: c.guest ? c.channel_id : null });
+  useCalls.setState({ incoming: null });
   import("./gateway").then(({ wake }) => wake()); // answering: they're here now
+  // the answer counts the moment the server gets it; too late (it just went to voicemail):
+  // a missed call, with Call back
+  if (!(await claimAnswer(c.channel_id))) {
+    useCalls.setState({ missed: { channel_id: c.channel_id, from: c.from } });
+    return;
+  }
+  useCalls.setState({ view: true, guestOf: c.guest ? c.channel_id : null });
   if (!c.guest) {
     const { selectChannel, homeOf } = await import("./store");
     selectChannel(homeOf(useStore.getState().channels[c.channel_id]), c.channel_id);
@@ -157,6 +178,8 @@ onEvent((t, d) => {
     if (incoming?.channel_id === d.channel_id) useCalls.setState({ incoming: null });
     if (outgoing?.channel_id === d.channel_id) {
       useCalls.setState({ outgoing: null });
+      // they tapped Answer: their side is connecting
+      if (d.reason === "answered" && !otherInCall(d.channel_id)) useCalls.setState({ answering: { channel_id: d.channel_id, by: "" } });
       if (d.reason === "missed" || d.reason === "declined") {
         // nobody picked up: offer to leave a voice message for them (everyone, in a party)
         hangUpIfAlone(d.channel_id).then((alone) => alone && useCalls.setState({ noAnswer: { channel_id: d.channel_id, reason: d.reason } }));
@@ -171,6 +194,12 @@ onEvent((t, d) => {
     // someone kept it (or wrote in its chat): nothing to ask anymore
     useCalls.setState({ keepParty: null });
     toast(`Kept as a party: ${d.name}`);
+  } else if (t === "CALL_NO_SHOW") {
+    // they tapped Answer but their call never connected: like no answer (leave a voicemail).
+    // Only while we're still waiting on that answer (never a later call).
+    if (useCalls.getState().answering?.channel_id !== d.channel_id) return;
+    useCalls.setState({ answering: null });
+    hangUpIfAlone(d.channel_id).then((alone) => alone && useCalls.setState({ noAnswer: { channel_id: d.channel_id, reason: "missed" } }));
   } else if (t === "CALL_DECLINED") {
     toast(`${name(d.by)} declined the call`);
   } else if (t === "VOICE_STATE_UPDATE") {
@@ -178,8 +207,15 @@ onEvent((t, d) => {
     const o = useCalls.getState().outgoing;
     const me = useStore.getState().me?.id;
     if (o && d.channel_id === o.channel_id && d.user_id !== me) useCalls.setState({ outgoing: null });
+    const a = useCalls.getState().answering;
+    if (a && d.channel_id === a.channel_id && d.user_id !== me) useCalls.setState({ answering: null });
   }
 });
+
+function otherInCall(channelId: string): boolean {
+  const me = useStore.getState().me?.id;
+  return Object.values(useStore.getState().voiceStates).some((v) => v.channel_id === channelId && v.user_id !== me);
+}
 
 async function hangUpIfAlone(channelId: string): Promise<boolean> {
   const { leaveVoice, useVoice } = await import("./voice");
@@ -223,6 +259,7 @@ export async function addToCall(channelId: string, userIds: string[]) {
 
 /** Hang up: cancel a call nobody answered yet, or leave the one we're in. */
 export async function hangUp() {
+  useCalls.setState({ answering: null });
   if (useCalls.getState().outgoing) return cancelCall();
   const { leaveVoice } = await import("./voice");
   leaveVoice();

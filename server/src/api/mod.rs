@@ -120,6 +120,7 @@ pub fn router(state: Shared) -> Router<Shared> {
         .route("/api/channels/{cid}/voice", post(voice::join))
         .route("/api/channels/{cid}/ring", post(voice::ring))
         .route("/api/channels/{cid}/ring/end", post(voice::ring_end))
+        .route("/api/channels/{cid}/ring/answer", post(voice::ring_answer))
         .route("/api/channels/{cid}/call/add", post(voice::add_to_call))
         .route("/api/https-info", get(crate::settings::https_info))
         .route("/api/voicemail", get(messages::voicemail))

@@ -223,6 +223,9 @@ public class MainActivity extends Activity {
         String answer = intent.getStringExtra("answer_call");
         if (answer != null) {
             Notify.cancel(this, intent.getStringExtra("notification"));
+            // the answer counts the moment the server hears it: tell it now, from here, instead
+            // of waiting for the app to wake up (the app asks again; it's the same answer)
+            CallAction.send(this, answer, "/ring/answer", "{}");
             bridge.send("answer-call", "channel_id", answer);
         }
     }

@@ -33,6 +33,7 @@ export function CallScreens() {
       {incoming && <IncomingCall />}
       {!incoming && view && (isCall || outgoing) && <CallScreen />}
       {!incoming && !callId && <NoAnswer />}
+      {!incoming && <MissedCall />}
       {!incoming && !callId && <KeepPartyPrompt />}
     </>
   );
@@ -76,10 +77,12 @@ export function clock(ms: number) {
 /** The dialer-style screen while calling or in a call. */
 function CallScreen() {
   const outgoing = useCalls((s) => s.outgoing);
+  const answeringAt = useCalls((s) => s.answering?.channel_id);
   const since = useCalls((s) => s.since);
   const guestOf = useCalls((s) => s.guestOf);
   const v = useVoice();
   const cid = v.channelId ?? outgoing?.channel_id ?? null;
+  const answering = !!cid && answeringAt === cid;
   const me = useStore((s) => s.me?.id);
   const ch = useStore((s) => (cid ? s.channels[cid] : undefined));
   const users = useStore((s) => s.users);
@@ -100,7 +103,7 @@ function CallScreen() {
   const shown = inCall.length ? inCall : ringing;
   const names = shown.map((id) => users[id]?.display_name ?? ch?.recipients?.find((r) => r.id === id)?.display_name ?? "Someone");
   const title = ch?.kind === "party" ? ch.name : names.length > 2 ? `${names.slice(0, 2).join(", ")} +${names.length - 2}` : names.join(" & ") || "Call";
-  const status = outgoing && !inCall.length ? "Calling…" : v.status === "connecting" ? "Connecting…" : v.status === "reconnecting" ? "Reconnecting…" : since ? clock(Date.now() - since) : inCall.length ? "" : "Waiting for others…";
+  const status = outgoing && !inCall.length ? "Calling…" : answering && !inCall.length ? "Answered, connecting…" : v.status === "connecting" ? "Connecting…" : v.status === "reconnecting" ? "Reconnecting…" : since ? clock(Date.now() - since) : inCall.length ? "" : "Waiting for others…";
   const routes = useRoutes();
   const curKind = currentKind(routes);
   const cur = routes.routes.find((r) => r.id === routes.current) ?? routes.routes.find((r) => r.kind === curKind);
@@ -546,6 +549,35 @@ function KeepPartyPrompt() {
     <div className="dial-sheet-back" onClick={done}>
       <div className="dial-sheet" onClick={(e) => e.stopPropagation()}>
         <KeepParty channel={ch} onDone={done} />
+      </div>
+    </div>
+  );
+}
+
+/** We tapped Answer just after the call ended (it went to their voicemail): a missed call. */
+function MissedCall() {
+  const m = useCalls((s) => s.missed);
+  const channels = useStore((s) => s.channels);
+  const users = useStore((s) => s.users);
+  if (!m) return null;
+  const ch = channels[m.channel_id];
+  const who = (m.from && users[m.from]?.display_name) || (ch?.kind === "party" ? ch.name : "them");
+  const close = () => useCalls.setState({ missed: null });
+  return (
+    <div className="dial-sheet-back" onClick={close}>
+      <div className="dial-sheet" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Missed call">
+        <div className="noanswer-title">📞 Missed call from {who}</div>
+        <p className="muted small" style={{ textAlign: "center", margin: "0 0 12px" }}>
+          The call ended just before you answered.
+        </p>
+        <div className="noanswer-actions">
+          <button className="btn primary" onClick={() => (close(), startCall(m.channel_id))}>
+            <Icon name="phone" size={18} /> Call back
+          </button>
+          <button className="btn" onClick={close}>
+            Close
+          </button>
+        </div>
       </div>
     </div>
   );

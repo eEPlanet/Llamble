@@ -189,7 +189,10 @@ pub async fn update(State(state): State<Shared>, auth: AuthUser, Json(req): Json
 // ---------------------------------------------------------------- ringing
 //
 // Calling someone (a DM, or a party) rings their devices like a phone until one of these:
-// - they answer (join the call)        -> stops ringing on their other devices
+// - they answer (tap Answer, or join)  -> stops ringing on their other devices. The tap counts
+//                                         the moment it reaches the server, before their call
+//                                         connects; a tap that arrives after the ring ended is
+//                                         a missed call for them (the server decides which came first)
 // - they decline                       -> the caller is told
 // - the caller hangs up first          -> "missed call" in the chat
 // - nobody answers in RING_SECS        -> "missed call" in the chat
@@ -203,7 +206,19 @@ struct Ring {
     waiting: Vec<String>,
     /// people added to a call already going: no "missed call" note in a chat they can't see
     added: bool,
+    /// tapped Answer (their call may still be connecting): the ring isn't "missed" anymore
+    answered: Vec<String>,
 }
+
+/// Answers counted lately (channel, person) -> when: the same answer can come twice (the phone's
+/// notification sends it at once, then the app when it opens) and is still a yes.
+static ANSWERED: once_cell::sync::Lazy<dashmap::DashMap<(String, String), std::time::Instant>> = once_cell::sync::Lazy::new(Default::default);
+/// tapped Answer, not joined yet: (channel, person) -> that answer's number. Joining clears it.
+static CONNECTING: once_cell::sync::Lazy<dashmap::DashMap<(String, String), u64>> = once_cell::sync::Lazy::new(Default::default);
+static ANSWER_IDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+/// after tapping Answer, how long the call has to really connect before the caller is told
+/// they didn't make it (and can leave a voicemail)
+const SHOW_UP_SECS: u64 = 20;
 
 static RINGS: once_cell::sync::Lazy<dashmap::DashMap<String, Ring>> = once_cell::sync::Lazy::new(Default::default);
 static RING_IDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -245,7 +260,9 @@ pub async fn ring(State(state): State<Shared>, auth: AuthUser, Path(cid): Path<S
         return Ok(Json(json!({ "ok": true, "ringing": 0, "unreachable": unreachable })));
     }
     let id = RING_IDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    RINGS.insert(cid.clone(), Ring { id, from: auth.id.clone(), waiting: ids.clone(), added: false });
+    RINGS.insert(cid.clone(), Ring { id, from: auth.id.clone(), waiting: ids.clone(), added: false, answered: vec![] });
+    // a new call here: earlier answers in this chat are about calls that are over
+    ANSWERED.retain(|(c, _), _| c != &cid);
     let caller = get_user(&state.db, &auth.id).await.map(|u| u.display_name).unwrap_or_else(|_| "Someone".into());
     let place = if ch.kind == "party" { Some(ch.name.clone()) } else { None };
     state.hub.send_users(&ids, "CALL_RING", &json!({ "channel_id": cid, "from": auth.id, "ring_id": id, "seconds": RING_SECS, "party": place, "urgent": urgent }));
@@ -266,6 +283,8 @@ pub async fn ring(State(state): State<Shared>, auth: AuthUser, Path(cid): Path<S
 /// The whole ring is over: stop it everywhere, and leave a "missed call" when nobody picked up.
 async fn end_ring(state: &Shared, cid: &str, reason: &str) {
     let Some((_, r)) = RINGS.remove(cid) else { return };
+    // someone already tapped Answer: the call is on, it isn't missed
+    let reason = if reason == "missed" && !r.answered.is_empty() { "answered" } else { reason };
     let mut all = r.waiting.clone();
     all.push(r.from.clone());
     state.hub.send_users(&all, "CALL_RING_END", &json!({ "channel_id": cid, "ring_id": r.id, "reason": reason }));
@@ -326,8 +345,43 @@ pub async fn ring_end(State(state): State<Shared>, auth: AuthUser, Path(cid): Pa
     Ok(Json(json!({ "ok": true })))
 }
 
+/// POST /api/channels/{cid}/ring/answer: tapped Answer. Counts right away, before the call
+/// connects. `answered: false` means the ring was already over (a missed call for them).
+pub async fn ring_answer(State(state): State<Shared>, auth: AuthUser, Path(cid): Path<String>) -> ApiResult<Json<Value>> {
+    let key = (cid.clone(), auth.id.clone());
+    ANSWERED.retain(|_, t| t.elapsed().as_secs() < 60);
+    // decided here, one at a time with the ring's own timer: whichever comes first wins
+    let caller = {
+        let ringing = RINGS.get_mut(&cid);
+        match ringing {
+            Some(mut r) if r.waiting.iter().any(|u| u == &auth.id) => {
+                r.answered.push(auth.id.clone());
+                r.from.clone()
+            }
+            // not being rung now: yes only if it's the same answer arriving again (the phone's
+            // notification sent it, then the app); otherwise the call already ended
+            _ => return Ok(Json(json!({ "answered": ANSWERED.contains_key(&key) }))),
+        }
+    };
+    ANSWERED.insert(key.clone(), std::time::Instant::now());
+    let n = ANSWER_IDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    CONNECTING.insert(key.clone(), n);
+    stop_ringing_one(&state, &cid, &auth.id, "answered").await;
+    // their call has a little while to really connect; if it never does (they never joined),
+    // the caller is told. Joining and leaving again in that time isn't "never connected".
+    let (st, c, who) = (state.clone(), cid.clone(), auth.id.clone());
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(SHOW_UP_SECS)).await;
+        if CONNECTING.remove_if(&key, |_, v| *v == n).is_some() {
+            st.hub.send_users(&[caller], "CALL_NO_SHOW", &json!({ "channel_id": c, "by": who }));
+        }
+    });
+    Ok(Json(json!({ "answered": true })))
+}
+
 /// Joining a call answers its ring; the caller leaving before anyone answers cancels it.
 async fn ring_on_join(state: &Shared, cid: &str, user: &str) {
+    CONNECTING.remove(&(cid.to_string(), user.to_string()));
     stop_ringing_one(state, cid, user, "answered").await;
 }
 async fn ring_on_leave(state: &Shared, cid: &str, user: &str) {
@@ -431,7 +485,7 @@ pub async fn add_to_call(State(state): State<Shared>, auth: AuthUser, Path(cid):
         return Ok(Json(json!({ "ok": true, "ringing": 0, "party_id": pid, "unreachable": unreachable })));
     }
     let ring_id = {
-        let mut e = RINGS.entry(pid.clone()).or_insert_with(|| Ring { id: RING_IDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed), from: auth.id.clone(), waiting: vec![], added: true });
+        let mut e = RINGS.entry(pid.clone()).or_insert_with(|| Ring { id: RING_IDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed), from: auth.id.clone(), waiting: vec![], added: true, answered: vec![] });
         for u in &added {
             if !e.waiting.contains(u) {
                 e.waiting.push(u.clone());

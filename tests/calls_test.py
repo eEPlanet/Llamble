@@ -105,6 +105,59 @@ time.sleep(0.3)
 assert msgs().count("📞 Missed call") == 2, msgs()
 print("no answer in 30 s: missed call")
 
+# 4b. tapping Answer after it ended (it went to voicemail): no, it's a missed call for them
+r = ok(requests.post(f"{B}/api/channels/{dm}/ring/answer", headers=H(Bt)))
+assert r == {"answered": False}, r
+print("Answer tapped too late: told it was missed (no empty call)")
+
+# 4c. tapping Answer counts at once, before their call connects: the ring is answered, not missed
+ok(requests.post(f"{B}/api/channels/{dm}/ring", headers=H(A)))
+wait(eb, "CALL_RING")
+t0 = time.time()
+assert ok(requests.post(f"{B}/api/channels/{dm}/ring/answer", headers=H(Bt))) == {"answered": True}
+assert wait(ea, "CALL_RING_END")["reason"] == "answered"      # the caller's screen: connecting, not voicemail
+assert wait(eb, "CALL_RING_END")["reason"] == "answered"      # their other devices stop ringing
+time.sleep(0.3)
+assert any(p.get("kind") == "call_end" for p in phone), phone  # and the phone's notification
+# the same answer again (the phone's notification sent it, then the app): still yes
+assert ok(requests.post(f"{B}/api/channels/{dm}/ring/answer", headers=H(Bt))) == {"answered": True}
+# someone who wasn't rung can't "answer"
+assert ok(requests.post(f"{B}/api/channels/{dm}/ring/answer", headers=H(A))) == {"answered": False}
+# their call never connects: after 20 s the caller is told (and can leave a voicemail)
+d = wait(ea, "CALL_NO_SHOW", secs=25); assert d == {"channel_id": dm, "by": b_id}, d
+assert 19 < time.time() - t0 < 24
+time.sleep(max(0, 31 - (time.time() - t0)))  # well past the 30 s ring: never called missed
+assert not [e for e in ea + eb if e[0] == "CALL_RING_END"], (ea, eb)
+assert msgs().count("📞 Missed call") == 2, msgs()
+print("Answer counts on the tap: no voicemail, no missed call; never connecting tells the caller after 20 s")
+
+# 4d. tap Answer, then the call connects: nobody's told anything else
+ok(requests.post(f"{B}/api/voice/leave", headers=H(A))); time.sleep(0.3)
+ok(requests.post(f"{B}/api/channels/{dm}/voice", headers=H(A)))
+ok(requests.post(f"{B}/api/channels/{dm}/ring", headers=H(A)))
+wait(eb, "CALL_RING")
+assert ok(requests.post(f"{B}/api/channels/{dm}/ring/answer", headers=H(Bt))) == {"answered": True}
+wait(ea, "CALL_RING_END")
+time.sleep(1)
+ok(requests.post(f"{B}/api/channels/{dm}/voice", headers=H(Bt)))
+# a short call: they hang up before the 20 s are up. That isn't "never connected".
+time.sleep(2)
+ok(requests.post(f"{B}/api/voice/leave", headers=H(Bt))); ok(requests.post(f"{B}/api/voice/leave", headers=H(A)))
+time.sleep(20)
+assert not [e for e in ea if e[0] == "CALL_NO_SHOW"], ea
+time.sleep(0.3); ea.clear(); eb.clear()
+print("Answer, connected, hung up soon after: no 'never connected' note")
+
+# 4e. a new call from the same person, missed: an answer to the last call doesn't count for it
+ok(requests.post(f"{B}/api/channels/{dm}/voice", headers=H(A)))
+ok(requests.post(f"{B}/api/channels/{dm}/ring", headers=H(A)))
+wait(eb, "CALL_RING")
+assert wait(ea, "CALL_RING_END", secs=40)["reason"] == "missed"
+assert ok(requests.post(f"{B}/api/channels/{dm}/ring/answer", headers=H(Bt))) == {"answered": False}
+ok(requests.post(f"{B}/api/voice/leave", headers=H(A)))
+time.sleep(0.3); ea.clear(); eb.clear(); phone.clear()
+print("a new call missed: an answer to the last one doesn't count")
+
 # 5. adding a friend to a call (3-way): rung as a guest, joins the call but not the chat
 Ct = ok(requests.post(B + "/api/auth/register", json={"invite": inv, "username": "casey", "password": "pass-word-123"}))["token"]
 c_id = ok(requests.get(B + "/api/users/@me", headers=H(Ct)))["id"]
