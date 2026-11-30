@@ -67,9 +67,16 @@ pub struct ServerSettings {
     /// the Games module: installed games, lobbies, Home → Games (off until staff turn it on)
     #[serde(default)]
     pub games_enabled: bool,
-    /// besides instance admins: people allowed to add games and accept seats (user ids)
+    /// people the Master Admin names to help manage games (user ids)
     #[serde(default)]
     pub game_managers: Vec<String>,
+    /// the Master Admin lets instance admins manage games (add games, turn games on or off,
+    /// approve seat packs). Only the Master Admin links or unlinks the Llamble account.
+    #[serde(default)]
+    pub games_admins_manage: bool,
+    /// the Master Admin lets the named game managers approve seat packs members lend
+    #[serde(default)]
+    pub games_managers_approve: bool,
     /// when a seat frees up, the next person in line joins automatically (off: they get an offer)
     #[serde(default = "yes")]
     pub game_waitlist_autojoin: bool,
@@ -117,6 +124,8 @@ impl ServerSettings {
             jellyfin_libraries: vec![],
             games_enabled: false,
             game_managers: vec![],
+            games_admins_manage: false,
+            games_managers_approve: false,
             game_waitlist_autojoin: true,
         }
     }

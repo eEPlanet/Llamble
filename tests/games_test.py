@@ -126,6 +126,25 @@ assert ok(requests.get(B + "/api/games/admin", headers=H(A)))["suggestions"] == 
 assert ok(requests.get(B + "/api/games/store", headers=H(W)))["items"][0]["installed"] is True
 ok(requests.put(B + "/api/games/admin", headers=H(A), json={"managers": []}))
 
+# ---- the Master Admin decides: only they link or unlink; admins manage games only if allowed
+V = reg("vic")
+VID = me(V)
+ok(requests.post(f"{B}/api/admin/users/{VID}/role", headers=H(A), json={"role": "admin"}))
+assert requests.post(B + "/api/games/admin/link", headers=H(V), json={"server": B}).status_code == 403, "only the Master Admin links"
+assert requests.post(B + "/api/games/admin/unlink", headers=H(V)).status_code == 403
+assert requests.get(B + "/api/games/admin", headers=H(V)).status_code == 403, "admins only when allowed"
+assert ok(requests.get(B + "/api/games", headers=H(V)))["manager"] is False
+a = ok(requests.get(B + "/api/games/admin", headers=H(A)))
+assert a["master"] is True and a["admins_manage"] is False and a["managers_approve"] is False
+ok(requests.put(B + "/api/games/admin", headers=H(A), json={"admins_manage": True}))
+assert ok(requests.get(B + "/api/games", headers=H(V)))["manager"] is True
+ok(requests.put(B + "/api/games/admin", headers=H(V), json={"autojoin": True}))
+assert requests.put(B + "/api/games/admin", headers=H(V), json={"managers": ["vic"]}).status_code == 403, "only the Master Admin names managers"
+assert requests.put(B + "/api/games/admin", headers=H(V), json={"admins_manage": False}).status_code == 403
+assert requests.post(B + "/api/games/admin/unlink", headers=H(V)).status_code == 403, "allowed admins still can't unlink"
+ok(requests.put(B + "/api/games/admin", headers=H(A), json={"admins_manage": False}))
+assert requests.get(B + "/api/games/admin", headers=H(V)).status_code == 403
+
 # ---- installing from a file: only staff, only store-signed, nothing tampered
 assert requests.post(B + "/api/games/packages", headers=H(W), data=package(pub_key, P)).status_code == 403
 r = requests.post(B + "/api/games/packages", headers=H(A), data=package(other_key, P))
@@ -605,7 +624,12 @@ assert requests.post(B + "/api/games/licenses/L3", headers=H(W), json={"action":
 mine = ok(requests.get(B + "/api/games/licenses", headers=H(A)))["licenses"]
 assert any(l["id"] == "L3" and l["lent"] == "offered" and l["owner_name"] == "zane" for l in mine)
 ex.clear()
-ok(requests.post(B + "/api/games/licenses/L3", headers=H(A), json={"action": "accept"}))
+# a named manager approves seat packs only if the Master Admin allows it
+ok(requests.put(B + "/api/games/admin", headers=H(A), json={"managers": ["yuri"]}))
+assert requests.post(B + "/api/games/licenses/L3", headers=H(Y), json={"action": "accept"}).status_code == 403
+ok(requests.put(B + "/api/games/admin", headers=H(A), json={"managers_approve": True}))
+ok(requests.post(B + "/api/games/licenses/L3", headers=H(Y), json={"action": "accept"}))
+ok(requests.put(B + "/api/games/admin", headers=H(A), json={"managers": [], "managers_approve": False}))
 ex.wait(lambda m: m["op"] == "seat" and m["state"] == "held", "accepted pack: seats for everyone")
 pk = next(p for p in ok(requests.get(B + "/api/games", headers=H(W)))["packages"] if p["id"] == PP)
 assert pk["seats"]["total"] == 26, pk["seats"]

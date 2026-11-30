@@ -3,6 +3,7 @@ import { startTutorial, useTour } from "../tutorial";
 import type { RecQuality } from "../nativerec";
 import { GamesSettings } from "./Games";
 import { GamesAdmin } from "./GameHub";
+import { useGames } from "../gamehub";
 import { ScheduleSettings } from "./Alarms";
 import { MicSoundPanel } from "./MicSoundPanel";
 import { BITRATES } from "../micsound";
@@ -594,6 +595,7 @@ export function UserSettings({ tab: initial }: { tab?: string }) {
   const [tab, setTab] = useState(initial || "account");
   const me = useStore((s) => s.me)!;
   const ownsServer = useStore((s) => Object.values(s.guilds).some((g) => g.owner_id === s.me?.id));
+  const gamesManager = useGames((s) => !!s.manager);
   return (
     <SettingsFrame
       title="My Settings"
@@ -621,7 +623,7 @@ export function UserSettings({ tab: initial }: { tab?: string }) {
         { id: "demo", label: "Demo account", hidden: !me.is_admin },
         { id: "server", label: "Settings & Updates", hidden: me.instance_role !== "master" },
         { id: "aimodel", label: "AI Model", hidden: me.instance_role !== "master" },
-        { id: "gamesadmin", label: "Games on this Llamble", hidden: !me.is_admin },
+        { id: "gamesadmin", label: "Games on this Llamble", hidden: !me.is_admin && !gamesManager },
         { id: "remote", label: "Remote Access", hidden: me.instance_role !== "master" },
         { id: "end-section", label: "", section: true },
         { id: "tutorial", label: "Tutorial" },

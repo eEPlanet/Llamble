@@ -197,9 +197,18 @@ async fn open_package(state: &Shared, bytes: &[u8]) -> Result<(Value, String, BT
     Ok((m, publisher, files))
 }
 
-/// Can this person add games and accept seats here: instance admins, and people they allow.
+/// Can this person manage games here: the Master Admin, and the admins and named managers the
+/// Master Admin allows.
 pub fn manager(state: &Shared, auth: &AuthUser) -> bool {
-    auth.is_admin || state.s().game_managers.iter().any(|u| *u == auth.id)
+    let s = state.s();
+    auth.is_master || (auth.is_admin && s.games_admins_manage) || s.game_managers.iter().any(|u| *u == auth.id)
+}
+
+/// Can this person approve (or decline) seat packs members lend to this Llamble: the Master
+/// Admin; admins if allowed to manage games; named managers if also allowed to approve.
+pub fn approver(state: &Shared, auth: &AuthUser) -> bool {
+    let s = state.s();
+    auth.is_master || (auth.is_admin && s.games_admins_manage) || (s.games_managers_approve && s.game_managers.iter().any(|u| *u == auth.id))
 }
 
 /// Install a package from a file (the store-signed .llgame is the request body).
@@ -276,7 +285,7 @@ pub async fn announce(state: &Shared) {
 /// Home → Games and the side panel's game hubs: installed games and what's happening in them.
 pub async fn list(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json<Value>> {
     if !enabled(&state) {
-        return Ok(Json(json!({ "enabled": false, "packages": [] })));
+        return Ok(Json(json!({ "enabled": false, "packages": [], "manager": manager(&state, &auth) })));
     }
     let rows: Vec<(String, String, String)> = sqlx::query_as("SELECT id, version, publisher FROM game_packages WHERE active = 1 ORDER BY id").fetch_all(&state.db).await?;
     let mut out = vec![];
@@ -308,7 +317,7 @@ pub async fn list(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json
             "seats": seats, "playing": activity.0, "lobbies": activity.1,
         }));
     }
-    Ok(Json(json!({ "enabled": true, "packages": out, "my_lobby": lobby::lobby_of(&auth.id).await })))
+    Ok(Json(json!({ "enabled": true, "packages": out, "manager": manager(&state, &auth), "my_lobby": lobby::lobby_of(&auth.id).await })))
 }
 
 // ---------------------------------------------------------------- the game's files
@@ -485,7 +494,7 @@ pub async fn licenses(State(state): State<Shared>, auth: AuthUser) -> ApiResult<
     let rows: Vec<(String, String, String, Option<String>, i64, i64, Option<String>)> =
         sqlx::query_as("SELECT id, package_id, owner_kind, owner_id, seats, min_seats, lent_to FROM game_licenses WHERE owner_id = ? OR (? AND (owner_kind = 'instance' OR lent_to IS NOT NULL)) ORDER BY added_at DESC")
             .bind(&auth.id)
-            .bind(manager(&state, &auth))
+            .bind(approver(&state, &auth))
             .fetch_all(&state.db)
             .await?;
     let mut out = vec![];
@@ -515,14 +524,14 @@ pub async fn lend(State(state): State<Shared>, auth: AuthUser, Path(id): Path<St
     let next = match r.action.as_str() {
         "offer" if mine && kind == "user" => Some("offered"),
         "take_back" if mine => None,
-        "accept" if manager(&state, &auth) && kind == "user" => Some("instance"),
-        "decline" if manager(&state, &auth) => None,
+        "accept" if approver(&state, &auth) && kind == "user" => Some("instance"),
+        "decline" if approver(&state, &auth) => None,
         _ => return Err(AppError::forbidden()),
     };
     sqlx::query("UPDATE game_licenses SET lent_to = ? WHERE id = ?").bind(next).bind(&id).execute(&state.db).await?;
     if r.action == "offer" {
-        let managers = store::manager_ids(&state).await;
-        state.hub.send_users(&managers, "GAMES_UPDATE", &json!({ "offer": id }));
+        let approvers = store::approver_ids(&state).await;
+        state.hub.send_users(&approvers, "GAMES_UPDATE", &json!({ "offer": id }));
     }
     lobby::seats_changed(&state, &package).await;
     Ok(Json(json!({ "ok": true, "lent": next })))

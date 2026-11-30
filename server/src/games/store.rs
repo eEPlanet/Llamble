@@ -46,9 +46,28 @@ pub async fn key(state: &Shared) -> Option<VerifyingKey> {
     VerifyingKey::from_bytes(&super::decode_key(&k)?).ok()
 }
 
+async fn staff_ids(state: &Shared, admins: bool) -> Vec<String> {
+    let q = if admins { "SELECT id FROM users WHERE instance_role IN ('master','admin') AND is_bot = 0" } else { "SELECT id FROM users WHERE instance_role = 'master' AND is_bot = 0" };
+    sqlx::query_scalar(q).fetch_all(&state.db).await.unwrap_or_default()
+}
+
+/// Everyone who manages games here (see super::manager).
 pub async fn manager_ids(state: &Shared) -> Vec<String> {
-    let mut ids: Vec<String> = sqlx::query_scalar("SELECT id FROM users WHERE instance_role IN ('master','admin') AND is_bot = 0").fetch_all(&state.db).await.unwrap_or_default();
-    ids.extend(state.s().game_managers);
+    let s = state.s();
+    let mut ids = staff_ids(state, s.games_admins_manage).await;
+    ids.extend(s.game_managers);
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+/// Everyone who approves lent seat packs here (see super::approver).
+pub async fn approver_ids(state: &Shared) -> Vec<String> {
+    let s = state.s();
+    let mut ids = staff_ids(state, s.games_admins_manage).await;
+    if s.games_managers_approve {
+        ids.extend(s.game_managers);
+    }
     ids.sort();
     ids.dedup();
     ids
@@ -81,7 +100,8 @@ pub async fn admin_get(State(state): State<Shared>, auth: AuthUser) -> ApiResult
             .fetch_all(&state.db)
             .await?;
     Ok(Json(json!({
-        "enabled": s.games_enabled, "admin": auth.is_admin, "store_url": store_url(),
+        "enabled": s.games_enabled, "admin": auth.is_admin, "master": auth.is_master, "store_url": store_url(),
+        "admins_manage": s.games_admins_manage, "managers_approve": s.games_managers_approve,
         "linked": l.map(|l| json!({ "account": l["account"], "name": l["name"] })),
         "instance_id": crate::identity::get(&state).await.id,
         "autojoin": s.game_waitlist_autojoin, "managers": managers,
@@ -93,13 +113,23 @@ pub async fn admin_get(State(state): State<Shared>, auth: AuthUser) -> ApiResult
 pub struct AdminPut {
     pub enabled: Option<bool>,
     pub autojoin: Option<bool>,
-    /// usernames (instance admins only)
+    /// usernames (Master Admin only)
     pub managers: Option<Vec<String>>,
+    /// Master Admin only
+    pub admins_manage: Option<bool>,
+    /// Master Admin only
+    pub managers_approve: Option<bool>,
 }
 
 pub async fn admin_put(State(state): State<Shared>, auth: AuthUser, Json(r): Json<AdminPut>) -> ApiResult<Json<Value>> {
-    if !auth.is_admin {
+    if !super::manager(&state, &auth) {
         return Err(AppError::forbidden());
+    }
+    if (r.managers.is_some() || r.admins_manage.is_some() || r.managers_approve.is_some()) && !auth.is_master {
+        return Err(AppError::forbidden_msg("Only the Master Admin decides who manages games"));
+    }
+    if r.enabled.is_some() && !(auth.is_master || (auth.is_admin && state.s().games_admins_manage)) {
+        return Err(AppError::forbidden_msg("Only the Master Admin (or admins they allow) turns games on or off"));
     }
     let mut s = state.s();
     if let Some(on) = r.enabled {
@@ -118,6 +148,12 @@ pub async fn admin_put(State(state): State<Shared>, auth: AuthUser, Json(r): Jso
             ids.push(id.ok_or_else(|| AppError::bad(format!("Nobody here is called {n}")))?);
         }
         s.game_managers = ids;
+    }
+    if let Some(a) = r.admins_manage {
+        s.games_admins_manage = a;
+    }
+    if let Some(a) = r.managers_approve {
+        s.games_managers_approve = a;
     }
     crate::settings::save(&state, &s).await?;
     super::announce(&state).await;
@@ -139,8 +175,8 @@ pub struct LinkReq {
 
 /// Where to send the admin's browser to sign in to the store and link this Llamble.
 pub async fn link_start(State(state): State<Shared>, auth: AuthUser, Json(r): Json<LinkReq>) -> ApiResult<Json<Value>> {
-    if !auth.is_admin {
-        return Err(AppError::forbidden());
+    if !auth.is_master {
+        return Err(AppError::forbidden_msg("Only the Master Admin links this Llamble to a Llamble account"));
     }
     let server = r.server.trim().trim_end_matches('/');
     if !(server.starts_with("https://") || server.starts_with("http://")) {
@@ -221,8 +257,8 @@ pub async fn link_done(State(state): State<Shared>, Query(q): Query<LinkedQ>) ->
 }
 
 pub async fn unlink(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json<Value>> {
-    if !auth.is_admin {
-        return Err(AppError::forbidden());
+    if !auth.is_master {
+        return Err(AppError::forbidden_msg("Only the Master Admin unlinks this Llamble"));
     }
     if let Ok(t) = token(&state).await {
         let _ = http().post(format!("{}/api/instance/unlink", store_url())).bearer_auth(t).send().await;

@@ -58,6 +58,8 @@ type Chat = { from: string; name: string; text: string; spectator: boolean };
 type GS = {
   enabled: boolean;
   packages: GamePackage[];
+  /** can manage games here (the Master Admin, or someone they allow) */
+  manager?: boolean;
   /** the lobby I'm in (any package) */
   lobby: Lobby | null;
   lists: Record<string, LobbyListing[]>;
@@ -90,7 +92,7 @@ export function canPlay(p: GamePackage): boolean {
 export async function loadGames() {
   try {
     const r = await api("/api/games");
-    useGames.setState({ enabled: r.enabled, packages: r.packages || [] });
+    useGames.setState({ enabled: r.enabled, packages: r.packages || [], manager: !!r.manager });
     if (r.my_lobby && !useGames.getState().lobby) call(r.my_lobby.package, { op: "hello" });
   } catch {
     /* not signed in yet, or games off */

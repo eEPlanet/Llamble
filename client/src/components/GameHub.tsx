@@ -900,7 +900,9 @@ export function GamesAdmin() {
     return () => clearInterval(t);
   }, []);
   if (!a) return <p className="muted">Loading…</p>;
-  if (a.error) return <p className="muted">Only instance admins (and people they allow) manage games.</p>;
+  if (a.error) return <p className="muted">The Master Admin (and the people they allow) manage games.</p>;
+  // who can turn games on or off: the Master Admin, or admins when allowed
+  const canToggle = a.master || (a.admin && a.admins_manage);
   const put = async (body: Record<string, any>) => {
     try {
       setA(await api("/api/games/admin", { method: "PUT", body }));
@@ -939,12 +941,12 @@ export function GamesAdmin() {
       {!a.linked ? (
         <div className="perm-row">
           <span className="grow">Games are off. Turning them on links this Llamble to your Llamble account (llamble.com).</span>
-          {a.admin ? (
+          {a.master ? (
             <button className="btn" onClick={link}>
               Link to your Llamble account
             </button>
           ) : (
-            <span className="muted small">An instance admin can turn them on.</span>
+            <span className="muted small">The Master Admin can turn them on.</span>
           )}
         </div>
       ) : (
@@ -959,18 +961,23 @@ export function GamesAdmin() {
                 </span>
               )}
             </span>
-            {a.admin && (
+            {a.master && (
               <button className="btn small secondary" onClick={() => api("/api/games/admin/unlink", { method: "POST" }).then(load)}>
                 Unlink
               </button>
             )}
           </div>
-          {a.admin && <TRow on={a.enabled} onChange={(on) => put({ enabled: on })} label="Games" />}
-          {a.admin && <TRow on={a.autojoin} onChange={(on) => put({ autojoin: on })} label="When a seat frees up, the next person in line joins automatically" />}
-          {a.admin && (
+          {canToggle && <TRow on={a.enabled} onChange={(on) => put({ enabled: on })} label="Games" />}
+          {canToggle && <TRow on={a.autojoin} onChange={(on) => put({ autojoin: on })} label="When a seat frees up, the next person in line joins automatically" />}
+          {a.master && (
             <>
-              <h3>Who else can add games and accept seats</h3>
-              <p className="muted small">Instance admins always can. Add others here (not mods unless you want them).</p>
+              <h3>Who else manages games</h3>
+              <p className="muted small">
+                Only you, the Master Admin, link or unlink this Llamble. Seat packs members lend stay theirs; they can take them back any time.
+              </p>
+              <TRow on={a.admins_manage} onChange={(on) => put({ admins_manage: on })} label="Admins can manage games (add games, turn games on or off, approve seat packs)" />
+              <TRow on={a.managers_approve} onChange={(on) => put({ managers_approve: on })} label="The people below can also approve seat packs" />
+              <p className="muted small">People who can add games (not mods unless you want them):</p>
               {a.managers.map((m: any) => (
                 <div key={m.id} className="perm-row">
                   <span className="grow">{m.name || m.username}</span>
