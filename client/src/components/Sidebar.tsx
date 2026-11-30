@@ -8,7 +8,7 @@ import { sendGateway } from "../gateway";
 import { refreshVoicemailCount, useVoicemailCount, VoicemailInbox } from "./VoiceMessage";
 import { useCalls } from "../calls";
 import { useUnreadNotices } from "../notifications";
-import { can, canInvite, channelSort, currentChannelId, homeOf, isMessages, isUnread, memberName, notesForMe, openGuildView, openHome, openLibrary, openMessages, openMyProfile, selectChannel, useStore, type MsgTab } from "../store";
+import { can, canInvite, channelSort, currentChannelId, homeOf, isMessages, isUnread, memberName, notesForMe, openGamesPage, openGuildView, openHome, openLibrary, openMessages, openMyProfile, selectChannel, useStore, type MsgTab } from "../store";
 import { P, type Channel } from "../types";
 import { copy, openMenu, openModal, toggleCollapsed, toast, useUI } from "../ui";
 import { canShareScreen, joinVoice, leaveVoice, stopScreenShare, toggleCamera, toggleDeafen, toggleMute, setUserMuted, setUserVolume, userMuted, useVoice } from "../voice";
@@ -19,12 +19,13 @@ import { FriendsSidebar, PartiesSidebar } from "./Friends";
 import { useShallow } from "zustand/react/shallow";
 import { BOARD_NAME } from "../names";
 import { logout } from "../App";
+import { hubPackage, isGameHub, useGames } from "../gamehub";
 
 export function Sidebar() {
   const gid = useStore((s) => s.selectedGuild);
   return (
     <aside className="sidebar">
-      {gid === "@home" ? <HomeSidebar /> : isMessages(gid) ? <MessagesSidebar tab={gid as MsgTab} /> : gid === "@friends" ? <FriendsSidebar /> : <ChannelList guildId={gid} />}
+      {gid === "@home" ? <HomeSidebar /> : isMessages(gid) ? <MessagesSidebar tab={gid as MsgTab} /> : gid === "@friends" ? <FriendsSidebar /> : isGameHub(gid) ? <GameHubSidebar scope={gid} /> : <ChannelList guildId={gid} />}
       <VoicePanel />
       <UserPanel />
     </aside>
@@ -557,6 +558,7 @@ function HomeSidebar() {
   const filter = useStore((s) => (s.homePage === "board" ? s.boardFilter["@home"] ?? "all" : null));
   const unread = useStore((s) => notesForMe(s).filter((n) => !n.read).length);
   const notices = useUnreadNotices();
+  const gamesOn = useStore((s) => !!(s.config as any)?.games?.on);
   return (
     <>
       <div className="sidebar-header static">Home</div>
@@ -590,6 +592,31 @@ function HomeSidebar() {
           <span className="channel-emoji">📚</span>
           <span className="ellipsis">My Media</span>
         </div>
+        {gamesOn && (
+          <div className={"channel" + (page === "games" ? " active" : "")} onClick={() => openGamesPage()} title="Games to play together">
+            <span className="channel-emoji">🎲</span>
+            <span className="ellipsis">Games</span>
+          </div>
+        )}
+      </div>
+    </>
+  );
+}
+
+/** A game hub's left column: the game's name and your lobby. */
+function GameHubSidebar({ scope }: { scope: string }) {
+  const id = hubPackage(scope);
+  const p = useGames((s) => s.packages.find((x) => x.id === id));
+  const lobby = useGames((s) => (s.lobby?.package === id ? s.lobby : null));
+  return (
+    <>
+      <div className="sidebar-header static">{p?.name ?? "Game"}</div>
+      <div className="channel-scroll">
+        <div className="channel active">
+          <span className="channel-emoji">🎲</span>
+          <span className="ellipsis">{lobby ? "Your lobby" : "Lobbies"}</span>
+        </div>
+        {p && p.playing > 0 && <div className="muted small pad">{p.playing} playing now</div>}
       </div>
     </>
   );

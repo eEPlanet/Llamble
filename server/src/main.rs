@@ -7,6 +7,7 @@ mod demo;
 mod email;
 mod error;
 mod gateway;
+mod games;
 mod images;
 mod kids;
 mod models;
@@ -100,6 +101,7 @@ async fn main() -> anyhow::Result<()> {
     soundboard::migrate(&state.db).await?;
     voicebot::migrate(&state.db).await?;
     settings::load_into_cache(&state).await;
+    games::init(&state).await;
     // once: give servers made before role presets existed the standard roles
     let done: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'presets_v1'").fetch_optional(&state.db).await?;
     if done.is_none() {

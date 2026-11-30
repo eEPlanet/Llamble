@@ -62,7 +62,7 @@ interface State {
   /** what each board shows ("@home" or a server id): everything, or one kind */
   boardFilter: Record<string, BoardFilter>;
   /** what Home's main area shows: the board, or the Library */
-  homePage: "board" | "library" | "profile" | "voicemail";
+  homePage: "board" | "library" | "profile" | "voicemail" | "games";
   /** phones: showing the open page (true) or the server/channel list (false) */
   mobileMain: boolean;
   /** the friend whose page is open under Friends */
@@ -167,6 +167,11 @@ export function openMessages(tab?: MsgTab) {
   if (t === "@voicemail") return openVoicemail();
   localStorage.setItem("llamble.msgTab", t);
   selectChannel(t, null);
+}
+
+export function openGamesPage() {
+  localStorage.setItem("llamble.lastGuild", "@home");
+  set({ selectedGuild: "@home", homePage: "games" });
 }
 
 export function openLibrary() {
@@ -352,6 +357,10 @@ export function onEvent(l: Listener) {
 // ---------- gateway events ----------
 
 export function handleEvent(t: string, d: any) {
+  if (t === "GAME" || t === "GAME_INVITE" || t === "GAMES_UPDATE" || t === "GAME_SUGGESTION") {
+    import("./gamehub").then((m) => m.onGameEvent(t, d));
+    return;
+  }
   // forum spaces refetch what they show when anything in them changes
   if (d && typeof d === "object" && (t.startsWith("MESSAGE_") || t.startsWith("REACTION_") || t === "FORUM_BEST")) {
     const fc = d.channel_id && get().channels[d.channel_id];

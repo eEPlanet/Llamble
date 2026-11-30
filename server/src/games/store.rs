@@ -1,0 +1,323 @@
+//! The link to the Llamble Store. Turning games on means signing in to a store account:
+//! the store gives this server a token, and its public key (the only key games are checked
+//! against). Then staff add games from the store with one click, and members can suggest
+//! games to them.
+
+use super::{manager, require_enabled};
+use crate::error::{new_id, now_ms, random_token, ApiResult, AppError};
+use crate::state::{AuthUser, Shared};
+use axum::extract::{Path, Query, State};
+use axum::response::Html;
+use axum::Json;
+use dashmap::DashMap;
+use ed25519_dalek::VerifyingKey;
+use once_cell::sync::Lazy;
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+/// The store's address (LLAMBLE_STORE_URL changes it, for tests and staging).
+pub fn store_url() -> String {
+    std::env::var("LLAMBLE_STORE_URL").unwrap_or_else(|_| "https://store.llamble.com".into()).trim_end_matches('/').to_string()
+}
+
+async fn get_kv(state: &Shared, k: &str) -> Option<String> {
+    sqlx::query_scalar("SELECT v FROM game_store WHERE k = ?").bind(k).fetch_optional(&state.db).await.ok().flatten()
+}
+
+async fn set_kv(state: &Shared, k: &str, v: Option<&str>) {
+    match v {
+        Some(v) => {
+            let _ = sqlx::query("INSERT OR REPLACE INTO game_store (k, v) VALUES (?, ?)").bind(k).bind(v).execute(&state.db).await;
+        }
+        None => {
+            let _ = sqlx::query("DELETE FROM game_store WHERE k = ?").bind(k).execute(&state.db).await;
+        }
+    }
+}
+
+/// The link, if there is one: {instance, token, account, name}.
+pub async fn linked(state: &Shared) -> Option<Value> {
+    get_kv(state, "link").await.and_then(|v| serde_json::from_str(&v).ok())
+}
+
+/// The store's public key (learned when linking).
+pub async fn key(state: &Shared) -> Option<VerifyingKey> {
+    let k = get_kv(state, "key").await?;
+    VerifyingKey::from_bytes(&super::decode_key(&k)?).ok()
+}
+
+pub async fn manager_ids(state: &Shared) -> Vec<String> {
+    let mut ids: Vec<String> = sqlx::query_scalar("SELECT id FROM users WHERE instance_role IN ('master','admin') AND is_bot = 0").fetch_all(&state.db).await.unwrap_or_default();
+    ids.extend(state.s().game_managers);
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+async fn token(state: &Shared) -> ApiResult<String> {
+    linked(state).await.and_then(|l| l["token"].as_str().map(str::to_string)).ok_or_else(|| AppError::bad("Link this Llamble to a Llamble Store account first"))
+}
+
+fn http() -> reqwest::Client {
+    reqwest::Client::builder().timeout(std::time::Duration::from_secs(120)).build().unwrap_or_default()
+}
+
+// ---------------------------------------------------------------- staff settings
+
+pub async fn admin_get(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json<Value>> {
+    if !manager(&state, &auth) {
+        return Err(AppError::forbidden());
+    }
+    let l = linked(&state).await;
+    let s = state.s();
+    let mut managers = vec![];
+    for id in &s.game_managers {
+        if let Ok(u) = crate::models::get_user(&state.db, id).await {
+            managers.push(json!({ "id": id, "name": u.display_name, "username": u.username }));
+        }
+    }
+    let suggestions: Vec<(String, String, String, String, String, i64)> =
+        sqlx::query_as("SELECT g.id, g.slug, g.title, COALESCE(NULLIF(u.display_name, ''), u.username), g.note, g.created_at FROM game_suggestions g JOIN users u ON u.id = g.user_id ORDER BY g.created_at DESC LIMIT 50")
+            .fetch_all(&state.db)
+            .await?;
+    Ok(Json(json!({
+        "enabled": s.games_enabled, "admin": auth.is_admin, "store_url": store_url(),
+        "linked": l.map(|l| json!({ "account": l["account"], "name": l["name"] })),
+        "autojoin": s.game_waitlist_autojoin, "managers": managers,
+        "suggestions": suggestions.into_iter().map(|(id, slug, title, by, note, at)| json!({ "id": id, "slug": slug, "title": title, "by": by, "note": note, "at": at })).collect::<Vec<_>>(),
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct AdminPut {
+    pub enabled: Option<bool>,
+    pub autojoin: Option<bool>,
+    /// usernames (instance admins only)
+    pub managers: Option<Vec<String>>,
+}
+
+pub async fn admin_put(State(state): State<Shared>, auth: AuthUser, Json(r): Json<AdminPut>) -> ApiResult<Json<Value>> {
+    if !auth.is_admin {
+        return Err(AppError::forbidden());
+    }
+    let mut s = state.s();
+    if let Some(on) = r.enabled {
+        if on && linked(&state).await.is_none() {
+            return Err(AppError::bad("Sign in to the Llamble Store first"));
+        }
+        s.games_enabled = on;
+    }
+    if let Some(a) = r.autojoin {
+        s.game_waitlist_autojoin = a;
+    }
+    if let Some(names) = r.managers {
+        let mut ids = vec![];
+        for n in names.iter().take(50) {
+            let id: Option<String> = sqlx::query_scalar("SELECT id FROM users WHERE lower(username) = lower(?) AND is_bot = 0 AND is_kid = 0").bind(n.trim()).fetch_optional(&state.db).await?;
+            ids.push(id.ok_or_else(|| AppError::bad(format!("Nobody here is called {n}")))?);
+        }
+        s.game_managers = ids;
+    }
+    crate::settings::save(&state, &s).await?;
+    super::announce(&state).await;
+    let online = state.hub.online_users();
+    state.hub.send_users(&online, "CONFIG_UPDATE", &json!({ "games": { "on": s.games_enabled } }));
+    admin_get(State(state), auth).await
+}
+
+// ---------------------------------------------------------------- linking
+
+/// state nonce -> (who started it, when)
+static PENDING: Lazy<DashMap<String, (String, i64)>> = Lazy::new(Default::default);
+
+#[derive(Deserialize)]
+pub struct LinkReq {
+    /// this server's address as the person's browser reaches it
+    pub server: String,
+}
+
+/// Where to send the admin's browser to sign in to the store and link this Llamble.
+pub async fn link_start(State(state): State<Shared>, auth: AuthUser, Json(r): Json<LinkReq>) -> ApiResult<Json<Value>> {
+    if !auth.is_admin {
+        return Err(AppError::forbidden());
+    }
+    let server = r.server.trim().trim_end_matches('/');
+    if !(server.starts_with("https://") || server.starts_with("http://")) {
+        return Err(AppError::bad("bad server address"));
+    }
+    let nonce = random_token(18);
+    let now = now_ms();
+    PENDING.retain(|_, (_, t)| now - *t < 30 * 60 * 1000);
+    PENDING.insert(nonce.clone(), (auth.id.clone(), now));
+    let name: String = sqlx::query_scalar("SELECT name FROM guilds ORDER BY created_at LIMIT 1").fetch_optional(&state.db).await.ok().flatten().unwrap_or_else(|| "Llamble".into());
+    let enc = |s: &str| percent_encode(s);
+    Ok(Json(json!({
+        "url": format!("{}/link?name={}&return={}&state={}", store_url(), enc(&name), enc(&format!("{server}/api/games/store/linked")), enc(&nonce))
+    })))
+}
+
+fn percent_encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
+        .collect()
+}
+
+#[derive(Deserialize)]
+pub struct LinkedQ {
+    pub code: String,
+    pub state: String,
+}
+
+fn done_page(title: &str, text: &str) -> Html<String> {
+    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    Html(format!(
+        r#"<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width"><title>{t}</title><body style="font:17px system-ui;background:#192233;color:#eef1f7;display:grid;place-items:center;min-height:90vh"><div style="max-width:440px;text-align:center"><h1>{t}</h1><p>{x}</p></div>"#,
+        t = esc(title),
+        x = esc(text)
+    ))
+}
+
+/// The store sends the admin's browser back here with a one-time code.
+pub async fn link_done(State(state): State<Shared>, Query(q): Query<LinkedQ>) -> Html<String> {
+    let Some((_, (_by, at))) = PENDING.remove(&q.state) else {
+        return done_page("That didn't work", "This link is old or was already used. Start again from Llamble's game settings.");
+    };
+    if now_ms() - at > 30 * 60 * 1000 {
+        return done_page("That took too long", "Start again from Llamble's game settings.");
+    }
+    let r = http().post(format!("{}/api/link/exchange", store_url())).json(&json!({ "code": q.code })).send().await;
+    let Ok(r) = r else { return done_page("Couldn't reach the store", "Check this Llamble can reach the internet, then try again.") };
+    let Ok(v) = r.json::<Value>().await else { return done_page("That didn't work", "The store's answer wasn't readable. Try again.") };
+    let (Some(token), Some(key)) = (v["token"].as_str(), v["key"].as_str()) else {
+        return done_page("That didn't work", v["error"].as_str().unwrap_or("The store refused the link. Try again."));
+    };
+    if super::decode_key(key).is_none() {
+        return done_page("That didn't work", "The store's key wasn't valid.");
+    }
+    set_kv(&state, "key", Some(key)).await;
+    set_kv(&state, "link", Some(&json!({ "instance": v["instance"], "token": token, "account": v["account"], "name": v["name"] }).to_string())).await;
+    let mut s = state.s();
+    s.games_enabled = true;
+    let _ = crate::settings::save(&state, &s).await;
+    super::announce(&state).await;
+    let online = state.hub.online_users();
+    state.hub.send_users(&online, "CONFIG_UPDATE", &json!({ "games": { "on": true } }));
+    done_page("Games are on", "This Llamble is linked to the Llamble Store. You can close this and go back to Llamble.")
+}
+
+pub async fn unlink(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json<Value>> {
+    if !auth.is_admin {
+        return Err(AppError::forbidden());
+    }
+    if let Ok(t) = token(&state).await {
+        let _ = http().post(format!("{}/api/instance/unlink", store_url())).bearer_auth(t).send().await;
+    }
+    set_kv(&state, "link", None).await;
+    let mut s = state.s();
+    s.games_enabled = false;
+    crate::settings::save(&state, &s).await?;
+    super::announce(&state).await;
+    let online = state.hub.online_users();
+    state.hub.send_users(&online, "CONFIG_UPDATE", &json!({ "games": { "on": false } }));
+    Ok(Json(json!({ "ok": true })))
+}
+
+// ---------------------------------------------------------------- getting games
+
+/// The store's games: which are here, which this Llamble has, what's free.
+pub async fn browse(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json<Value>> {
+    require_enabled(&state)?;
+    let cat: Value = http().get(format!("{}/api/catalog", store_url())).send().await.map_err(|_| AppError::bad("Couldn't reach the Llamble Store"))?.json().await.map_err(|_| AppError::bad("The store's answer wasn't readable"))?;
+    let installed: Vec<String> = sqlx::query_scalar("SELECT DISTINCT id FROM game_packages").fetch_all(&state.db).await?;
+    let items: Vec<Value> = cat["items"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|i| i["kind"] == "game")
+        .map(|mut i| {
+            let here = i["package"].as_str().map(|p| installed.iter().any(|x| x == p)).unwrap_or(false);
+            i["installed"] = json!(here);
+            i
+        })
+        .collect();
+    Ok(Json(json!({ "items": items, "manager": manager(&state, &auth), "store_url": store_url() })))
+}
+
+#[derive(Deserialize)]
+pub struct InstallReq {
+    pub slug: String,
+}
+
+/// One click: the store adds the game to this Llamble (free games), sends its signed package,
+/// and it's installed.
+pub async fn install(State(state): State<Shared>, auth: AuthUser, Json(r): Json<InstallReq>) -> ApiResult<Json<Value>> {
+    require_enabled(&state)?;
+    if !manager(&state, &auth) {
+        return Err(AppError::forbidden_msg("Ask an admin to add this game"));
+    }
+    let t = token(&state).await?;
+    let c = http();
+    let got = c.post(format!("{}/api/instance/get", store_url())).bearer_auth(&t).json(&json!({ "slug": r.slug })).send().await.map_err(|_| AppError::bad("Couldn't reach the Llamble Store"))?;
+    let status = got.status();
+    let got: Value = got.json().await.unwrap_or(Value::Null);
+    if !status.is_success() {
+        return Err(AppError::bad(got["error"].as_str().unwrap_or("The store didn't add the game").to_string()));
+    }
+    let pkg = c.get(format!("{}/api/instance/package/{}", store_url(), r.slug)).bearer_auth(&t).send().await.map_err(|_| AppError::bad("Couldn't download the game"))?;
+    if !pkg.status().is_success() {
+        return Err(AppError::bad("The store didn't send the game"));
+    }
+    let bytes = pkg.bytes().await.map_err(|_| AppError::bad("The download didn't finish"))?;
+    let info = super::install_bytes(&state, &auth.id, &bytes).await?;
+    // the instance's license (seats, for paid games)
+    if got["license"].is_object() {
+        if let Ok(p) = super::verify_license(&state, &got["license"]).await {
+            if !p["free"].as_bool().unwrap_or(false) {
+                let _ = super::save_license(&state, &got["license"], &p, None).await;
+            }
+        }
+    }
+    let _ = sqlx::query("DELETE FROM game_suggestions WHERE slug = ?").bind(&r.slug).execute(&state.db).await;
+    Ok(Json(info))
+}
+
+#[derive(Deserialize)]
+pub struct SuggestReq {
+    pub slug: String,
+    pub title: String,
+    #[serde(default)]
+    pub note: String,
+}
+
+/// A member suggests a game to the people who can add it.
+pub async fn suggest(State(state): State<Shared>, auth: AuthUser, Json(r): Json<SuggestReq>) -> ApiResult<Json<Value>> {
+    require_enabled(&state)?;
+    if auth.is_kid {
+        return Err(AppError::forbidden());
+    }
+    let exists: Option<String> = sqlx::query_scalar("SELECT id FROM game_suggestions WHERE slug = ? AND user_id = ?").bind(&r.slug).bind(&auth.id).fetch_optional(&state.db).await?;
+    if exists.is_none() {
+        sqlx::query("INSERT INTO game_suggestions (id, slug, title, user_id, note, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+            .bind(new_id())
+            .bind(r.slug.chars().take(80).collect::<String>())
+            .bind(r.title.chars().take(80).collect::<String>())
+            .bind(&auth.id)
+            .bind(r.note.chars().take(300).collect::<String>())
+            .bind(now_ms())
+            .execute(&state.db)
+            .await?;
+    }
+    let ids = manager_ids(&state).await;
+    let name = crate::models::get_user(&state.db, &auth.id).await.map(|u| u.display_name).unwrap_or_default();
+    state.hub.send_users(&ids, "GAME_SUGGESTION", &json!({ "slug": r.slug, "title": r.title, "by": name }));
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn dismiss_suggestion(State(state): State<Shared>, auth: AuthUser, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    if !manager(&state, &auth) {
+        return Err(AppError::forbidden());
+    }
+    sqlx::query("DELETE FROM game_suggestions WHERE id = ?").bind(&id).execute(&state.db).await?;
+    Ok(Json(json!({ "ok": true })))
+}

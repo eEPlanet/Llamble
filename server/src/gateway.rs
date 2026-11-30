@@ -94,6 +94,7 @@ async fn ready_payload(state: &Shared, auth: &AuthUser) -> anyhow::Result<Value>
             "guild_create": state.s().guild_create,
             "people_name": state.s().people_name,
             "member_invites": state.s().member_invites,
+            "games": { "on": state.s().games_enabled },
             "watch": { "on": state.s().watch_party, "library": state.s().watch_library && !demo, "device": state.s().watch_device_stream, "jellyfin": !demo && state.s().watch_library && !state.s().jellyfin_url.is_empty() && !state.s().jellyfin_libraries.is_empty() },
             "media": {
                 "max_share": state.s().max_share,
@@ -301,6 +302,8 @@ async fn session(state: Shared, auth: AuthUser, sock: WebSocket, quiet: bool) {
     }
     // an alarm still ringing rings on this device too
     crate::api::alarms::on_ready(&state, &auth.id).await;
+    // back within a game lobby's grace period
+    crate::games::lobby::on_online(&state, &auth.id).await;
 
     let mut last_seen = Instant::now();
     let mut ping = tokio::time::interval(Duration::from_secs(25));
@@ -437,6 +440,10 @@ async fn session(state: Shared, auth: AuthUser, sock: WebSocket, quiet: bool) {
     set_viewing(&state, conn_id, &auth.id, None).await;
     let was_shown = state.hub.shown(&auth.id);
     let last = state.hub.unregister(&auth.id, conn_id);
+    if last {
+        // in a game lobby: their seat and slot are kept for the grace period
+        crate::games::lobby::on_offline(&state, &auth.id).await;
+    }
     if was_shown && !last && !state.hub.shown(&auth.id) {
         // only a ringing phone is left: they look offline
         state.emit_related(&auth.id, "PRESENCE_UPDATE", &json!({ "user_id": auth.id, "status": "offline" })).await;

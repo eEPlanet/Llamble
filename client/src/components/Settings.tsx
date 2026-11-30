@@ -2,6 +2,7 @@ import { canReplay, setReplayPrefs, useReplay, type ReplayPrefs } from "../repla
 import { startTutorial, useTour } from "../tutorial";
 import type { RecQuality } from "../nativerec";
 import { GamesSettings } from "./Games";
+import { GamesAdmin } from "./GameHub";
 import { ScheduleSettings } from "./Alarms";
 import { MicSoundPanel } from "./MicSoundPanel";
 import { BITRATES } from "../micsound";
@@ -620,6 +621,7 @@ export function UserSettings({ tab: initial }: { tab?: string }) {
         { id: "demo", label: "Demo account", hidden: !me.is_admin },
         { id: "server", label: "Settings & Updates", hidden: me.instance_role !== "master" },
         { id: "aimodel", label: "AI Model", hidden: me.instance_role !== "master" },
+        { id: "gamesadmin", label: "Games on this Llamble", hidden: !me.is_admin },
         { id: "remote", label: "Remote Access", hidden: me.instance_role !== "master" },
         { id: "end-section", label: "", section: true },
         { id: "tutorial", label: "Tutorial" },
@@ -636,6 +638,7 @@ export function UserSettings({ tab: initial }: { tab?: string }) {
       {tab === "schedule" && <ScheduleSettings />}
       {tab === "overlay" && <OverlaySettings />}
       {tab === "games" && <GamesSettings />}
+      {tab === "gamesadmin" && <GamesAdmin />}
       {tab === "performance" && <PerformanceSettings />}
       {tab === "recordings" && <Recordings />}
       {tab === "sessions" && <Sessions />}

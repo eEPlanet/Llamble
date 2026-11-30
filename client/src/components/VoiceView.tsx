@@ -1,3 +1,4 @@
+import { PlayGameButton } from "./GameHub";
 import { useEffect, useRef, useState } from "react";
 import { FriendsButton } from "./FriendsButton";
 import { Track, type Participant } from "livekit-client";
@@ -382,6 +383,7 @@ function VoiceRoom({ channel, chat, onChat }: { channel: Channel; chat: boolean;
         </button>
         <FriendsButton call />
         <ScreensButton />
+        {channel.kind !== "watch" && channel.kind !== "stage" && <PlayGameButton channelId={channel.id} />}
         <button
           className="call-btn hang"
           onClick={() => leaveVoice()}

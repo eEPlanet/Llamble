@@ -64,6 +64,15 @@ pub struct ServerSettings {
     /// which Jellyfin libraries are shared (their ids)
     #[serde(default)]
     pub jellyfin_libraries: Vec<String>,
+    /// the Games module: installed games, lobbies, Home → Games (off until staff turn it on)
+    #[serde(default)]
+    pub games_enabled: bool,
+    /// besides instance admins: people allowed to add games and accept seats (user ids)
+    #[serde(default)]
+    pub game_managers: Vec<String>,
+    /// when a seat frees up, the next person in line joins automatically (off: they get an offer)
+    #[serde(default = "yes")]
+    pub game_waitlist_autojoin: bool,
 }
 
 fn yes() -> bool {
@@ -106,6 +115,9 @@ impl ServerSettings {
             jellyfin_url: String::new(),
             jellyfin_key: String::new(),
             jellyfin_libraries: vec![],
+            games_enabled: false,
+            game_managers: vec![],
+            game_waitlist_autojoin: true,
         }
     }
     pub fn max_upload_bytes(&self) -> u64 {
@@ -135,7 +147,7 @@ pub async fn load_into_cache(state: &Shared) {
     *state.settings.write().unwrap() = s;
 }
 
-async fn save(state: &Shared, s: &ServerSettings) -> ApiResult<()> {
+pub async fn save(state: &Shared, s: &ServerSettings) -> ApiResult<()> {
     sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES ('server', ?)")
         .bind(serde_json::to_string(s).unwrap())
         .execute(&state.db)
@@ -218,6 +230,9 @@ pub async fn put_settings(State(state): State<Shared>, auth: AuthUser, Json(req)
     if !s.jellyfin_url.is_empty() && !(s.jellyfin_url.starts_with("http://") || s.jellyfin_url.starts_with("https://")) {
         return Err(AppError::bad("the Jellyfin address must start with http:// or https://"));
     }
+    if s.games_enabled && !before_games_linked(&state).await {
+        return Err(AppError::bad("Link this Llamble to a Llamble Store account first"));
+    }
     if !["connections", "everyone"].contains(&s.invite_search.as_str()) {
         return Err(AppError::bad("invite_search must be connections or everyone"));
     }
@@ -267,11 +282,16 @@ pub async fn put_settings(State(state): State<Shared>, auth: AuthUser, Json(req)
             "guild_create": s.guild_create,
             "people_name": s.people_name,
             "member_invites": s.member_invites,
+            "games": { "on": s.games_enabled },
             "watch": { "on": s.watch_party, "library": s.watch_library, "device": s.watch_device_stream, "jellyfin": s.watch_library && !s.jellyfin_url.is_empty() && !s.jellyfin_libraries.is_empty() },
             "media": { "max_share": s.max_share, "max_camera": s.max_camera, "mic_default_kbps": s.mic_default_kbps, "mic_max_kbps": s.mic_max_kbps, "server_recording": s.allow_server_recording },
         }),
     );
     Ok(Json(json!({ "settings": s })))
+}
+
+async fn before_games_linked(state: &Shared) -> bool {
+    crate::games::store::linked(state).await.is_some()
 }
 
 // ---------------------------------------------------------------- HTTPS only

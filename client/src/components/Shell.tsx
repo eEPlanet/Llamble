@@ -7,6 +7,8 @@ import { useEffect, useState } from "react";
 import { api, media as mediaSrc } from "../api";
 import { usePeopleName } from "../store";
 import { openServersSeen } from "./Discover";
+import { GameFrame, GameHubButtons, GameHubView, GameInvitePicker, GameInvites, GamesPage } from "./GameHub";
+import { isGameHub } from "../gamehub";
 import { can, canInvite, currentChannelId, homeOf, isMessages, isUnread, onEvent, openFriend, openGuildView, openHome, openMessages, selectChannel, showMobileNav, useStore } from "../store";
 import { isPhone, useIsPhone, wireSwipe } from "../phone";
 import { boardHasNew, useAnyBoardNew, useBoardHasNew } from "../boardnew";
@@ -140,6 +142,8 @@ export function Shell() {
           {selectedGuild === "@home" ? (
             homePage === "library" ? (
               <Library />
+            ) : homePage === "games" ? (
+              <GamesPage />
             ) : homePage === "profile" ? (
               <MyProfile />
             ) : homePage === "voicemail" ? (
@@ -148,6 +152,8 @@ export function Shell() {
             ) : (
               <Board key="@home" scope="@home" />
             )
+          ) : isGameHub(selectedGuild) ? (
+            <GameHubView key={selectedGuild} scope={selectedGuild} />
           ) : guildView ? (
             <Board key={selectedGuild} scope={selectedGuild} />
           ) : channel ? (
@@ -186,6 +192,9 @@ export function Shell() {
         {mobile && channel && (channel.kind === "text" || channel.kind === "party") && memberListOpen && <div className="member-backdrop" onClick={() => useStore.setState({ memberListOpen: false })} />}
         {channel && channel.guild_id && channel.kind === "text" && memberListOpen && <MemberList guildId={channel.guild_id} />}
       </div>
+      <GameFrame />
+      <GameInvites />
+      <GameInvitePicker />
       <CallScreens />
       <UrgentAlert />
       <Modals />
@@ -336,6 +345,7 @@ function GuildBar() {
         </button>
       </div>
       <div className="guild-sep" />
+      <GameHubButtons />
       {order.map((id) => {
         const g = guilds[id];
         if (!g) return null;
