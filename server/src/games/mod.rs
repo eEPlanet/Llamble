@@ -8,7 +8,9 @@
 
 pub mod lobby;
 pub mod referee;
+pub mod stats;
 pub mod store;
+pub mod tournament;
 
 use crate::error::{now_ms, ApiResult, AppError};
 use crate::state::{AuthUser, Shared};
@@ -72,6 +74,7 @@ CREATE TABLE IF NOT EXISTS game_suggestions (
     .execute(&state.db)
     .await;
     let _ = sqlx::query("ALTER TABLE game_licenses ADD COLUMN min_seats INTEGER NOT NULL DEFAULT 1").execute(&state.db).await;
+    stats::init(state).await;
     lobby::start_ticker(state.clone());
 }
 
@@ -285,7 +288,14 @@ pub async fn list(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json
             .unwrap_or_default()
             .into_iter()
             .filter(|g| !auth.is_kid || g["kids_ok"].as_bool().unwrap_or(false))
-            .map(|g| json!({ "id": g["id"], "name": g["name"], "blurb": g["blurb"], "slots": g["slots"] }))
+            .map(|g| {
+                json!({
+                    "id": g["id"], "name": g["name"], "blurb": g["blurb"], "slots": g["slots"], "options": g["options"],
+                    "competitive": g["competitive"].as_bool().unwrap_or(false), "rotations": lobby::rotations(&g),
+                    "spectate_modes": lobby::spectate_modes(&g), "stats": stats::stat_defs(&g),
+                    "achievements": g["achievements"].as_array().map(|a| a.len()).unwrap_or(0), "levels": g["levels"].is_object(),
+                })
+            })
             .collect();
         if games.is_empty() {
             continue;

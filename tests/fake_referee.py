@@ -2,7 +2,8 @@
 # A tiny referee (protocol referee-jsonl/1) for the Games tests: tic-tac-toe on 9 cells.
 # Options: {"clock": {"initial_s": N}} ends the game when the player to move runs out.
 # Bots play the first empty cell. Views: every seat sees the same board; "legal" only for
-# the seat to move (like real referees hide what isn't yours).
+# the seat to move (like real referees hide what isn't yours). Finished games carry per-player
+# stats (marks, xp, fastest_win) and unlock "three_in_a_row" for a winner by three in a row.
 import json, sys, threading, time
 
 tables = {}
@@ -14,6 +15,9 @@ def out(o):
         sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
 
 def outcome(t):
+    return with_stats(t, plain_outcome(t))
+
+def plain_outcome(t):
     if t.get("over"): return t["over"]
     c = t["cells"]
     for a, b, d in LINES:
@@ -22,6 +26,19 @@ def outcome(t):
     if all(x is not None for x in c):
         return {"winners": [], "reason": "board full", "points": []}
     return None
+
+def with_stats(t, o):
+    if o is None: return None
+    o = dict(o); w = o.get("winners", [])
+    st = {}
+    for s in (0, 1):
+        d = {"marks": sum(1 for x in t["cells"] if x == s), "xp": 30 if s in w else 10}
+        if s in w: d["fastest_win"] = t["moves"]
+        st[str(s)] = d
+    o["stats"] = st
+    if o.get("reason") == "three in a row":
+        o["unlocks"] = {str(w[0]): ["three_in_a_row"]}
+    return o
 
 def view(t, seat):
     o = outcome(t)

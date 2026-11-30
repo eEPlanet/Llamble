@@ -2,8 +2,11 @@
 # and adds a game from Home → Games → Get games, Host opens the game in its sandboxed frame, the
 # game's hello gets its lobby, a guest joins, Start from Llamble's lobby space, the game's
 # moves are relayed, the game asks for Llamble's invite picker, the game hub in the server
-# list, closing the game keeps the lobby, Leave ends it. The "game" is a stand-in page that
-# speaks the lobby protocol over postMessage; the referee is tests/fake_referee.py.
+# list, closing the game keeps the lobby, Leave ends it. Llamble's lobby page is a staging area:
+# the session card with the game's status, Playing and Waiting (next up / watching), and the
+# Just watch / Join the queue buttons; the hub's list shows the status and Join the queue.
+# The "game" is a stand-in page that speaks the lobby protocol over postMessage; the referee
+# is tests/fake_referee.py.
 import hashlib, io, json, os, sys, zipfile, requests
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives import serialization
@@ -40,6 +43,8 @@ s = ok(requests.post(B + "/api/setup", json={"username": "maya", "password": "de
 M, gid = s["token"], s["guild_id"]
 inv = ok(requests.post(f"{B}/api/guilds/{gid}/invites", headers=H(M), json={"max_uses": 5}))["code"]
 S = ok(requests.post(B + "/api/auth/register", json={"invite": inv, "username": "sam", "password": "pass-word-123"}))["token"]
+K = ok(requests.post(B + "/api/auth/register", json={"invite": inv, "username": "kim", "password": "pass-word-123"}))["token"]
+ok(requests.patch(B + "/api/users/@me", headers=H(K), json={"display_name": "Kim"}))
 ok(requests.patch(B + "/api/users/@me", headers=H(M), json={"display_name": "Maya"}))
 ok(requests.patch(B + "/api/users/@me", headers=H(S), json={"display_name": "Sam"}))
 store = fake_store.start(8188)
@@ -90,10 +95,31 @@ with sync_playwright() as p:
     pg.locator(".game-frame-bar").get_by_role("button", name="Lobby", exact=True).click()
     pg.locator(".lobby-slot", has_text="Sam · ready").wait_for()
     assert pg.locator(".game-hub-btn").count() == 1, "the game's hub is in the server list"
+    # the staging page: the game's status on the session card
+    fr.evaluate("send({op: 'set_status', line: 'Classic · round 1', fields: {mode: 'classic'}})")
+    card = pg.locator(".session-card")
+    card.get_by_text("Classic · round 1").wait_for()
+    card.get_by_text("mode: classic").wait_for()
+    assert "Waiting" in card.inner_text(), card.inner_text()
+    # kim joins: both slots are taken, so she's next up
+    call(K, {"op": "join", "id": lob["id"]})
+    pg.locator(".lobby-wait", has_text="Kim").get_by_text("next up").wait_for()
+    # Just watch: maya gives up her slot, kim comes in from the queue
+    pg.locator(".lobby-actions").get_by_role("button", name="Just watch").click()
+    pg.locator(".lobby-slot", has_text="Kim").wait_for()
+    pg.locator(".lobby-wait", has_text="Maya").get_by_text("watching").wait_for()
+    # Join the queue: maya is next up
+    pg.locator(".lobby-actions").get_by_role("button", name="Join the queue").click()
+    pg.locator(".lobby-wait", has_text="Maya").get_by_text("next up").wait_for()
     pg.screenshot(path="/tmp/shots/games-lobby-space.png")
+    # kim would rather watch: maya gets her slot back
+    call(K, {"op": "queue_leave"})
+    pg.locator(".lobby-slot", has_text="Maya").wait_for()
+    pg.locator(".lobby-wait", has_text="Kim").get_by_text("watching").wait_for()
     pg.locator(".lobby-actions").get_by_role("button", name="Start").click()
     fr.wait_for_function("window.got.some(m => m.op === 'start') && window.got.some(m => m.op === 'view')", timeout=6000)
     assert fr.evaluate("window.got.filter(m => m.op === 'start').pop().slot") == 0
+    card.locator(".session-state", has_text="Playing").wait_for()
     # the game's move goes to the referee; the view comes back to the game
     fr.evaluate("send({op: 'action', action: {type: 'move', cell: 4}})")
     fr.wait_for_function("window.got.some(m => m.op === 'view' && m.view.moves === 1)", timeout=6000)
@@ -108,6 +134,17 @@ with sync_playwright() as p:
     # Leave: out of the lobby
     pg.locator(".lobby-actions").get_by_role("button", name="Leave").click()
     pg.get_by_role("button", name="Host a lobby").wait_for()
+    # the hub's list: the lobby (sam playing, kim watching) with its status and an open slot
+    row = pg.locator(".lobby-row", has_text="Classic · round 1")
+    row.wait_for(timeout=20000)
+    row.get_by_role("button", name="Join", exact=True).wait_for()
+    row.get_by_role("button", name="Watch").wait_for()
+    assert "1 of 2 playing" in row.inner_text(), row.inner_text()
+    # kim goes back in line: now it's full, so a newcomer would join the queue
+    call(K, {"op": "queue_join"})
+    pg.wait_for_timeout(300)
+    call(M, {"op": "list_lobbies", "filters": {}})
+    row.get_by_role("button", name="Join the queue").wait_for()
     pg.screenshot(path="/tmp/shots/games-hub.png")
 store.shutdown()
 print("games ui ok")

@@ -8,7 +8,7 @@ import { useStore } from "../store";
 import { toast } from "../ui";
 import {
   call, canPlay, closeGame, gameName, hostLobby, hubPackage, joinLobby, leaveLobby, loadGames, openGame, openGameHub, pkg, setFrameWindow,
-  showFrame, shownHubs, useGames, type GamePackage, type Lobby,
+  showFrame, shownHubs, useGames, type GameInfo, type GamePackage, type GameStatus, type Lobby, type LobbyListing, type Tournament,
 } from "../gamehub";
 import { Icon, Toggle } from "./common";
 
@@ -25,6 +25,15 @@ const NO_LOBBIES: never[] = [];
 
 const PRIVACY: [string, string][] = [["open", "Open"], ["invite", "Invite only"], ["hidden", "Hidden"]];
 const DELAYS: [number, string][] = [[0, "No delay"], [30, "30 s"], [120, "2 min"]];
+const MODE_NAMES: Record<string, string> = { feed: "the table", follow: "follow a player", free: "free look" };
+const ROTATION_NAMES: Record<string, string> = { hold: "Keep the same players", winner_stays: "Winner stays", everyone_rotates: "Everyone rotates", tournament: "Tournament" };
+const STATE_NAMES: Record<string, string> = { open: "Waiting", playing: "Playing", ended: "Finished" };
+
+/** The ways spectators may watch (old lobbies only have free_look). */
+function modesOf(s: Record<string, any>): string[] {
+  if (Array.isArray(s.spectate_modes)) return s.spectate_modes;
+  return s.free_look ? ["feed", "follow", "free"] : ["feed", "follow"];
+}
 
 function seatText(p: GamePackage): string {
   if (p.free) return "Free";
@@ -38,7 +47,7 @@ function seatText(p: GamePackage): string {
 export function spectatorText(s: Record<string, any>, privacy: string): string {
   const p = PRIVACY.find(([k]) => k === privacy)?.[1] ?? "Open";
   if (s.spectators === false) return `${p} · No spectators`;
-  let t = "Spectators: " + (s.free_look ? "free look" : "player view");
+  let t = "Spectators: " + modesOf(s).map((m) => MODE_NAMES[m] ?? m).join(", ");
   const d = Number(s.delay_s || 0);
   if (d > 0) t += `, ${d < 60 ? d + " s" : d / 60 + " min"} delay`;
   if (s.talk_to_players) t += ", can talk to players";
@@ -50,6 +59,8 @@ export function spectatorText(s: Record<string, any>, privacy: string): string {
 export function GamesPage() {
   const { enabled, packages } = useGames();
   const [tab, setTab] = useState<"here" | "get" | "mine">("here");
+  /** the game whose leaderboards and achievements are open: package + game */
+  const [statsOf, setStatsOf] = useState<string>("");
   useEffect(() => {
     loadGames();
   }, []);
@@ -101,9 +112,15 @@ export function GamesPage() {
                 <button className="btn secondary" disabled={!canPlay(p)} onClick={() => call(p.id, { op: "quick_match", game: g.id }).then((r) => r.ok && openGameHub(p.id))}>
                   Quick match
                 </button>
+                <button className={"btn secondary" + (statsOf === p.id + "/" + g.id ? " on" : "")} onClick={() => setStatsOf(statsOf === p.id + "/" + g.id ? "" : p.id + "/" + g.id)}>
+                  Leaderboards
+                </button>
               </div>
             ))}
           </div>
+          {p.games.filter((g) => statsOf === p.id + "/" + g.id).map((g) => (
+            <GameStats key={g.id} p={p} g={g} />
+          ))}
         </div>
       ))}
     </div>
@@ -118,6 +135,7 @@ export function GameHubView({ scope }: { scope: string }) {
   const lobby = useGames((s) => (s.lobby?.package === id ? s.lobby : null));
   const list = useGames((s) => s.lists[id] ?? NO_LOBBIES);
   const [game, setGame] = useState<string>("");
+  const [filters, setFilters] = useState<Record<string, string>>({});
   useEffect(() => {
     if (!p) loadGames();
     call(id, { op: "list_lobbies", filters: {} });
@@ -126,6 +144,10 @@ export function GameHubView({ scope }: { scope: string }) {
   }, [id]);
   if (!p) return <div className="games-page muted">Loading…</div>;
   const g = game || p.games[0]?.id || "";
+  const gi = p.games.find((x) => x.id === g);
+  // the game's options only as filters for the list (the game's own lobby sets them)
+  const filterable = (gi?.options ?? []).filter((o) => o.type === "choice" || o.type === "bool");
+  const shown = list.filter((l) => l.game !== g || filterable.every((o) => !(o.key in filters) || JSON.stringify(l.options?.[o.key] ?? null) === filters[o.key]));
   return (
     <div className="games-page">
       <h1>
@@ -157,26 +179,26 @@ export function GameHubView({ scope }: { scope: string }) {
             </button>
           </div>
           <h3>Lobbies</h3>
-          {list.length === 0 && <p className="muted">No open lobbies right now. Host one and invite people.</p>}
-          {list.map((l) => (
-            <div key={l.id} className="lobby-row">
-              <div className="grow">
-                <div>
-                  {l.host_name}'s {gameName(p.id, l.game)} · {l.players} playing · {l.slots_free} open
-                </div>
-                <div className="muted small">{spectatorText(l.settings, l.privacy)}</div>
-              </div>
-              {l.slots_free > 0 && l.state !== "playing" && l.privacy === "open" && (
-                <button className="btn" onClick={() => joinLobby(p.id, l.id)}>
-                  Join
-                </button>
-              )}
-              {l.settings.spectators !== false && l.state === "playing" && (
-                <button className="btn secondary" onClick={() => joinLobby(p.id, l.id, true)}>
-                  Watch
-                </button>
-              )}
+          {filterable.length > 0 && (
+            <div className="lobby-filters">
+              {filterable.map((o) => (
+                <label key={o.key}>
+                  {o.label}
+                  <select value={filters[o.key] ?? ""} onChange={(e) => setFilters((f) => { const n = { ...f }; if (e.target.value === "") delete n[o.key]; else n[o.key] = e.target.value; return n; })}>
+                    <option value="">Any</option>
+                    {(o.type === "bool" ? [{ label: "On", value: true }, { label: "Off", value: false }] : o.choices ?? []).map((c) => (
+                      <option key={c.label} value={JSON.stringify(c.value ?? null)}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ))}
             </div>
+          )}
+          {shown.length === 0 && <p className="muted">No open lobbies right now. Host one and invite people.</p>}
+          {shown.map((l) => (
+            <LobbyRow key={l.id} l={l} p={p} />
           ))}
         </>
       )}
@@ -184,7 +206,64 @@ export function GameHubView({ scope }: { scope: string }) {
   );
 }
 
-/** The lobby from outside the game: who's where, ready, settings, chat. */
+/** A lobby in the hub's list: the game's status, how full, and whether you can join or watch. */
+function LobbyRow({ l, p }: { l: LobbyListing; p: GamePackage }) {
+  const max = l.slots_max ?? l.players + l.slots_free;
+  const canJoin = l.can_join ?? (l.privacy === "open" && l.slots_free > 0 && l.state !== "playing");
+  const canWatch = l.can_watch ?? l.settings.spectators !== false;
+  return (
+    <div className="lobby-row">
+      <div className="grow">
+        <div>
+          {l.host_name}'s {gameName(p.id, l.game)}
+          {l.status?.line ? <span className="muted"> · {l.status.line}</span> : null}
+        </div>
+        <div className="muted small">
+          {[
+            `${l.players} of ${max} playing`,
+            l.queue ? `${l.queue} next up` : "",
+            l.tournament === "running" ? "tournament on" : "",
+            STATE_NAMES[l.state] ?? l.state,
+            spectatorText(l.settings, l.privacy),
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+        </div>
+      </div>
+      {canJoin && (
+        <button className="btn" onClick={() => joinLobby(p.id, l.id)}>
+          {l.slots_free > 0 && l.state !== "playing" ? "Join" : "Join the queue"}
+        </button>
+      )}
+      {canWatch && (
+        <button className="btn secondary" onClick={() => joinLobby(p.id, l.id, true)}>
+          Watch
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** The game's status: the short line and its fields (mode, map, round...). */
+function StatusView({ st }: { st?: GameStatus }) {
+  if (!st || (!st.line && !Object.keys(st.fields || {}).length)) return null;
+  return (
+    <div className="session-status">
+      {st.line && <span>{st.line}</span>}
+      {Object.entries(st.fields || {}).map(([k, v]) => (
+        <span key={k} className="session-field">
+          {k}: {v}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * Llamble's lobby page: a staging and viewing area, not a copy of the game's lobby. The
+ * session (game, status, state), who's playing this round, who's waiting (next up or
+ * watching), the watch area, chat, and the queue buttons. The game's own lobby sets its options.
+ */
 function LobbySpace({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
   const users = useStore((s) => s.users);
   const chat = useGames((s) => s.chat);
@@ -194,24 +273,40 @@ function LobbySpace({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
   const me = lobby.members.find((m) => m.user === lobby.you);
   const host = lobby.host === lobby.you;
   const info = p.games.find((x) => x.id === lobby.game);
-  const max = info?.slots?.max ?? 2;
+  const max = lobby.slots_max ?? info?.slots?.max ?? 2;
   const names = info?.slots?.names ?? [];
   const send = (msg: Record<string, any>) => call(p.id, msg);
   const playing = lobby.state === "playing";
-  const watchers = lobby.members.filter((m) => m.spectator);
-  const waiting = lobby.members.filter((m) => m.waiting);
+  const t = lobby.tournament ?? null;
+  const tOn = t?.state === "running";
+  const humans = lobby.members.filter((m) => !m.bot || m.slot !== null);
+  const waitingList = humans.filter((m) => m.slot === null).sort((a, b) => (a.queue ?? 999) - (b.queue ?? 999));
   const notReady = lobby.members.some((m) => m.slot !== null && !m.bot && !m.ready && m.user !== lobby.host);
   const filled = lobby.members.filter((m) => m.slot !== null).length;
-  const canStart = host && !playing && filled >= (info?.slots?.min ?? 2) && !notReady;
+  const canStart = host && !playing && !tOn && filled >= (info?.slots?.min ?? 2) && !notReady;
+  const inQueue = !!me?.queue;
+  const nextMatch = t && t.next !== null ? t.matches[t.next] : null;
+  const waitLabel = (m: (typeof lobby.members)[number]) => {
+    if (tOn) {
+      if (t!.out.includes(m.user)) return "knocked out · watching";
+      if (nextMatch && (nextMatch.a === m.user || nextMatch.b === m.user)) return "next up";
+      return t!.players.some((x) => x.user === m.user) ? "in the tournament" : "watching";
+    }
+    if (m.queue) return m.queue === 1 ? "next up" : `next up · #${m.queue}`;
+    if (m.waiting) return "waiting for a seat";
+    return "watching";
+  };
   return (
     <div className="lobby-space">
-      <div className="lobby-head">
+      <div className="session-card lobby-head">
         <div className="grow">
           <div className="bold">
-            {gameName(p.id, lobby.game)} lobby {playing ? "· playing" : lobby.state === "ended" ? "· game over" : ""}
+            {gameName(p.id, lobby.game)} <span className={"session-state " + lobby.state}>{STATE_NAMES[lobby.state] ?? lobby.state}</span>
           </div>
+          <StatusView st={lobby.status} />
           <div className="muted small">
-            Host: {host ? "you" : lobby.members.find((m) => m.user === lobby.host)?.name} · {spectatorText(lobby.settings, lobby.privacy)}
+            Host: {host ? "you" : lobby.members.find((m) => m.user === lobby.host)?.name} · {filled} of {max} playing
+            {lobby.queue?.length ? ` · ${lobby.queue.length} next up` : ""} · {ROTATION_NAMES[lobby.rotation ?? "hold"]} · {spectatorText(lobby.settings, lobby.privacy)}
           </div>
         </div>
         <button className="btn" onClick={() => (frame?.package === p.id ? showFrame(true) : openGame(p.id, lobby.game, lobby.id))}>
@@ -227,114 +322,91 @@ function LobbySpace({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
           </button>
         </div>
       )}
-      <div className="lobby-slots">
-        {Array.from({ length: max }, (_, i) => {
-          const m = lobby.members.find((x) => x.slot === i);
-          return (
-            <div key={i} className="lobby-slot">
-              <span className="slot-name">{names[i] ?? `Slot ${i + 1}`}</span>
-              {m ? (
-                <span className="grow">
-                  {m.name}
-                  {m.user === lobby.you ? " (you)" : ""}
-                  {m.user === lobby.host ? " · host" : ""}
-                  {!m.bot && !playing && m.user !== lobby.host ? (m.ready ? " · ready" : " · not ready") : ""}
-                  {m.away ? " · away" : ""}
-                </span>
-              ) : (
-                <span className="grow muted">Open</span>
-              )}
-              {!m && !playing && me && me.slot !== i && (
-                <button className="btn small secondary" onClick={() => send({ op: "pick_slot", slot: i })}>
-                  Sit here
-                </button>
-              )}
-              {!m && !playing && host && (
-                <button className="btn small secondary" onClick={() => send({ op: "add_bot", slot: i, level: 2 })}>
-                  Computer
-                </button>
-              )}
-              {m && host && m.user !== lobby.you && !playing && (
-                <button className="btn small secondary" onClick={() => send({ op: "kick", user: m.user })}>
-                  {m.bot ? "Remove" : "Kick"}
-                </button>
-              )}
-              {m && !host && m.away && !m.bot && m.user !== lobby.you && (
-                <button className="btn small secondary" onClick={() => send({ op: "vote_kick", user: m.user })}>
-                  Vote kick
-                </button>
-              )}
-            </div>
-          );
-        })}
+      {t && <Bracket t={t} />}
+      <div className="lobby-group">
+        <div className="lobby-group-head">Playing</div>
+        <div className="lobby-slots">
+          {Array.from({ length: max }, (_, i) => {
+            const m = lobby.members.find((x) => x.slot === i);
+            return (
+              <div key={i} className="lobby-slot">
+                <span className="slot-name">{names[i] ?? `Slot ${i + 1}`}</span>
+                {m ? (
+                  <span className="grow">
+                    {m.name}
+                    {m.user === lobby.you ? " (you)" : ""}
+                    {m.user === lobby.host ? " · host" : ""}
+                    {!m.bot && !playing && m.user !== lobby.host ? (m.ready ? " · ready" : " · not ready") : ""}
+                    {m.away ? " · away" : ""}
+                  </span>
+                ) : (
+                  <span className="grow muted">Open</span>
+                )}
+                {m && host && m.user !== lobby.you && !playing && (
+                  <button className="btn small secondary" onClick={() => send({ op: "kick", user: m.user })}>
+                    {m.bot ? "Remove" : "Kick"}
+                  </button>
+                )}
+                {m && !host && m.away && !m.bot && m.user !== lobby.you && (
+                  <button className="btn small secondary" onClick={() => send({ op: "vote_kick", user: m.user })}>
+                    Vote kick
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+      <div className="lobby-group">
+        <div className="lobby-group-head">Waiting</div>
+        {waitingList.length === 0 && <div className="muted small">Nobody is waiting.</div>}
+        {waitingList.map((m) => (
+          <div key={m.user} className="lobby-wait">
+            <span className="grow">
+              {m.name}
+              {m.user === lobby.you ? " (you)" : ""}
+              {m.user === lobby.host ? " · host" : ""}
+              {m.away ? " · away" : ""}
+            </span>
+            <span className={"wait-tag" + (waitLabel(m).startsWith("next up") ? " next" : "")}>{waitLabel(m)}</span>
+            {host && m.user !== lobby.you && (
+              <button className="btn small secondary" onClick={() => send({ op: "kick", user: m.user })}>
+                Kick
+              </button>
+            )}
+          </div>
+        ))}
       </div>
       {playing && (me?.spectator || me?.slot === null) && <WatchArea lobby={lobby} p={p} />}
-      {(watchers.length > 0 || waiting.length > 0) && (
-        <div className="muted small">
-          {watchers.length > 0 && <>Watching: {watchers.map((m) => m.name).join(", ")}. </>}
-          {waiting.length > 0 && <>Waiting for a seat: {waiting.map((m) => m.name).join(", ")}.</>}
-        </div>
-      )}
-      {host && !playing && (
-        <div className="lobby-settings">
-          <label>
-            Lobby
-            <select value={lobby.privacy} onChange={(e) => send({ op: "set_privacy", privacy: e.target.value })}>
-              {PRIVACY.map(([k, v]) => (
-                <option key={k} value={k}>
-                  {v}
-                </option>
-              ))}
-            </select>
-          </label>
-          <TRow on={lobby.settings.spectators !== false} onChange={(on) => send({ op: "set_setting", key: "spectators", value: on })} label="Spectators" />
-          {lobby.settings.spectators !== false && (
-            <>
-              <TRow on={!!lobby.settings.free_look} onChange={(on) => send({ op: "set_setting", key: "free_look", value: on })} label="Free look" />
-              <label>
-                Delay
-                <select value={lobby.settings.delay_s || 0} onChange={(e) => send({ op: "set_setting", key: "delay_s", value: Number(e.target.value) })}>
-                  {DELAYS.map(([k, v]) => (
-                    <option key={k} value={k}>
-                      {v}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <TRow on={!!lobby.settings.talk_to_players} onChange={(on) => send({ op: "set_setting", key: "talk_to_players", value: on })} label="Spectators can talk to players" />
-            </>
-          )}
-        </div>
-      )}
       <div className="lobby-actions">
-        <button className="btn secondary" onClick={() => leaveLobby()}>
-          Leave
-        </button>
-        <button className="btn secondary" onClick={() => useGames.setState({ inviting: true })}>
-          Invite
-        </button>
-        {me?.spectator ? (
-          <button className="btn secondary" onClick={() => send({ op: "spectate", on: false })}>
-            Play instead
+        {me && me.slot === null && !inQueue && !tOn && (
+          <button className="btn" onClick={() => send({ op: "queue_join" })}>
+            Join the queue
           </button>
-        ) : (
-          lobby.settings.spectators !== false && !(playing && me?.slot !== null) && (
-            <button className="btn secondary" onClick={() => send({ op: "spectate", on: true })}>
-              Watch instead
-            </button>
-          )
         )}
-        {!host && me && me.slot !== null && !playing && (
+        {me && (inQueue || (me.slot !== null && !playing && !tOn)) && (
+          <button className="btn secondary" onClick={() => send({ op: "queue_leave" })}>
+            Just watch
+          </button>
+        )}
+        {!host && me && me.slot !== null && !playing && !tOn && (
           <button className="btn" onClick={() => send({ op: "ready", on: !me.ready })}>
             {me.ready ? "Not ready" : "Ready"}
           </button>
         )}
-        {host && (
+        {host && !tOn && (
           <button className="btn" disabled={!canStart} onClick={() => send({ op: lobby.state === "ended" ? "rematch" : "start" })} title={notReady ? "Waiting for everyone to be ready" : ""}>
             {lobby.state === "ended" ? "Rematch" : "Start"}
           </button>
         )}
+        <button className="btn secondary" onClick={() => useGames.setState({ inviting: true })}>
+          Invite
+        </button>
+        <button className="btn secondary" onClick={() => leaveLobby()}>
+          Leave
+        </button>
       </div>
+      {host && !playing && <HostSettings lobby={lobby} info={info} send={send} />}
       <div className="lobby-chat">
         {chat.length === 0 && <div className="muted small">{me?.spectator ? "Spectators chat with each other here." : "Chat with the lobby."}</div>}
         {chat.map((c, i) => (
@@ -357,12 +429,159 @@ function LobbySpace({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
   );
 }
 
-/** Watching from the lobby page: the game live, and whose view you're watching. */
+/** The host's lobby settings: privacy, rotation or a tournament, and how spectators watch. */
+function HostSettings({ lobby, info, send }: { lobby: Lobby; info?: GameInfo; send: (m: Record<string, any>) => void }) {
+  const [format, setFormat] = useState("single");
+  const [seeding, setSeeding] = useState("join");
+  const [bestOf, setBestOf] = useState(1);
+  const t = lobby.tournament;
+  const rotations = info?.rotations ?? ["hold"];
+  const gameModes = info?.spectate_modes ?? ["feed", "follow"];
+  const modes = modesOf(lobby.settings);
+  const setMode = (m: string, on: boolean) => {
+    const next = gameModes.filter((x) => (x === m ? on : modes.includes(x)));
+    if (next.length) send({ op: "set_setting", key: "spectate_modes", value: next });
+    else toast("Leave at least one way to watch", "error");
+  };
+  return (
+    <div className="lobby-settings">
+      <label>
+        Lobby
+        <select value={lobby.privacy} onChange={(e) => send({ op: "set_privacy", privacy: e.target.value })}>
+          {PRIVACY.map(([k, v]) => (
+            <option key={k} value={k}>
+              {v}
+            </option>
+          ))}
+        </select>
+      </label>
+      {rotations.length > 1 && t?.state !== "running" && (
+        <label>
+          After each game
+          <select value={lobby.rotation ?? "hold"} onChange={(e) => send({ op: "set_rotation", rotation: e.target.value })}>
+            {rotations.map((r) => (
+              <option key={r} value={r}>
+                {ROTATION_NAMES[r] ?? r}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {lobby.rotation === "tournament" && t?.state !== "running" && (
+        <div className="tournament-setup">
+          <select value={format} onChange={(e) => setFormat(e.target.value)}>
+            <option value="single">Single elimination</option>
+            <option value="round_robin">Round robin</option>
+          </select>
+          <select value={seeding} onChange={(e) => setSeeding(e.target.value)}>
+            <option value="join">Seeded by join order</option>
+            <option value="random">Random seeding</option>
+          </select>
+          <select value={bestOf} onChange={(e) => setBestOf(Number(e.target.value))}>
+            {[1, 3, 5, 7].map((n) => (
+              <option key={n} value={n}>
+                {n === 1 ? "One game a match" : `Best of ${n}`}
+              </option>
+            ))}
+          </select>
+          <button className="btn small" onClick={async () => {
+            const r = await call(lobby.package, { op: "tournament_create", format, seeding, best_of: bestOf });
+            if (r.ok) call(lobby.package, { op: "tournament_start" });
+          }}>
+            Start the tournament
+          </button>
+        </div>
+      )}
+      {t?.state === "running" && (
+        <button className="btn small secondary" onClick={() => send({ op: "tournament_cancel" })}>
+          End the tournament
+        </button>
+      )}
+      <TRow on={lobby.settings.spectators !== false} onChange={(on) => send({ op: "set_setting", key: "spectators", value: on })} label="Spectators" />
+      {lobby.settings.spectators !== false && (
+        <>
+          {gameModes.map((m) => (
+            <TRow key={m} on={modes.includes(m)} onChange={(on) => setMode(m, on)} label={"Watch: " + (MODE_NAMES[m] ?? m)} />
+          ))}
+          <label>
+            Delay
+            <select value={lobby.settings.delay_s || 0} onChange={(e) => send({ op: "set_setting", key: "delay_s", value: Number(e.target.value) })}>
+              {DELAYS.map(([k, v]) => (
+                <option key={k} value={k}>
+                  {v}
+                </option>
+              ))}
+            </select>
+          </label>
+          <TRow on={!!lobby.settings.talk_to_players} onChange={(on) => send({ op: "set_setting", key: "talk_to_players", value: on })} label="Spectators can talk to players" />
+        </>
+      )}
+    </div>
+  );
+}
+
+/** The tournament, the same in every game: rounds, who's playing now, who's next. */
+function Bracket({ t }: { t: Tournament }) {
+  const name = (u: string | null, n: string | null) => (u ? n || "Someone" : "—");
+  const rounds = Array.from({ length: t.rounds }, (_, r) => t.matches.filter((m) => m.round === r));
+  const now = t.current !== null ? t.matches[t.current] : null;
+  const next = t.next !== null ? t.matches[t.next] : null;
+  const champ = t.players.find((p) => p.user === t.champion)?.name;
+  return (
+    <div className="bracket">
+      <div className="bold">
+        {t.format === "round_robin" ? "Round robin" : "Single elimination"}
+        {t.best_of > 1 ? ` · best of ${t.best_of}` : ""} · {t.state === "setup" ? "getting ready" : t.state === "done" ? "finished" : "on"}
+      </div>
+      {champ && <div className="bracket-champ">Winner: {champ}</div>}
+      {now && t.state === "running" && (
+        <div className="small">
+          Now: {name(now.a, now.a_name)} vs {name(now.b, now.b_name)}
+          {next ? ` · Next: ${name(next.a, next.a_name)} vs ${name(next.b, next.b_name)}` : ""}
+        </div>
+      )}
+      <div className="bracket-rounds">
+        {rounds.map((ms, r) => (
+          <div key={r} className="bracket-round">
+            <div className="muted small">Round {r + 1}</div>
+            {ms.map((m) => (
+              <div key={m.id} className={"bracket-match " + m.state}>
+                {m.state === "bye" ? (
+                  <span>{name(m.a ?? m.b, m.a_name ?? m.b_name)} · bye</span>
+                ) : (
+                  <>
+                    <span className={m.winner && m.winner === m.a ? "bold" : ""}>{name(m.a, m.a_name)}</span>
+                    {" "}
+                    {m.state === "waiting" && !m.a && !m.b ? "" : `${m.wins_a}–${m.wins_b}`}{" "}
+                    <span className={m.winner && m.winner === m.b ? "bold" : ""}>{name(m.b, m.b_name)}</span>
+                  </>
+                )}
+              </div>
+            ))}
+          </div>
+        ))}
+      </div>
+      {t.standings && (
+        <div className="small">
+          {t.standings.map((s, i) => (
+            <div key={s.user}>
+              {i + 1}. {s.name} · {s.points} pts ({s.won}–{s.lost}
+              {s.drawn ? `–${s.drawn}` : ""})
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Watching from the lobby page: the game live, and how you're watching it (what the host allows). */
 function WatchArea({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
   const frame = useGames((s) => s.frame);
   const [of, setOf] = useState<string>("public");
   const info = p.games.find((x) => x.id === lobby.game);
   const names = info?.slots?.names ?? [];
+  const modes = modesOf(lobby.settings);
   const players = lobby.members.filter((m) => m.slot !== null).sort((a, b) => (a.slot ?? 0) - (b.slot ?? 0));
   const watching = frame?.package === p.id && frame.inline;
   return (
@@ -377,13 +596,14 @@ function WatchArea({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
             call(p.id, { op: "watch", of: /^\d+$/.test(v) ? Number(v) : v });
           }}
         >
-          <option value="public">The table</option>
-          {players.map((m) => (
-            <option key={m.user} value={String(m.slot)}>
-              {m.name} ({names[m.slot!] ?? `slot ${m.slot! + 1}`})
-            </option>
-          ))}
-          {lobby.settings.free_look && <option value="all">Whole game (free look)</option>}
+          {modes.includes("feed") && <option value="public">The table</option>}
+          {modes.includes("follow") &&
+            players.map((m) => (
+              <option key={m.user} value={String(m.slot)}>
+                {m.name} ({names[m.slot!] ?? `slot ${m.slot! + 1}`})
+              </option>
+            ))}
+          {modes.includes("free") && <option value="all">Whole game (free look)</option>}
         </select>
         {!watching && (
           <button className="btn small" onClick={() => openGame(p.id, lobby.game, lobby.id, true)}>
@@ -392,6 +612,84 @@ function WatchArea({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
         )}
       </div>
       <div className="watch-area-game" ref={(el) => useGames.getState().watchEl !== el && useGames.setState({ watchEl: el })} />
+    </div>
+  );
+}
+
+/** A game's leaderboards (this Llamble) and your achievements, on its card in Home → Games. */
+function GameStats({ p, g }: { p: GamePackage; g: GameInfo }) {
+  const [tab, setTab] = useState<"board" | "ach">("board");
+  const [stat, setStat] = useState<string>("");
+  const [mode, setMode] = useState<string>("");
+  const [board, setBoard] = useState<any>(null);
+  const [ach, setAch] = useState<any[] | null>(null);
+  const base = `/api/games/stats/${encodeURIComponent(p.id)}`;
+  useEffect(() => {
+    const q = new URLSearchParams({ game: g.id, ...(stat ? { stat } : {}), ...(mode ? { mode } : {}) });
+    api(`${base}/leaderboard?${q}`).then(setBoard).catch(() => setBoard({ rows: [], stats: [], modes: [] }));
+  }, [p.id, g.id, stat, mode]);
+  useEffect(() => {
+    if (tab === "ach") api(`${base}/achievements/@me`).then((r) => setAch(r.achievements.filter((a: any) => a.game === g.id))).catch(() => setAch([]));
+  }, [tab, p.id, g.id]);
+  const statName = (id: string) => board?.stats?.find((s: any) => s.id === id)?.name ?? id;
+  return (
+    <div className="game-stats">
+      <div className="watch-tabs">
+        <button className={"watch-tab" + (tab === "board" ? " on" : "")} onClick={() => setTab("board")}>
+          Leaderboards
+        </button>
+        {(g.achievements ?? 0) > 0 && (
+          <button className={"watch-tab" + (tab === "ach" ? " on" : "")} onClick={() => setTab("ach")}>
+            Achievements
+          </button>
+        )}
+      </div>
+      {tab === "board" && board && (
+        <>
+          <div className="lobby-filters">
+            <select value={board.stat} onChange={(e) => setStat(e.target.value)}>
+              {(board.stats ?? []).map((s: any) => (
+                <option key={s.id} value={s.id}>
+                  {s.name || s.id}
+                </option>
+              ))}
+            </select>
+            {board.modes?.length > 0 && (
+              <select value={mode} onChange={(e) => setMode(e.target.value)}>
+                <option value="">Every mode</option>
+                {board.modes.map((m: string) => (
+                  <option key={m} value={m}>
+                    {m}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+          {board.rows.length === 0 && <p className="muted small">Nobody here has played {g.name} yet.</p>}
+          {board.rows.map((r: any) => (
+            <div key={r.user} className="board-row">
+              <span className="board-rank">{r.rank}</span>
+              <span className="grow">
+                {r.name}
+                {r.level ? <span className="muted small"> · level {r.level}</span> : null}
+              </span>
+              <span className="bold" title={statName(board.stat)}>
+                {Number.isInteger(r.value) ? r.value : Number(r.value).toFixed(1)}
+              </span>
+            </div>
+          ))}
+        </>
+      )}
+      {tab === "ach" && ach && (
+        <div className="game-list">
+          {ach.map((a) => (
+            <div key={a.id} className={"game-row" + (a.unlocked ? "" : " locked")}>
+              <span className="grow">{a.name || a.id}</span>
+              <span className="muted small">{a.unlocked ? `Unlocked ${new Date(a.unlocked_at).toLocaleDateString()}` : "Locked"}</span>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

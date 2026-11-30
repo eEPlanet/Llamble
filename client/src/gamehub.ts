@@ -17,18 +17,41 @@ useVoice.subscribe((v, p) => {
   if (v.channelId !== p.channelId || v.muted !== p.muted || v.deafened !== p.deafened) sendVoice();
 });
 
-export type GameInfo = { id: string; name: string; blurb?: string; slots?: { min: number; max: number; names?: string[] } };
+export type GameOption = { key: string; label: string; type: string; choices?: { label: string; value: any }[] };
+export type StatDef = { id: string; name?: string; kind?: string; higher_is_better?: boolean };
+export type GameInfo = {
+  id: string; name: string; blurb?: string; slots?: { min: number; max: number; names?: string[] }; options?: GameOption[];
+  competitive?: boolean; rotations?: string[]; spectate_modes?: string[]; stats?: StatDef[]; achievements?: number; levels?: boolean;
+};
 export type GamePackage = {
   id: string; version: string; name: string; studio?: string; publisher?: string; web: boolean; free: boolean;
   games: GameInfo[]; seats: { free: boolean; total?: number; used?: number; open?: number; personal?: boolean };
   playing: number; lobbies: number;
 };
-export type LobbyMember = { user: string; name: string; slot: number | null; spectator: boolean; ready: boolean; bot?: boolean; level?: number; away: boolean; waiting: boolean };
+export type LobbyMember = {
+  user: string; name: string; slot: number | null; spectator: boolean; ready: boolean; bot?: boolean; level?: number; away: boolean; waiting: boolean;
+  /** "Just watch" */
+  sitting_out?: boolean;
+  /** place in the next-up queue (1 = next) */
+  queue?: number | null;
+};
+/** What the game says about itself: a short line and a few fields (mode, map, round...). */
+export type GameStatus = { line: string; fields: Record<string, string>; picture?: string } | null;
+export type TMatch = { id: number; round: number; a: string | null; b: string | null; a_name: string | null; b_name: string | null; wins_a: number; wins_b: number; draws: number; winner: string | null; state: string };
+export type Tournament = {
+  format: string; seeding: string; best_of: number; state: string; players: { user: string; name: string }[]; matches: TMatch[];
+  current: number | null; next: number | null; champion: string | null; out: string[]; rounds: number;
+  standings?: { user: string; name: string; points: number; won: number; lost: number; drawn: number }[];
+};
 export type Lobby = {
   id: string; package: string; game: string; host: string; privacy: string; settings: Record<string, any>; options: Record<string, any>;
   members: LobbyMember[]; slots_free: number; state: string; you: string; origin: string | null;
+  status?: GameStatus; queue?: string[]; rotation?: string; tournament?: Tournament | null; slots_max?: number;
 };
-export type LobbyListing = { id: string; game: string; host_name: string; players: number; slots_free: number; privacy: string; settings: Record<string, any>; state: string; options: Record<string, any> };
+export type LobbyListing = {
+  id: string; game: string; host_name: string; players: number; slots_free: number; privacy: string; settings: Record<string, any>; state: string; options: Record<string, any>;
+  status?: GameStatus; slots_max?: number; queue?: number; rotation?: string; tournament?: string | null; can_join?: boolean; can_watch?: boolean;
+};
 export type GameInvite = { lobby: string; package: string; game: string; from: string; from_name: string; at: number };
 type Chat = { from: string; name: string; text: string; spectator: boolean };
 
@@ -129,6 +152,13 @@ export function onGameEvent(t: string, d: any) {
       break;
     case "chat":
       useGames.setState({ chat: [...s.chat, msg].slice(-200) });
+      break;
+    case "tournament":
+      if (s.lobby && s.lobby.package === d.package) useGames.setState({ lobby: { ...s.lobby, tournament: msg.tournament } });
+      break;
+    case "achievement":
+      // the game shows its own when it's open
+      if (!frameOpenFor(d.package)) toast(`Achievement unlocked: ${msg.name || msg.id}`);
       break;
     case "kicked":
       useGames.setState({ lobby: null, chat: [] });

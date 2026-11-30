@@ -5,8 +5,11 @@
 # computer players, clocks (referee events), seats for paid games (instance licenses,
 # personal licenses and their guest seats, offering seats to the instance, the line), kids,
 # linking to the store (tests/fake_store.py), one-click installs, suggestions, and removing
-# a package.
-# Needs LLAMBLE_GAME_GRACE_MS=1500, LLAMBLE_GAME_BOT_PAUSE_MS=200 and LLAMBLE_STORE_URL=http://127.0.0.1:8188 (run_all.sh sets them).
+# a package. Lobbies v2: the game's status, the next-up queue and its rotations (winner stays,
+# everyone rotates, just watch), tournaments (single elimination with and without a bye, round
+# robin), stats, leaderboards, levels and achievements, and the ways spectators may watch.
+# Needs LLAMBLE_GAME_GRACE_MS=1500, LLAMBLE_GAME_BOT_PAUSE_MS=200, LLAMBLE_GAME_MATCH_PAUSE_MS=300
+# and LLAMBLE_STORE_URL=http://127.0.0.1:8188 (run_all.sh sets them).
 import base64, hashlib, io, json, os, sys, threading, time, zipfile, requests
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives import serialization
@@ -38,7 +41,17 @@ def package(key, pid, paid=False, version="1.0.0", raw=False):
             "options": [{"key": "clock", "label": "Clock", "type": "choice", "default": 0,
                          "choices": [{"label": "None", "value": None}, {"label": "1 s", "value": {"initial_s": 1}}]},
                         {"key": "big", "label": "Big", "type": "bool", "default": False}],
-            "server": "referee"}],
+            "server": "referee"},
+            # the same referee as a competitive game, with stats, achievements and levels
+            {"id": "duel", "name": "Duel", "slots": {"min": 2, "max": 2, "names": ["X", "O"]}, "competitive": True,
+             "spectate": {"allowed": True, "modes": ["feed", "follow"]}, "kids_ok": True, "options": [], "server": "referee",
+             "stats": [{"id": "marks", "name": "Marks", "kind": "sum"}, {"id": "xp", "name": "XP", "kind": "sum"},
+                       {"id": "fastest_win", "name": "Fastest win", "kind": "min", "higher_is_better": False},
+                       {"id": "bogus", "name": "Bogus", "kind": "count"}],
+             "achievements": [{"id": "first_win", "name": "First win", "goal": {"stat": "wins", "value": 1}},
+                              {"id": "veteran", "name": "Veteran", "goal": {"stat": "games_played", "value": 100}},
+                              {"id": "three_in_a_row", "name": "Three in a row", "goal": "game"}],
+             "levels": {"stat": "xp", "per_level": 50}}],
         "client": {"web": "client/web/index.html"},
         "server": {"type": "native", "protocol": "referee-jsonl/1", "builds": {"linux-x64": "server/linux/ref"}},
         "files": {n: {"sha256": hashlib.sha256(d).hexdigest(), "size": len(d)} for n, d in files.items()},
@@ -230,6 +243,8 @@ call(Y, {"op": "watch", "of": 1})
 assert ey.wait(lambda m: m["op"] == "view" and m["of"] == 1, "player view")["view"]["seat"] == 1
 assert call(Y, {"op": "watch", "of": "all"})["code"] == "no_free_look"
 call(W, {"op": "set_setting", "key": "free_look", "value": True})
+lob = ew.wait(lambda m: m["op"] == "lobby" and m["lobby"]["settings"]["free_look"], "free look on")["lobby"]
+assert lob["settings"]["spectate_modes"] == ["feed", "follow", "free"], "an old manifest's free_look flag is the free mode"
 assert call(Y, {"op": "watch", "of": "all"})["ok"]
 ey.wait(lambda m: m["op"] == "view" and m["of"] == "all", "free look")
 # who can talk to whom: spectators and players apart, unless the host lets them talk
@@ -321,6 +336,190 @@ call(X, {"op": "leave"})
 time.sleep(0.2)
 call(W, {"op": "list_lobbies", "filters": {}})
 assert ew.wait(lambda m: m["op"] == "lobby_list", "empty list")["lobbies"] == [], "the last one out closes the lobby"
+
+# ---- lobbies v2: the game's status
+TOK = {WID: W, XID: X, YID: Y, ZID: Z}
+EAR = {WID: ew, XID: ex, YID: ey, ZID: ez}
+def mem(lob, uid): return next((x for x in lob["members"] if x["user"] == uid), None)
+def slot_of(lob, uid): return (mem(lob, uid) or {}).get("slot")
+for e in (ew, ex, ey, ez): e.clear()
+call(W, {"op": "host", "game": "duel"})
+lob = ew.wait(lambda m: m["op"] == "lobby" and m["lobby"].get("game") == "duel", "duel lobby")["lobby"]
+DL = lob["id"]
+assert lob["rotation"] == "hold" and lob["queue"] == [] and lob["status"] is None and lob["slots_max"] == 2
+assert lob["settings"]["spectate_modes"] == ["feed", "follow"] and lob["settings"]["free_look"] is False
+call(W, {"op": "set_status", "line": "Round 1 " + "x" * 300, "fields": {"k%02d" % i: i for i in range(20)}})
+lob = ew.wait(lambda m: m["op"] == "lobby" and m["lobby"]["status"], "status")["lobby"]
+assert len(lob["status"]["line"]) == 100 and len(lob["status"]["fields"]) == 8 and lob["status"]["fields"]["k00"] == "0", lob["status"]
+assert call(W, {"op": "set_status", "line": "x", "picture": "https://example.com/p.png"})["code"] == "bad_status"
+call(W, {"op": "set_status", "line": "Classic · first to three", "fields": {"mode": "classic", "round": 1}, "picture": "client/web/map.png"})
+lob = ew.wait(lambda m: m["op"] == "lobby" and (m["lobby"]["status"] or {}).get("fields", {}).get("mode") == "classic", "status 2")["lobby"]
+assert lob["status"]["picture"] == "client/web/map.png" and lob["status"]["fields"]["round"] == "1"
+call(X, {"op": "list_lobbies", "filters": {"game": "duel"}})
+li = ex.wait(lambda m: m["op"] == "lobby_list" and m["lobbies"], "list with status")["lobbies"][0]
+assert li["status"]["line"] == "Classic · first to three" and li["slots_max"] == 2 and li["can_join"] and li["can_watch"] and li["queue"] == 0
+
+# ---- the next-up queue: more people than slots
+for t in (X, Y, Z): call(t, {"op": "join", "id": DL})
+lob = ez.wait(lambda m: m["op"] == "lobby" and len(m["lobby"]["members"]) == 4, "four in")["lobby"]
+assert slot_of(lob, XID) == 1 and lob["queue"] == [YID, ZID], lob["queue"]
+assert mem(lob, YID)["queue"] == 1 and mem(lob, ZID)["queue"] == 2
+assert call(X, {"op": "set_status", "line": "hi"})["ok"], "a player may set the status"
+assert call(Y, {"op": "set_status", "line": "hi"})["code"] == "not_player"
+assert call(X, {"op": "set_rotation", "rotation": "winner_stays"})["code"] == "not_host"
+assert call(W, {"op": "set_rotation", "rotation": "sideways"})["code"] == "bad_rotation"
+call(W, {"op": "set_status", "line": "Classic", "fields": {"mode": "classic"}})
+call(W, {"op": "set_rotation", "rotation": "winner_stays"})
+call(X, {"op": "ready", "on": True})
+def ended_lobby(ear, timeout=6):
+    "the lobby right after the round's end (anything older came before the ended event)"
+    end = time.time() + timeout
+    while time.time() < end:
+        g = ear.game()
+        i = next((i for i, m in enumerate(g) if m["op"] == "ended"), None)
+        if i is not None:
+            for m in g[i + 1:]:
+                if m["op"] == "lobby": return m["lobby"]
+        time.sleep(0.05)
+    raise AssertionError("no lobby after the end: %s" % g[-4:])
+def play(a, b):
+    "slot 0 (a) wins: three in a row"
+    for t, c in ((a, 0), (b, 3), (a, 1), (b, 4), (a, 2)):
+        r = call(TOK[t], {"op": "action", "action": {"type": "move", "cell": c}}); assert r["ok"], r
+for e in (ew, ex, ey, ez): e.clear()
+assert call(W, {"op": "start"})["ok"]
+play(WID, XID)
+lob = ended_lobby(ew)
+# winner stays: wren keeps her slot, xena goes to the back of the queue, yuri comes in
+assert slot_of(lob, WID) == 0 and slot_of(lob, YID) == 1 and slot_of(lob, XID) is None, lob["members"]
+assert lob["queue"] == [ZID, XID], lob["queue"]
+assert mem(lob, YID)["ready"], "coming in from the queue counts as ready"
+# stats, a level and achievements came with the result
+st = ew.wait(lambda m: m["op"] == "stats", "stats")
+assert st["match"]["wins"] == 1 and st["match"]["marks"] == 3 and st["match"]["xp"] == 30 and st["totals"]["wins"] == 1 and st["mode"] == "classic"
+assert "bogus" not in st["match"] and st["level"] == 1 and st["verified"]
+got = {m["id"] for m in ew.game() if m["op"] == "achievement"}
+assert got == {"first_win", "three_in_a_row"}, got
+assert not any(m["op"] == "achievement" for m in ex.game()), "the loser unlocked nothing"
+# "Just watch": out of the queue, seat kept
+call(X, {"op": "queue_leave"})
+lob = ex.wait(lambda m: m["op"] == "lobby" and mem(m["lobby"], XID)["sitting_out"], "just watch")["lobby"]
+assert lob["queue"] == [ZID] and not mem(lob, XID)["spectator"]
+# everyone rotates: both players leave, the queue fills both slots
+call(W, {"op": "set_rotation", "rotation": "everyone_rotates"})
+for e in (ew, ex, ey, ez): e.clear()
+call(W, {"op": "rematch"})
+play(WID, YID)
+lob = ended_lobby(ew)
+assert slot_of(lob, ZID) == 0 and slot_of(lob, WID) == 1 and slot_of(lob, YID) is None and lob["queue"] == [YID], (lob["members"], lob["queue"])
+call(X, {"op": "queue_join"})
+lob = ex.wait(lambda m: m["op"] == "lobby" and m["lobby"]["queue"] == [YID, XID], "back in the queue")["lobby"]
+# rematch uses the queue: zane (slot 0) beats wren
+for e in (ew, ex, ey, ez): e.clear()
+call(W, {"op": "rematch"})
+play(ZID, WID)
+lob = ended_lobby(ew)
+assert slot_of(lob, ZID) is None and slot_of(lob, WID) is None and {slot_of(lob, YID), slot_of(lob, XID)} == {0, 1}, (lob["members"], lob["queue"])
+
+# ---- tournaments: four players, single elimination, no byes
+assert call(W, {"op": "tournament_create", "format": "swiss"})["code"] == "bad_tournament"
+call(W, {"op": "tournament_create", "format": "single", "seeding": "join", "best_of": 1})
+tt = ew.wait(lambda m: m["op"] == "tournament" and m["tournament"], "tournament set up")["tournament"]
+assert tt["state"] == "setup" and tt["format"] == "single"
+def match_on(a, b):
+    "the tournament started the match a (slot 0) v b (slot 1)"
+    return ew.wait(lambda m: m["op"] == "lobby" and m["lobby"]["state"] == "playing" and slot_of(m["lobby"], a) == 0 and slot_of(m["lobby"], b) == 1, f"match {a} v {b}", timeout=8)["lobby"]
+for e in (ew, ex, ey, ez): e.clear()
+call(W, {"op": "tournament_start"})
+lob = match_on(WID, ZID)   # seeds 1 v 4
+assert slot_of(lob, XID) is None and slot_of(lob, YID) is None and lob["tournament"]["state"] == "running"
+tt = lob["tournament"]
+assert [(m["a"], m["b"]) for m in tt["matches"]] == [(WID, ZID), (XID, YID), (None, None)] and tt["current"] == 0 and tt["next"] == 1
+assert call(X, {"op": "pick_slot", "slot": 0})["code"] == "tournament_on"
+assert call(X, {"op": "queue_join"})["code"] == "tournament_on"
+assert call(W, {"op": "start"})["code"] in ("playing", "tournament_on")
+# no joining mid-tournament: the boss comes in watching
+ea = Ear(A)
+assert call(A, {"op": "join", "id": DL})["ok"]
+lob = ea.wait(lambda m: m["op"] == "lobby" and mem(m["lobby"], m["lobby"]["you"]), "boss in")["lobby"]
+assert mem(lob, lob["you"])["slot"] is None and mem(lob, lob["you"])["sitting_out"]
+assert call(A, {"op": "queue_join"})["code"] == "tournament_on"
+call(A, {"op": "leave"}); ea.close()
+for e in (ew, ex, ey, ez): e.clear()
+play(WID, ZID)
+tt = ew.wait(lambda m: m["op"] == "tournament" and m["tournament"]["matches"][0]["winner"] == WID, "match 1 result")["tournament"]
+assert ZID in tt["out"]
+lob = match_on(XID, YID)
+assert mem(lob, ZID)["sitting_out"], "knocked out: watching"
+for e in (ew, ex, ey, ez): e.clear()
+play(XID, YID)
+lob = match_on(WID, XID)
+for e in (ew, ex, ey, ez): e.clear()
+play(WID, XID)
+tt = ew.wait(lambda m: m["op"] == "tournament" and m["tournament"]["state"] == "done", "tournament over", timeout=8)["tournament"]
+assert tt["champion"] == WID and set(tt["out"]) == {ZID, YID, XID}
+
+# ---- three players: single elimination with a bye
+call(Z, {"op": "leave"})
+call(W, {"op": "tournament_create", "format": "single"})
+for e in (ew, ex, ey, ez): e.clear()
+call(W, {"op": "tournament_start"})
+lob = match_on(XID, YID)
+tt = lob["tournament"]
+assert tt["matches"][0]["state"] == "bye" and tt["matches"][0]["winner"] == WID and tt["matches"][2]["a"] == WID, tt["matches"]
+for e in (ew, ex, ey, ez): e.clear()
+play(XID, YID)
+match_on(WID, XID)
+for e in (ew, ex, ey, ez): e.clear()
+play(WID, XID)
+tt = ew.wait(lambda m: m["op"] == "tournament" and m["tournament"]["state"] == "done", "bye tournament over", timeout=8)["tournament"]
+assert tt["champion"] == WID
+
+# ---- round robin, three players (everyone sits out one round)
+call(W, {"op": "tournament_create", "format": "round_robin"})
+for e in (ew, ex, ey, ez): e.clear()
+call(W, {"op": "tournament_start"})
+lob = match_on(XID, YID)
+assert sum(1 for m in lob["tournament"]["matches"] if m["state"] == "bye") == 3
+for a, b in ((XID, YID), (WID, YID), (WID, XID)):
+    match_on(a, b)
+    for e in (ew, ex, ey, ez): e.clear()
+    play(a, b)
+tt = ew.wait(lambda m: m["op"] == "tournament" and m["tournament"]["state"] == "done", "round robin over", timeout=8)["tournament"]
+assert tt["champion"] == WID and tt["standings"][0]["user"] == WID and tt["standings"][0]["points"] == 2, tt["standings"]
+call(W, {"op": "tournament_cancel"})
+ew.wait(lambda m: m["op"] == "lobby" and m["lobby"]["rotation"] == "hold" and m["lobby"]["tournament"] is None, "tournament cleared")
+
+# ---- leaderboards, a person's stats and achievements
+lb = ok(requests.get(f"{B}/api/games/stats/{P}/leaderboard", headers=H(X), params={"game": "duel", "stat": "wins"}))
+assert lb["rows"][0]["user"] == WID and lb["rows"][0]["name"] == "wren" and lb["rows"][0]["rank"] == 1 and lb["verified"]
+wins = {r["user"]: r["value"] for r in lb["rows"]}
+assert wins[WID] == 7 and wins[XID] == 3 and wins[ZID] == 1 and wins[YID] == 0, wins
+assert lb["modes"] == ["classic"] and lb["rows"][0]["level"] >= 2
+assert ok(requests.get(f"{B}/api/games/stats/{P}/leaderboard", headers=H(X), params={"game": "duel", "stat": "wins", "mode": "blitz"}))["rows"] == []
+fw = ok(requests.get(f"{B}/api/games/stats/{P}/leaderboard", headers=H(X), params={"game": "duel", "stat": "fastest_win"}))
+assert fw["rows"][0]["value"] == 5, "lowest first when lower is better"
+assert requests.get(f"{B}/api/games/stats/{P}/leaderboard", headers=H(X), params={"game": "duel", "stat": "nope"}).status_code == 400
+us = ok(requests.get(f"{B}/api/games/stats/{P}/user/@me", headers=H(W), params={"game": "duel"}))["games"][0]
+assert us["totals"]["wins"] == 7 and us["totals"]["games_played"] == 8 and us["level"] == 1 + int(us["totals"]["xp"] // 50)
+assert len(us["matches"]) == 8 and us["matches"][0]["verified"]
+ach = {a["id"]: a for a in ok(requests.get(f"{B}/api/games/stats/{P}/achievements/{WID}", headers=H(X)))["achievements"]}
+assert ach["first_win"]["unlocked"] and ach["three_in_a_row"]["unlocked"] and not ach["veteran"]["unlocked"]
+
+# ---- the ways to watch (the game's modes; the host turns them on and off)
+call(Z, {"op": "join", "id": DL, "spectate": True})
+ez.wait(lambda m: m["op"] == "lobby" and mem(m["lobby"], ZID) and mem(m["lobby"], ZID)["spectator"], "zane watching")
+assert call(W, {"op": "set_setting", "key": "free_look", "value": True})["code"] == "no_free_look"
+assert call(W, {"op": "set_setting", "key": "spectate_modes", "value": ["free"]})["code"] == "bad_setting"
+assert call(W, {"op": "set_setting", "key": "spectate_modes", "value": []})["code"] == "bad_setting"
+call(W, {"op": "set_setting", "key": "spectate_modes", "value": ["feed"]})
+ez.wait(lambda m: m["op"] == "lobby" and m["lobby"]["settings"]["spectate_modes"] == ["feed"], "feed only")
+assert call(Z, {"op": "watch", "of": 0})["code"] == "no_follow"
+assert call(Z, {"op": "watch", "of": "public"})["ok"]
+call(W, {"op": "set_setting", "key": "spectate_modes", "value": ["follow", "feed"]})
+ez.wait(lambda m: m["op"] == "lobby" and m["lobby"]["settings"]["spectate_modes"] == ["feed", "follow"], "follow back on")
+assert call(Z, {"op": "watch", "of": 0})["ok"]
+for t in (W, X, Y, Z): call(t, {"op": "leave"})
 
 # ---- invite only, hidden, kids
 call(W, {"op": "host", "game": "ttt", "privacy": "hidden"})

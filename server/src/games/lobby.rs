@@ -10,8 +10,17 @@
 //!   and the host turned it on. The host can delay what spectators see.
 //! - The host is just a role: it passes to the next member when the host leaves.
 //! - Lobbies live in memory and close when the last person leaves.
+//! - Llamble's lobby page is a staging and viewing area: the game's status (set_status), who's
+//!   playing this round, and everyone else waiting ("next up" in the queue, or watching).
+//! - The next-up queue is for games with fewer slots than people (separate from the line for
+//!   seats). Every member who isn't spectating, sitting out or in a slot is in it, in order.
+//!   Free slots go to the front of the queue. The host picks a rotation the game allows: hold
+//!   (players keep their slots), winner_stays, everyone_rotates (those who leave a slot go to
+//!   the back of the queue), or a tournament (tournament.rs; Llamble starts each match).
+//! - Stats and achievements from the referee's outcome are kept per person (stats.rs).
 
-use super::{game_of, is_free, referee};
+use super::tournament::{self, Tournament};
+use super::{game_of, is_free, referee, stats};
 use crate::error::{new_id, now_ms};
 use crate::state::{AuthUser, Shared};
 use once_cell::sync::Lazy;
@@ -28,6 +37,80 @@ fn grace_ms() -> i64 {
 }
 const OFFER_MS: i64 = 30_000;
 const DELAYS: [i64; 3] = [0, 30, 120];
+pub const ROTATIONS: [&str; 4] = ["hold", "winner_stays", "everyone_rotates", "tournament"];
+/// feed: the table everyone may see; follow: one player's view; free: the whole game (free look)
+pub const MODES: [&str; 3] = ["feed", "follow", "free"];
+const STATUS_LINE: usize = 100;
+const STATUS_FIELDS: usize = 8;
+
+/// Pause between tournament matches (tests shorten it with LLAMBLE_GAME_MATCH_PAUSE_MS)
+fn match_pause_ms() -> i64 {
+    std::env::var("LLAMBLE_GAME_MATCH_PAUSE_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(4000)
+}
+
+/// The rotations a game allows: its manifest's list (hold is always there), tournaments only
+/// for competitive games.
+pub fn rotations(g: &Value) -> Vec<String> {
+    let competitive = g["competitive"].as_bool().unwrap_or(false);
+    let mut r: Vec<String> = match g["rotations"].as_array() {
+        Some(a) => a.iter().filter_map(|x| x.as_str()).filter(|x| ROTATIONS.contains(x)).map(String::from).collect(),
+        None => ["hold", "winner_stays", "everyone_rotates"].map(String::from).to_vec(),
+    };
+    if !r.iter().any(|x| x == "hold") {
+        r.insert(0, "hold".into());
+    }
+    if competitive && !r.iter().any(|x| x == "tournament") {
+        r.push("tournament".into());
+    }
+    if !competitive {
+        r.retain(|x| x != "tournament");
+    }
+    r
+}
+
+/// The ways a game can be watched. Older manifests only have the free_look flag.
+pub fn spectate_modes(g: &Value) -> Vec<String> {
+    if let Some(a) = g["spectate"]["modes"].as_array() {
+        let v: Vec<String> = a.iter().filter_map(|x| x.as_str()).filter(|x| MODES.contains(x)).map(String::from).collect();
+        if !v.is_empty() {
+            return v;
+        }
+    }
+    let mut v = vec!["feed".to_string(), "follow".to_string()];
+    if g["spectate"]["free_look"].as_bool().unwrap_or(false) {
+        v.push("free".into());
+    }
+    v
+}
+
+/// The game's status, size-capped: {line, fields: {k: v}, picture?}.
+fn clean_status(msg: &Value) -> Result<Value, (String, String)> {
+    let line: String = msg["line"].as_str().unwrap_or("").trim().chars().take(STATUS_LINE).collect();
+    let mut fields = Map::new();
+    if let Some(o) = msg["fields"].as_object() {
+        for (k, v) in o.iter().take(STATUS_FIELDS) {
+            let k: String = k.chars().take(24).collect();
+            let v: String = match v {
+                Value::String(s) => s.chars().take(40).collect(),
+                Value::Number(n) => n.to_string(),
+                Value::Bool(b) => b.to_string(),
+                _ => continue,
+            };
+            if !k.is_empty() {
+                fields.insert(k, json!(v));
+            }
+        }
+    }
+    let mut out = json!({ "line": line, "fields": fields });
+    if let Some(p) = msg["picture"].as_str() {
+        // a file in the game's own client files, nothing else
+        if p.len() > 200 || p.contains("..") || p.contains(':') || p.starts_with('/') || p.contains('\\') {
+            return Err(err("bad_status", "The picture must be a file in the game"));
+        }
+        out["picture"] = json!(p);
+    }
+    Ok(out)
+}
 
 type CallResult = Result<(), (String, String)>;
 
@@ -50,6 +133,8 @@ struct Member {
     joined: i64,
     watch: Value,
     kick_votes: HashSet<String>,
+    /// "Just watch": keeps their seat but stays out of the queue
+    sit_out: bool,
 }
 
 impl Member {
@@ -79,6 +164,16 @@ struct Lobby {
     to_act: Vec<usize>,
     /// when the computer makes its next move (the ticker plays it)
     bot_due: Option<i64>,
+    /// what the game says about itself: {line, fields, picture?}
+    status: Value,
+    /// next up (user ids, in order)
+    queue: Vec<String>,
+    rotation: String,
+    tournament: Option<Tournament>,
+    /// this round's human players (slot, user), for results
+    round: Vec<(usize, String)>,
+    /// when the tournament's next match starts (the ticker starts it)
+    match_due: Option<i64>,
 }
 
 struct Wait {
@@ -143,7 +238,8 @@ impl Lobby {
             .map(|m| {
                 let mut o = json!({
                     "user": m.user, "name": m.name, "slot": m.slot, "spectator": m.spectator, "ready": m.ready,
-                    "away": m.offline_since.is_some(), "waiting": m.waiting,
+                    "away": m.offline_since.is_some(), "waiting": m.waiting, "sitting_out": m.sit_out,
+                    "queue": self.queue.iter().position(|u| *u == m.user).map(|i| i + 1),
                 });
                 if let Some(l) = m.bot {
                     o["bot"] = json!(true);
@@ -156,8 +252,70 @@ impl Lobby {
             "v": self.v, "id": self.id, "package": self.package, "game": self.game, "host": self.host,
             "privacy": self.privacy, "scope": "instance", "settings": self.settings, "options": self.options,
             "members": members, "slots_free": max.saturating_sub(self.players()), "state": self.state, "you": you,
-            "origin": self.origin,
+            "origin": self.origin, "status": self.status, "queue": self.queue, "rotation": self.rotation,
+            "tournament": self.tournament.as_ref().map(|t| t.json()), "slots_max": max,
         })
+    }
+
+    fn tournament_on(&self) -> bool {
+        self.tournament.as_ref().map(|t| t.running()).unwrap_or(false)
+    }
+
+    /// The queue is everyone who isn't playing, spectating or sitting out, in order (new
+    /// people at the back). During a tournament the bracket decides instead.
+    fn normalize_queue(&mut self) {
+        if self.tournament_on() {
+            self.queue.clear();
+            return;
+        }
+        let want = |m: &Member| m.human() && !m.spectator && !m.sit_out && m.slot.is_none();
+        let keep: Vec<String> = self.queue.iter().filter(|u| self.member(u).map(want).unwrap_or(false)).cloned().collect();
+        let mut rest: Vec<&Member> = self.members.iter().filter(|m| want(m) && !keep.contains(&m.user)).collect();
+        rest.sort_by_key(|m| m.joined);
+        let rest: Vec<String> = rest.into_iter().map(|m| m.user.clone()).collect();
+        self.queue = keep;
+        self.queue.extend(rest);
+    }
+
+    /// Free slots go to the front of the queue (people with a seat; the rest wait for one).
+    fn fill_from_queue(&mut self, max: usize) {
+        if self.state == "playing" || self.tournament_on() {
+            return;
+        }
+        while let Some(s) = self.free_slot(max) {
+            let Some(i) = self.queue.iter().position(|u| self.member(u).map(|m| m.seat.is_some() && m.slot.is_none()).unwrap_or(false)) else { break };
+            let u = self.queue.remove(i);
+            if let Some(m) = self.member_mut(&u) {
+                m.slot = Some(s);
+                // they asked to play: no need to confirm again
+                m.ready = true;
+            }
+        }
+    }
+
+    /// After a round: who leaves their slot (to the back of the queue), then the queue fills.
+    fn rotate(&mut self, outcome: &Value, max: usize) {
+        self.normalize_queue();
+        let someone_waits = self.queue.iter().any(|u| self.member(u).map(|m| m.seat.is_some()).unwrap_or(false));
+        if self.rotation != "hold" && someone_waits {
+            let winners: Vec<usize> = outcome["winners"].as_array().map(|a| a.iter().filter_map(|x| x.as_u64().map(|x| x as usize)).collect()).unwrap_or_default();
+            let rot = self.rotation.clone();
+            for m in self.members.iter_mut().filter(|m| m.human()) {
+                let Some(s) = m.slot else { continue };
+                let leave = match rot.as_str() {
+                    // a draw: everyone rotates
+                    "winner_stays" => winners.is_empty() || !winners.contains(&s),
+                    "everyone_rotates" => true,
+                    _ => false,
+                };
+                if leave {
+                    m.slot = None;
+                    m.ready = false;
+                }
+            }
+            self.normalize_queue();
+        }
+        self.fill_from_queue(max);
     }
 
     fn listing(&self, max: usize) -> Value {
@@ -165,7 +323,11 @@ impl Lobby {
         json!({
             "id": self.id, "game": self.game, "host_name": host_name, "players": self.players(),
             "slots_free": max.saturating_sub(self.players()), "options": self.options, "privacy": self.privacy,
-            "settings": self.settings, "state": self.state,
+            "settings": self.settings, "state": self.state, "status": self.status, "slots_max": max,
+            "queue": self.queue.len(), "rotation": self.rotation,
+            "tournament": self.tournament.as_ref().map(|t| t.state.clone()),
+            "can_join": self.privacy == "open" && !self.tournament_on(),
+            "can_watch": self.settings.get("spectators").and_then(|v| v.as_bool()).unwrap_or(true),
         })
     }
 
@@ -186,6 +348,10 @@ async fn push_lobby(state: &Shared, l: &mut Lobby) {
     l.v += 1;
     let m = manifest(state, l).await;
     let max = slots_max(&m, &l.game);
+    l.normalize_queue();
+    if l.state != "playing" {
+        l.fill_from_queue(max);
+    }
     for mem in l.members.iter().filter(|m| m.human()) {
         send(state, &mem.user, &l.package, json!({ "op": "lobby", "lobby": l.json(&mem.user, max) }));
     }
@@ -447,15 +613,18 @@ async fn add_member(state: &Shared, g: &mut Games, l_id: &str, uid: &str, specta
             return Err(err("no_spectators", "This lobby doesn't allow spectators"));
         }
     }
+    // nobody joins a tournament once it's on: they watch (holding a seat, sitting out)
+    let in_tournament = g.lobbies.get(l_id).map(|l| l.tournament_on()).unwrap_or(false);
     let seat = if spectator { None } else { acquire(state, g, &package, &m, uid, Some(l_id)).await };
     let name = display_name(state, uid).await;
     let l = g.lobbies.get_mut(l_id).unwrap();
     let max = slots_max(&m, &game);
     let slot = if !spectator && seat.is_some() && l.state != "playing" { l.free_slot(max) } else { None };
     let waiting = !spectator && seat.is_none();
+    let slot = if in_tournament { None } else { slot };
     l.members.push(Member {
         user: uid.to_string(), name, slot, spectator, ready: false, bot: None, seat, waiting,
-        offline_since: None, joined: now_ms(), watch: json!("public"), kick_votes: HashSet::new(),
+        offline_since: None, joined: now_ms(), watch: json!("public"), kick_votes: HashSet::new(), sit_out: in_tournament && !spectator,
     });
     g.by_user.insert(uid.to_string(), l_id.to_string());
     if waiting {
@@ -473,6 +642,9 @@ fn default_settings(m: &Value, game: &str) -> Map<String, Value> {
     let g = game_of(m, game).cloned().unwrap_or(Value::Null);
     let mut s = Map::new();
     s.insert("spectators".into(), json!(g["spectate"]["allowed"].as_bool().unwrap_or(true)));
+    // every way the game can be watched, except free look (the host turns that on)
+    let modes: Vec<String> = spectate_modes(&g).into_iter().filter(|x| x != "free").collect();
+    s.insert("spectate_modes".into(), json!(if modes.is_empty() { spectate_modes(&g) } else { modes }));
     s.insert("free_look".into(), json!(false));
     s.insert("delay_s".into(), json!(0));
     s.insert("talk_to_players".into(), json!(false));
@@ -520,15 +692,17 @@ fn referee_options(o: &Map<String, Value>) -> Value {
 }
 
 /// The view a member gets from a referee response with views.
-fn view_for(l: &Lobby, mem: &Member, views: &Value, free_look_ok: bool) -> (Value, Value) {
+fn view_for(l: &Lobby, mem: &Member, views: &Value, modes: &[String]) -> (Value, Value) {
     if let Some(s) = mem.slot {
         if !mem.spectator {
             return (views[s.to_string()].clone(), json!(s));
         }
     }
     let _ = l;
+    let free_look_ok = modes.iter().any(|m| m == "free");
+    let follow = modes.iter().any(|m| m == "follow");
     match &mem.watch {
-        Value::Number(n) => {
+        Value::Number(n) if follow => {
             let k = n.to_string();
             if views.get(&k).is_some() {
                 return (views[&k].clone(), mem.watch.clone());
@@ -541,10 +715,29 @@ fn view_for(l: &Lobby, mem: &Member, views: &Value, free_look_ok: bool) -> (Valu
     }
 }
 
-async fn free_look_ok(state: &Shared, l: &Lobby) -> bool {
+/// The ways of watching this lobby allows: the host's choice, within what the game has.
+async fn watch_modes(state: &Shared, l: &Lobby) -> Vec<String> {
     let m = manifest(state, l).await;
-    let game_has = game_of(&m, &l.game).and_then(|g| g["spectate"]["free_look"].as_bool()).unwrap_or(false);
-    game_has && l.settings.get("free_look").and_then(|v| v.as_bool()).unwrap_or(false)
+    let game_has = game_of(&m, &l.game).map(spectate_modes).unwrap_or_default();
+    let on: Vec<String> = l.settings.get("spectate_modes").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+    game_has.into_iter().filter(|x| on.contains(x)).collect()
+}
+
+/// Keep the old free_look flag and the list of modes saying the same thing.
+fn sync_free_look(s: &mut Map<String, Value>, game_modes: &[String], key: &str) {
+    let mut modes: Vec<String> = s.get("spectate_modes").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+    if key == "free_look" {
+        let on = s.get("free_look").and_then(|v| v.as_bool()).unwrap_or(false);
+        modes.retain(|x| x != "free");
+        if on && game_modes.iter().any(|x| x == "free") {
+            modes.push("free".into());
+        }
+    }
+    if modes.is_empty() {
+        modes = game_modes.iter().filter(|x| *x != "free").cloned().collect();
+    }
+    s.insert("free_look".into(), json!(modes.iter().any(|x| x == "free")));
+    s.insert("spectate_modes".into(), json!(modes));
 }
 
 /// Send everyone their own view from a referee response; note the end of the game.
@@ -553,12 +746,12 @@ async fn distribute(state: &Shared, l: &mut Lobby, resp: &Value) {
         l.to_act = t.iter().filter_map(|x| x.as_u64().map(|x| x as usize)).collect();
     }
     let views = &resp["views"];
-    let fl = free_look_ok(state, l).await;
+    let fl = watch_modes(state, l).await;
     let delay = l.settings.get("delay_s").and_then(|v| v.as_i64()).unwrap_or(0);
     let now = now_ms();
     let members: Vec<Member> = l.members.iter().filter(|m| m.human()).cloned().collect();
     for mem in members {
-        let (v, of) = view_for(l, &mem, views, fl);
+        let (v, of) = view_for(l, &mem, views, &fl);
         if v.is_null() {
             continue;
         }
@@ -580,7 +773,88 @@ async fn distribute(state: &Shared, l: &mut Lobby, resp: &Value) {
         for m in l.members.iter().filter(|m| m.human()) {
             send(state, &m.user, &l.package, json!({ "op": "ended", "session": l.table, "outcome": outcome }));
         }
+        round_over(state, l, outcome).await;
         push_lobby(state, l).await;
+    }
+}
+
+/// A round ended cleanly: stats, then the bracket moves on or the rotation happens.
+async fn round_over(state: &Shared, l: &mut Lobby, outcome: &Value) {
+    let m = manifest(state, l).await;
+    let mode = outcome["mode"].as_str().or(l.status["fields"]["mode"].as_str()).unwrap_or("").to_string();
+    let round = std::mem::take(&mut l.round);
+    for (uid, evs) in stats::record_match(state, &m, &l.package, &l.game, &mode, &l.id, outcome, &round).await {
+        for e in evs {
+            send(state, &uid, &l.package, e);
+        }
+    }
+    if l.tournament_on() {
+        let winners: Vec<usize> = outcome["winners"].as_array().map(|a| a.iter().filter_map(|x| x.as_u64().map(|x| x as usize)).collect()).unwrap_or_default();
+        // one winner is a win; none (or everyone) is a draw
+        let w = if winners.len() == 1 { round.iter().find(|(s, _)| *s == winners[0]).map(|(_, u)| u.clone()) } else { None };
+        if let Some(t) = l.tournament.as_mut() {
+            t.report(w.as_deref());
+        }
+        // knocked out: off to watching
+        let out = l.tournament.as_ref().map(|t| t.out()).unwrap_or_default();
+        for x in l.members.iter_mut().filter(|x| out.contains(&x.user)) {
+            x.slot = None;
+            x.sit_out = true;
+        }
+        l.match_due = Some(now_ms() + match_pause_ms());
+        push_tournament(state, l);
+    } else {
+        l.rotate(outcome, slots_max(&m, &l.game));
+    }
+}
+
+fn push_tournament(state: &Shared, l: &Lobby) {
+    let t = l.tournament.as_ref().map(|t| t.json()).unwrap_or(Value::Null);
+    for x in l.members.iter().filter(|x| x.human()) {
+        send(state, &x.user, &l.package, json!({ "op": "tournament", "tournament": t }));
+    }
+}
+
+/// The tournament's next match: exactly its two players in slots 0 and 1, then start.
+async fn start_match(state: &Shared, l: &mut Lobby) {
+    if l.state == "playing" {
+        return;
+    }
+    let present: HashSet<String> = l.members.iter().filter(|x| x.human() && !x.spectator && x.seat.is_some()).map(|x| x.user.clone()).collect();
+    let next = l.tournament.as_mut().and_then(|t| t.next_match(|u| present.contains(u)));
+    let Some(i) = next else {
+        // over: everyone back in the lobby, the champion named
+        let done = l.tournament.as_ref().map(|t| t.state == "done").unwrap_or(false);
+        if done {
+            for x in l.members.iter_mut() {
+                x.sit_out = false;
+            }
+        }
+        push_tournament(state, l);
+        push_lobby(state, l).await;
+        return;
+    };
+    let (a, b) = {
+        let t = l.tournament.as_ref().unwrap();
+        (t.matches[i].a.clone().unwrap_or_default(), t.matches[i].b.clone().unwrap_or_default())
+    };
+    l.members.retain(|x| x.human());
+    for x in l.members.iter_mut() {
+        x.slot = if x.user == a {
+            Some(0)
+        } else if x.user == b {
+            Some(1)
+        } else {
+            None
+        };
+        if x.slot.is_some() {
+            x.ready = true;
+            x.sit_out = false;
+        }
+    }
+    push_tournament(state, l);
+    if let Err((_, msg)) = start_game(state, l).await {
+        tracing::warn!("tournament match didn't start: {msg}");
     }
 }
 
@@ -596,7 +870,7 @@ async fn send_start(state: &Shared, l: &Lobby, uid: &str) {
     }));
     // and where things stand now
     if let (Some(t), Ok(r)) = (&l.table, referee::get(state, &l.package, &l.version).await) {
-        let fl = free_look_ok(state, l).await;
+        let fl = watch_modes(state, l).await;
         let mut views = Map::new();
         let want: Vec<Value> = match (slot, &mem.watch) {
             (Some(s), _) => vec![json!(s)],
@@ -608,7 +882,7 @@ async fn send_start(state: &Shared, l: &Lobby, uid: &str) {
             let k = if s.is_null() { "spectator".to_string() } else { s.to_string() };
             views.insert(k, resp["view"].clone());
         }
-        let (v, of) = view_for(l, mem, &Value::Object(views), fl);
+        let (v, of) = view_for(l, mem, &Value::Object(views), &fl);
         if !v.is_null() {
             send(state, uid, &l.package, json!({ "op": "view", "session": l.table, "view": v, "of": of }));
         }
@@ -643,6 +917,8 @@ async fn start_game(state: &Shared, l: &mut Lobby) -> CallResult {
     l.table = Some(table);
     l.session_n += 1;
     l.state = "playing".into();
+    l.round = l.members.iter().filter(|x| x.human() && !x.spectator).filter_map(|x| x.slot.map(|s| (s, x.user.clone()))).collect();
+    l.match_due = None;
     l.delayed.clear();
     push_lobby(state, l).await;
     let max = slots_max(&m, &l.game);
@@ -773,10 +1049,12 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
                 }
             }
             let mut settings = default_settings(&m, &game);
+            let gmodes = spectate_modes(gi);
             if let Some(s) = msg["settings"].as_object() {
                 for (k, v) in s {
                     if let Ok(v) = check_setting(&m, &game, k, v) {
                         settings.insert(k.clone(), v);
+                        sync_free_look(&mut settings, &gmodes, k);
                     }
                 }
             }
@@ -799,8 +1077,9 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
             let name = display_name(state, uid).await;
             let l = Lobby {
                 id: id.clone(), package: package.to_string(), version: version.clone(), game: game.clone(), host: uid.to_string(), privacy, settings, options,
-                members: vec![Member { user: uid.to_string(), name: name.clone(), slot: Some(0), spectator: false, ready: true, bot: None, seat: Some(seat), waiting: false, offline_since: None, joined: now_ms(), watch: json!("public"), kick_votes: HashSet::new() }],
+                members: vec![Member { user: uid.to_string(), name: name.clone(), slot: Some(0), spectator: false, ready: true, bot: None, seat: Some(seat), waiting: false, offline_since: None, joined: now_ms(), watch: json!("public"), kick_votes: HashSet::new(), sit_out: false }],
                 invited: invited.clone(), state: "open".into(), table: None, session_n: 0, v: 0, origin, delayed: vec![], to_act: vec![], bot_due: None,
+                status: Value::Null, queue: vec![], rotation: "hold".into(), tournament: None, round: vec![], match_due: None,
             };
             g.lobbies.insert(id.clone(), l);
             g.by_user.insert(uid.to_string(), id.clone());
@@ -836,7 +1115,7 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
     // everything else happens in your lobby
     let id = mine.ok_or(err("no_lobby", "You're not in a lobby"))?;
     let is_host = g.lobbies.get(&id).map(|l| l.host == uid).unwrap_or(false);
-    let host_only = ["set_option", "set_privacy", "set_setting", "kick", "add_bot", "start", "rematch"];
+    let host_only = ["set_option", "set_privacy", "set_setting", "kick", "add_bot", "start", "rematch", "set_rotation", "tournament_create", "tournament_start", "tournament_cancel"];
     if host_only.contains(&op.as_str()) && !is_host {
         return Err(err("not_host", "Only the host can do that"));
     }
@@ -863,6 +1142,9 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
                 let me = l.member(uid).unwrap();
                 (l.at(s).is_some(), l.state == "playing", me.spectator, me.seat.is_some())
             };
+            if g.lobbies[&id].tournament_on() {
+                return Err(err("tournament_on", "The tournament decides who plays"));
+            }
             if taken {
                 return Err(err("taken", "That slot is taken"));
             }
@@ -936,8 +1218,18 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
             if !ok {
                 return Err(err("bad_watch", "Nothing to watch there"));
             }
-            if of == json!("all") && !free_look_ok(state, l).await {
-                return Err(err("no_free_look", "Free look is off in this lobby"));
+            let modes = watch_modes(state, l).await;
+            let need = match &of {
+                Value::Number(_) => "follow",
+                Value::String(s) if s == "all" => "free",
+                _ => "feed",
+            };
+            if !modes.iter().any(|x| x == need) {
+                return Err(match need {
+                    "free" => err("no_free_look", "Free look is off in this lobby"),
+                    "follow" => err("no_follow", "Following a player is off in this lobby"),
+                    _ => err("no_feed", "The table view is off in this lobby"),
+                });
             }
             if let Some(x) = l.member_mut(uid) {
                 x.watch = of;
@@ -1016,9 +1308,13 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
             let key = msg["key"].as_str().unwrap_or("").to_string();
             let v = check_setting(&m, &l.game, &key, &msg["value"])?;
             l.settings.insert(key.clone(), v.clone());
+            let gmodes = game_of(&m, &l.game).map(spectate_modes).unwrap_or_default();
             if key == "talk_to_players" && v == json!(true) {
                 // talking to players turns free look off (the host can turn it back on)
                 l.settings.insert("free_look".into(), json!(false));
+                sync_free_look(&mut l.settings, &gmodes, "free_look");
+            } else {
+                sync_free_look(&mut l.settings, &gmodes, &key);
             }
             if key == "spectators" && v == json!(false) {
                 // spectators out: back to the lobby as members without a slot
@@ -1062,6 +1358,9 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
             if l.state == "playing" {
                 return Err(err("playing", "Wait for this game to end"));
             }
+            if l.tournament_on() {
+                return Err(err("tournament_on", "Not during a tournament"));
+            }
             let max = slots_max(&m, &l.game);
             let s = msg["slot"].as_u64().map(|s| s as usize).filter(|s| *s < max).ok_or(err("bad_slot", "No such slot"))?;
             let levels: Vec<i64> = gi["bots"]["levels"].as_array().map(|a| a.iter().filter_map(|x| x.as_i64()).collect()).unwrap_or(vec![1]);
@@ -1076,7 +1375,7 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
             let lname = names.get((lv - 1).max(0) as usize).and_then(|n| n.as_str()).unwrap_or("Computer").to_string();
             l.members.push(Member {
                 user: format!("bot{s}"), name: format!("Computer · {lname}"), slot: Some(s), spectator: false, ready: true, bot: Some(lv), seat: None,
-                waiting: false, offline_since: None, joined: now_ms(), watch: Value::Null, kick_votes: HashSet::new(),
+                waiting: false, offline_since: None, joined: now_ms(), watch: Value::Null, kick_votes: HashSet::new(), sit_out: false,
             });
             push_lobby(state, l).await;
         }
@@ -1085,6 +1384,9 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
             if l.state == "playing" {
                 return Err(err("playing", "The game is already on"));
             }
+            if l.tournament_on() {
+                return Err(err("tournament_on", "The tournament starts each match"));
+            }
             start_game(state, l).await?;
         }
         "rematch" => {
@@ -1092,18 +1394,171 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
             if l.state != "ended" {
                 return Err(err("not_ended", "The game isn't over"));
             }
+            if l.tournament_on() {
+                return Err(err("tournament_on", "The tournament starts each match"));
+            }
+            // the queue fills any free slots first
+            let max = slots_max(&m, &l.game);
+            l.normalize_queue();
+            l.fill_from_queue(max);
             start_game(state, l).await?;
+        }
+        "set_status" => {
+            let l = g.lobbies.get_mut(&id).unwrap();
+            let me = l.member(uid).cloned().unwrap();
+            if l.host != uid && (me.slot.is_none() || me.spectator) {
+                return Err(err("not_player", "Only the host or a player can set the status"));
+            }
+            let st = clean_status(&msg)?;
+            if l.status != st {
+                l.status = st;
+                push_lobby(state, l).await;
+            }
+        }
+        "queue_join" => {
+            let (spectating, has_slot, on) = {
+                let l = &g.lobbies[&id];
+                let me = l.member(uid).unwrap();
+                (me.spectator, me.slot.is_some(), l.tournament_on())
+            };
+            if on {
+                return Err(err("tournament_on", "Wait for the tournament to finish"));
+            }
+            if has_slot {
+                return Ok(());
+            }
+            if spectating {
+                // watching holds no seat: get one (or wait in line for one)
+                let seat = acquire(state, &mut g, package, &m, uid, Some(&id)).await;
+                let waiting = seat.is_none();
+                let l = g.lobbies.get_mut(&id).unwrap();
+                let x = l.member_mut(uid).unwrap();
+                x.spectator = false;
+                x.seat = seat;
+                x.waiting = waiting;
+                if waiting {
+                    enqueue(state, &mut g, package, uid, Some(id.clone()));
+                }
+            }
+            let l = g.lobbies.get_mut(&id).unwrap();
+            l.member_mut(uid).unwrap().sit_out = false;
+            push_lobby(state, l).await;
+        }
+        "queue_leave" => {
+            // "Just watch": out of the queue (and out of a slot between rounds), seat kept
+            let l = g.lobbies.get_mut(&id).unwrap();
+            let playing = l.state == "playing";
+            let x = l.member_mut(uid).unwrap();
+            if x.slot.is_some() && playing {
+                return Err(err("playing", "You're playing this game"));
+            }
+            x.slot = None;
+            x.sit_out = true;
+            x.ready = false;
+            push_lobby(state, l).await;
+        }
+        "set_rotation" => {
+            let l = g.lobbies.get_mut(&id).unwrap();
+            let r = msg["rotation"].as_str().unwrap_or("").to_string();
+            let gi = game_of(&m, &l.game).cloned().unwrap_or(Value::Null);
+            if !rotations(&gi).contains(&r) {
+                return Err(err("bad_rotation", "This game doesn't rotate that way"));
+            }
+            if l.tournament_on() {
+                return Err(err("tournament_on", "End the tournament first"));
+            }
+            if r == "tournament" {
+                tournament_check(&m, &l.game, l.state == "playing")?;
+                if l.tournament.is_none() {
+                    l.tournament = Some(Tournament::new("single", "join", 1));
+                }
+            } else {
+                l.tournament = None;
+            }
+            l.rotation = r;
+            push_lobby(state, l).await;
+            push_tournament(state, l);
+        }
+        "tournament_create" => {
+            let l = g.lobbies.get_mut(&id).unwrap();
+            tournament_check(&m, &l.game, l.state == "playing")?;
+            if l.tournament_on() {
+                return Err(err("tournament_on", "A tournament is already on"));
+            }
+            let format = msg["format"].as_str().unwrap_or("single");
+            let seeding = msg["seeding"].as_str().unwrap_or("join");
+            let best_of = msg["best_of"].as_u64().unwrap_or(1) as u32;
+            if !tournament::FORMATS.contains(&format) || !tournament::SEEDINGS.contains(&seeding) || !tournament::BEST_OF.contains(&best_of) {
+                return Err(err("bad_tournament", "Single elimination or round robin; join order or random; best of 1, 3, 5 or 7"));
+            }
+            l.tournament = Some(Tournament::new(format, seeding, best_of));
+            l.rotation = "tournament".into();
+            push_lobby(state, l).await;
+            push_tournament(state, l);
+        }
+        "tournament_start" => {
+            let l = g.lobbies.get_mut(&id).unwrap();
+            tournament_check(&m, &l.game, l.state == "playing")?;
+            match &l.tournament {
+                None => return Err(err("no_tournament", "Set up a tournament first")),
+                Some(t) if t.running() => return Err(err("tournament_on", "The tournament is already on")),
+                _ => {}
+            }
+            // everyone here who isn't watching, in the order they joined
+            let mut es: Vec<&Member> = l.members.iter().filter(|x| x.human() && !x.spectator && !x.sit_out && x.seat.is_some()).collect();
+            es.sort_by_key(|x| x.joined);
+            let entrants: Vec<(String, String)> = es.into_iter().map(|x| (x.user.clone(), x.name.clone())).collect();
+            if entrants.len() < 2 {
+                return Err(err("not_enough", "A tournament needs at least two players"));
+            }
+            l.tournament.as_mut().unwrap().start(entrants);
+            l.queue.clear();
+            start_match(state, l).await;
+        }
+        "tournament_cancel" => {
+            let l = g.lobbies.get_mut(&id).unwrap();
+            l.tournament = None;
+            l.rotation = "hold".into();
+            l.match_due = None;
+            for x in l.members.iter_mut() {
+                x.sit_out = false;
+            }
+            push_lobby(state, l).await;
+            push_tournament(state, l);
         }
         _ => return Err(err("bad_request", &format!("Unknown call {op}"))),
     }
     Ok(())
 }
 
+/// Tournaments: competitive games with two-player matches, between games.
+fn tournament_check(m: &Value, game: &str, playing: bool) -> CallResult {
+    let gi = game_of(m, game).ok_or(err("bad_game", "No such game"))?;
+    if !gi["competitive"].as_bool().unwrap_or(false) {
+        return Err(err("not_competitive", "This game doesn't have tournaments"));
+    }
+    if slots_min(m, game) > 2 || slots_max(m, game) < 2 {
+        return Err(err("not_available", "Tournaments are for two-player games"));
+    }
+    if playing {
+        return Err(err("playing", "Wait for this game to end"));
+    }
+    Ok(())
+}
+
 fn check_setting(m: &Value, game: &str, key: &str, v: &Value) -> Result<Value, (String, String)> {
     match key {
+        "spectate_modes" => {
+            let has = game_of(m, game).map(spectate_modes).unwrap_or_default();
+            let want: Vec<String> = v.as_array().ok_or(err("bad_setting", "A list of modes"))?.iter().filter_map(|x| x.as_str().map(String::from)).collect();
+            if want.is_empty() || want.iter().any(|x| !has.contains(x)) {
+                return Err(err("bad_setting", "Pick at least one way to watch that this game has"));
+            }
+            Ok(json!(has.into_iter().filter(|x| want.contains(x)).collect::<Vec<_>>()))
+        }
         "spectators" | "talk_to_players" => v.as_bool().map(|b| json!(b)).ok_or(err("bad_setting", "On or off")),
         "free_look" => {
-            let has = game_of(m, game).and_then(|g| g["spectate"]["free_look"].as_bool()).unwrap_or(false);
+            let has = game_of(m, game).map(|g| spectate_modes(g).iter().any(|x| x == "free")).unwrap_or(false);
             match v.as_bool() {
                 Some(true) if !has => Err(err("no_free_look", "This game has no free look")),
                 Some(b) => Ok(json!(b)),
@@ -1204,6 +1659,13 @@ async fn tick(state: &Shared) {
     let gone: Vec<String> = g.lobbies.values().flat_map(|l| l.members.iter()).filter(|m| m.offline_since.map(|t| now - t > grace_ms()).unwrap_or(false)).map(|m| m.user.clone()).collect();
     for u in gone {
         remove_member(state, &mut g, &u, None).await;
+    }
+    // the tournament's next match
+    for l in g.lobbies.values_mut() {
+        if l.match_due.map(|t| t <= now).unwrap_or(false) {
+            l.match_due = None;
+            start_match(state, l).await;
+        }
     }
     // the computer's moves
     for l in g.lobbies.values_mut() {

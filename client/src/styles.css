@@ -1981,3 +1981,26 @@ body.pop-body > .pop { height: 100vh; }
 .watch-area-game:empty { display: none; }
 .game-frame.inline { position: absolute; inset: 0; z-index: auto; }
 .game-frame.inline .game-frame-bar { display: none; }
+.session-card { padding: 12px 14px; border-radius: 12px; background: rgba(255,255,255,.05); }
+.session-state { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px; margin-left: 6px; background: rgba(255,255,255,.1); }
+.session-state.playing { background: rgba(80,200,120,.25); }
+.session-state.ended { background: rgba(242,121,43,.2); }
+.session-status { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 4px 0; }
+.session-field { font-size: 12px; padding: 1px 8px; border-radius: 999px; background: rgba(255,255,255,.08); }
+.lobby-group { display: flex; flex-direction: column; gap: 6px; }
+.lobby-group-head { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; opacity: .7; }
+.lobby-wait, .board-row { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-radius: 10px; background: rgba(255,255,255,.03); }
+.wait-tag { font-size: 12px; opacity: .75; }
+.wait-tag.next { color: var(--accent, #f2792b); opacity: 1; font-weight: 600; }
+.lobby-filters, .tournament-setup { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.lobby-filters label { display: flex; align-items: center; gap: 6px; }
+.bracket { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 12px; background: rgba(255,255,255,.04); }
+.bracket-champ { color: var(--accent, #f2792b); font-weight: 700; }
+.bracket-rounds { display: flex; gap: 12px; overflow-x: auto; }
+.bracket-round { display: flex; flex-direction: column; gap: 6px; min-width: 160px; }
+.bracket-match { font-size: 13px; padding: 6px 8px; border-radius: 8px; background: rgba(0,0,0,.18); }
+.bracket-match.playing { outline: 1px solid var(--accent, #f2792b); }
+.bracket-match.bye { opacity: .6; }
+.game-stats { display: flex; flex-direction: column; gap: 8px; }
+.board-rank { min-width: 24px; font-weight: 700; opacity: .7; }
+.game-row.locked { opacity: .55; }
