@@ -86,6 +86,9 @@ for line in sys.stdin:
                 out({"id": rid, "ok": False, "error": {"code": "illegal", "message": "That cell is taken"}}); continue
             made = []; play_bots(t, made); t["made"] = made
             out(resp(t, rid, m.get("with_views")))
+        elif op == "hint":
+            t = tables[m["table"]]
+            out({"id": rid, "ok": True, "action": {"type": "move", "cell": t["cells"].index(None)}})
         elif op == "view":
             t = tables[m["table"]]
             out({"id": rid, "ok": True, "view": view(t, m.get("seat"))})

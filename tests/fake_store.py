@@ -11,6 +11,7 @@ PUB = base64.b64encode(KEY.public_key().public_bytes(serialization.Encoding.Raw,
 TOKEN = "fake-instance-token"
 products = {}  # slug -> {title, package (id), version, free, min_seats, seats, bytes}
 linked = {"on": False}
+seen_link = {}  # what the last /link carried
 
 
 def signed_package(manifest, files, key=KEY):
@@ -61,7 +62,18 @@ class H(BaseHTTPRequestHandler):
             return self.reply({"items": [{"slug": s, "kind": "game", "title": p["title"], "package": p["package"], "version": p["version"],
                                           "free": p["free"], "price_cents": 0 if p["free"] else 999, "min_seats": p["min_seats"], "seats": p["seats"]} for s, p in products.items()]})
         if u.path == "/link":
-            # (the real store asks the person to sign in and press Link first)
+            # (the real store asks the person to sign in and press Link first) the instance's
+            # identity is checked the way the real store checks it
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+            g = lambda k: q.get(k, [""])[0]
+            pub = base64.b64decode(g("key"))
+            if base64.b32encode(hashlib.sha256(pub).digest()).decode().rstrip("=").lower() != g("id"):
+                return self.reply({"error": "ID doesn't match the key"}, 400)
+            try:
+                Ed25519PublicKey.from_public_bytes(pub).verify(base64.b64decode(g("sig")), f"llamble-link\n{g('id')}\n{g('address')}\n{g('return')}\n{g('state')}".encode())
+            except Exception:
+                return self.reply({"error": "bad signature"}, 400)
+            seen_link.update({"id": g("id"), "name": g("name"), "address": g("address")})
             self.send_response(303)
             self.send_header("Location", q["return"][0] + "?" + urlencode({"code": "fake-code", "state": q["state"][0]}))
             self.end_headers(); return

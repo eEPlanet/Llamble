@@ -588,7 +588,7 @@ export function PlayGameButton({ channelId }: { channelId: string }) {
 
 // ---------------------------------------------------------------- staff settings
 
-/** Settings → Games on this Llamble: turning games on means linking a Llamble Store account. */
+/** Settings → Games on this Llamble: turning games on means linking this Llamble to your Llamble account. */
 export function GamesAdmin() {
   const [a, setA] = useState<any>(null);
   const [mgr, setMgr] = useState("");
@@ -637,13 +637,13 @@ export function GamesAdmin() {
   return (
     <div>
       <h2>Games</h2>
-      <p className="muted small">Games people play together, in lobbies. Games come from the Llamble Store, and the store checks and signs every one.</p>
+      <p className="muted small">Games people play together, in lobbies. Games come from the Llamble Store (part of your Llamble account), and the store checks and signs every one.</p>
       {!a.linked ? (
         <div className="perm-row">
-          <span className="grow">Games are off. Turning them on links this Llamble to a Llamble Store account.</span>
+          <span className="grow">Games are off. Turning them on links this Llamble to your Llamble account (llamble.com).</span>
           {a.admin ? (
             <button className="btn" onClick={link}>
-              Sign in to the Llamble Store
+              Link to your Llamble account
             </button>
           ) : (
             <span className="muted small">An instance admin can turn them on.</span>
@@ -653,7 +653,13 @@ export function GamesAdmin() {
         <>
           <div className="perm-row">
             <span className="grow">
-              Linked to the store as <b>{a.linked.account}</b>
+              Linked to the Llamble account <b>{a.linked.account}</b>
+              {a.linked.name && <> as <b>{a.linked.name}</b></>}
+              {a.instance_id && (
+                <span className="muted small" style={{ display: "block" }} title={a.instance_id}>
+                  This Llamble's ID: {a.instance_id.slice(0, 13)}…
+                </span>
+              )}
             </span>
             {a.admin && (
               <button className="btn small secondary" onClick={() => api("/api/games/admin/unlink", { method: "POST" }).then(load)}>

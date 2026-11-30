@@ -52,16 +52,16 @@ with sync_playwright() as p:
     pg.goto(B + "/"); pg.evaluate(f"localStorage.setItem('llamble.token', '{M}')"); pg.goto(B + "/"); pg.wait_for_timeout(2000)
     # off: no Games on Home
     assert pg.locator(".sidebar .channel", has_text="Games").count() == 0
-    # the admin turns games on: Settings → Games on this Llamble → Sign in to the Llamble Store
+    # the admin turns games on: Settings → Games on this Llamble → Link to your Llamble account
     pg.locator("button[title='User Settings']").first.click()
     pg.get_by_text("Games on this Llamble", exact=True).click()
     with pg.context.expect_page() as popup:
-        pg.get_by_role("button", name="Sign in to the Llamble Store").click()
+        pg.get_by_role("button", name="Link to your Llamble account").click()
     pop = popup.value
     pop.wait_for_load_state()
-    assert "Games are on" in pop.content(), pop.content()[:300]
+    assert "Linked" in pop.content(), pop.content()[:300]
     pop.close()
-    pg.get_by_text("Linked to the store as").wait_for(timeout=8000)
+    pg.get_by_text("Linked to the Llamble account").wait_for(timeout=8000)
     pg.keyboard.press("Escape"); pg.wait_for_timeout(500)
     # Home → Games → Get games → Add
     pg.locator(".sidebar .channel", has_text="Games").click()

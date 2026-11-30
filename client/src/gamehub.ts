@@ -187,6 +187,16 @@ window.addEventListener("message", (e) => {
     toggleDeafen();
     return;
   }
+  // the game reports its opening was seen, or the player turned it off or on in its settings
+  if (msg.op === "intro") {
+    const st = introState(f.package);
+    if (msg.seen) st.seen = true;
+    if (typeof msg.off === "boolean") st.off = msg.off;
+    try {
+      localStorage.setItem("llamble.intro." + f.package, JSON.stringify(st));
+    } catch {}
+    return;
+  }
   if (msg.op === "invite") {
     // Llamble's own invite picker: games never see friend lists
     useGames.setState({ inviting: true });
@@ -194,6 +204,14 @@ window.addEventListener("message", (e) => {
   }
   call(f.package, msg);
 });
+
+function introState(packageId: string): { seen: boolean; off: boolean } {
+  try {
+    const v = JSON.parse(localStorage.getItem("llamble.intro." + packageId) || "{}");
+    if (v && typeof v === "object") return { seen: !!v.seen, off: !!v.off };
+  } catch {}
+  return { seen: false, off: false };
+}
 
 /** Open a game. With a lobby, it goes straight to that lobby. */
 export async function openGame(packageId: string, game: string, lobby?: string, inline = false) {
@@ -204,8 +222,14 @@ export async function openGame(packageId: string, game: string, lobby?: string, 
   }
   try {
     const r = await api(`/api/games/play/${encodeURIComponent(packageId)}`, { method: "POST" });
-    const ctx: Record<string, string> = { game };
+    const ctx: Record<string, string | number> = { game };
     if (lobby) ctx.lobby = lobby;
+    // the publisher's opening: the game's frame can't remember anything, so Llamble keeps
+    // whether it was seen (then it can be skipped) and whether the player turned it off
+    const intro = introState(packageId);
+    if (intro.seen) ctx.intro_seen = 1;
+    if (intro.off) ctx.intro_off = 1;
+    if (inline) ctx.watch = 1;
     // the apps (Windows, Android) load Llamble from their own files: the game comes from the server
     const url = `${session.server}${r.url}?llamble=${encodeURIComponent(JSON.stringify(ctx))}`;
     useGames.setState({ frame: { package: packageId, game, url, shown: true, inline } });

@@ -53,6 +53,7 @@ pub fn router(state: Shared) -> Router<Shared> {
     let upload_limit: usize = crate::api::files::ADMIN_MAX_UPLOAD as usize;
     Router::new()
         .route("/api/info", get(info))
+        .route("/api/instance", get(crate::identity::info))
         // shared invite links open the web app's sign-up page
         .route("/invite/{code}", get(invite_redirect))
         .route("/api/setup", post(setup))

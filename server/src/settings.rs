@@ -231,7 +231,7 @@ pub async fn put_settings(State(state): State<Shared>, auth: AuthUser, Json(req)
         return Err(AppError::bad("the Jellyfin address must start with http:// or https://"));
     }
     if s.games_enabled && !before_games_linked(&state).await {
-        return Err(AppError::bad("Link this Llamble to a Llamble Store account first"));
+        return Err(AppError::bad("Link this Llamble to your Llamble account first"));
     }
     if !["connections", "everyone"].contains(&s.invite_search.as_str()) {
         return Err(AppError::bad("invite_search must be connections or everyone"));

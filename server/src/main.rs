@@ -8,6 +8,7 @@ mod email;
 mod error;
 mod gateway;
 mod games;
+mod identity;
 mod images;
 mod kids;
 mod models;

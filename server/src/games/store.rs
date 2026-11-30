@@ -1,6 +1,6 @@
-//! The link to the Llamble Store. Turning games on means signing in to a store account:
-//! the store gives this server a token, and its public key (the only key games are checked
-//! against). Then staff add games from the store with one click, and members can suggest
+//! The link to your Llamble account (llamble.com; the store is part of it). Turning games on
+//! means linking: this Llamble registers its identity (see crate::identity), and the store
+//! gives it a token and the store's public key (the only key games are checked against). Then staff add games from the store with one click, and members can suggest
 //! games to them.
 
 use super::{manager, require_enabled};
@@ -55,7 +55,7 @@ pub async fn manager_ids(state: &Shared) -> Vec<String> {
 }
 
 async fn token(state: &Shared) -> ApiResult<String> {
-    linked(state).await.and_then(|l| l["token"].as_str().map(str::to_string)).ok_or_else(|| AppError::bad("Link this Llamble to a Llamble Store account first"))
+    linked(state).await.and_then(|l| l["token"].as_str().map(str::to_string)).ok_or_else(|| AppError::bad("Link this Llamble to your Llamble account first"))
 }
 
 fn http() -> reqwest::Client {
@@ -83,6 +83,7 @@ pub async fn admin_get(State(state): State<Shared>, auth: AuthUser) -> ApiResult
     Ok(Json(json!({
         "enabled": s.games_enabled, "admin": auth.is_admin, "store_url": store_url(),
         "linked": l.map(|l| json!({ "account": l["account"], "name": l["name"] })),
+        "instance_id": crate::identity::get(&state).await.id,
         "autojoin": s.game_waitlist_autojoin, "managers": managers,
         "suggestions": suggestions.into_iter().map(|(id, slug, title, by, note, at)| json!({ "id": id, "slug": slug, "title": title, "by": by, "note": note, "at": at })).collect::<Vec<_>>(),
     })))
@@ -103,7 +104,7 @@ pub async fn admin_put(State(state): State<Shared>, auth: AuthUser, Json(r): Jso
     let mut s = state.s();
     if let Some(on) = r.enabled {
         if on && linked(&state).await.is_none() {
-            return Err(AppError::bad("Sign in to the Llamble Store first"));
+            return Err(AppError::bad("Link this Llamble to your Llamble account first"));
         }
         s.games_enabled = on;
     }
@@ -149,10 +150,24 @@ pub async fn link_start(State(state): State<Shared>, auth: AuthUser, Json(r): Js
     let now = now_ms();
     PENDING.retain(|_, (_, t)| now - *t < 30 * 60 * 1000);
     PENDING.insert(nonce.clone(), (auth.id.clone(), now));
-    let name: String = sqlx::query_scalar("SELECT name FROM guilds ORDER BY created_at LIMIT 1").fetch_optional(&state.db).await.ok().flatten().unwrap_or_else(|| "Llamble".into());
+    // who we are: the ID (a hash of our public key), the key, and a signature that proves we
+    // hold its secret half. The name is a label; it starts as our address.
+    let me = crate::identity::get(&state).await;
+    let ret = format!("{server}/api/games/store/linked");
+    let sig = me.sign(&format!("llamble-link\n{}\n{server}\n{ret}\n{nonce}", me.id));
     let enc = |s: &str| percent_encode(s);
     Ok(Json(json!({
-        "url": format!("{}/link?name={}&return={}&state={}", store_url(), enc(&name), enc(&format!("{server}/api/games/store/linked")), enc(&nonce))
+        "url": format!(
+            "{}/link?name={}&address={}&id={}&key={}&sig={}&return={}&state={}",
+            store_url(),
+            enc(&crate::identity::default_name(server)),
+            enc(server),
+            enc(&me.id),
+            enc(&me.public),
+            enc(&sig),
+            enc(&ret),
+            enc(&nonce)
+        )
     })))
 }
 
@@ -180,10 +195,10 @@ fn done_page(title: &str, text: &str) -> Html<String> {
 /// The store sends the admin's browser back here with a one-time code.
 pub async fn link_done(State(state): State<Shared>, Query(q): Query<LinkedQ>) -> Html<String> {
     let Some((_, (_by, at))) = PENDING.remove(&q.state) else {
-        return done_page("That didn't work", "This link is old or was already used. Start again from Llamble's game settings.");
+        return done_page("That didn't work", "This link is old or was already used. Start again from Llamble's settings.");
     };
     if now_ms() - at > 30 * 60 * 1000 {
-        return done_page("That took too long", "Start again from Llamble's game settings.");
+        return done_page("That took too long", "Start again from Llamble's settings.");
     }
     let r = http().post(format!("{}/api/link/exchange", store_url())).json(&json!({ "code": q.code })).send().await;
     let Ok(r) = r else { return done_page("Couldn't reach the store", "Check this Llamble can reach the internet, then try again.") };
@@ -202,7 +217,7 @@ pub async fn link_done(State(state): State<Shared>, Query(q): Query<LinkedQ>) ->
     super::announce(&state).await;
     let online = state.hub.online_users();
     state.hub.send_users(&online, "CONFIG_UPDATE", &json!({ "games": { "on": true } }));
-    done_page("Games are on", "This Llamble is linked to the Llamble Store. You can close this and go back to Llamble.")
+    done_page("Linked", "This Llamble is linked to your Llamble account, and games are on. You can close this and go back to Llamble.")
 }
 
 pub async fn unlink(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json<Value>> {

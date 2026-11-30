@@ -75,6 +75,10 @@ struct Lobby {
     v: u64,
     origin: Option<String>,
     delayed: Vec<(i64, String, Value)>,
+    /// slots to act now (from the referee's last answer)
+    to_act: Vec<usize>,
+    /// when the computer makes its next move (the ticker plays it)
+    bot_due: Option<i64>,
 }
 
 struct Wait {
@@ -545,6 +549,9 @@ async fn free_look_ok(state: &Shared, l: &Lobby) -> bool {
 
 /// Send everyone their own view from a referee response; note the end of the game.
 async fn distribute(state: &Shared, l: &mut Lobby, resp: &Value) {
+    if let Some(t) = resp["to_act"].as_array() {
+        l.to_act = t.iter().filter_map(|x| x.as_u64().map(|x| x as usize)).collect();
+    }
     let views = &resp["views"];
     let fl = free_look_ok(state, l).await;
     let delay = l.settings.get("delay_s").and_then(|v| v.as_i64()).unwrap_or(0);
@@ -562,6 +569,10 @@ async fn distribute(state: &Shared, l: &mut Lobby, resp: &Value) {
         } else {
             send(state, &mem.user, &l.package, msg);
         }
+    }
+    // the computer's turn: one move at a time, after a pause, so every move shows
+    if l.state == "playing" && resp["outcome"].is_null() && l.to_act.iter().any(|s| l.at(*s).map(|m| m.bot.is_some()).unwrap_or(false)) {
+        l.bot_due = Some(now_ms() + bot_pause_ms() as i64);
     }
     let outcome = &resp["outcome"];
     if !outcome.is_null() && l.state == "playing" {
@@ -624,7 +635,7 @@ async fn start_game(state: &Shared, l: &mut Lobby) -> CallResult {
     }
     let table = new_id();
     let resp = r
-        .call(json!({ "op": "create", "table": table, "game": l.game, "options": referee_options(&l.options), "bots": bots, "with_views": true }))
+        .call(json!({ "op": "create", "table": table, "game": l.game, "options": referee_options(&l.options), "with_views": true }))
         .await;
     if resp["ok"].as_bool() != Some(true) {
         return Err(err(resp["error"]["code"].as_str().unwrap_or("referee"), resp["error"]["message"].as_str().unwrap_or("The game couldn't start")));
@@ -645,6 +656,29 @@ async fn start_game(state: &Shared, l: &mut Lobby) -> CallResult {
     }
     distribute(state, l, &resp).await;
     Ok(())
+}
+
+fn bot_pause_ms() -> u64 {
+    std::env::var("LLAMBLE_GAME_BOT_PAUSE_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(1100)
+}
+
+/// The computer plays its slot's move (the referee says what; we apply it like a player).
+async fn bot_move(state: &Shared, l: &mut Lobby) {
+    let Some(table) = l.table.clone() else { return };
+    let table = table.as_str();
+    if l.state != "playing" {
+        return;
+    }
+    let Some((slot, level)) = l.to_act.iter().find_map(|s| l.at(*s).and_then(|m| m.bot.map(|lv| (*s, lv)))) else { return };
+    let Ok(r) = referee::get(state, &l.package, &l.version).await else { return };
+    let hint = r.call(json!({ "op": "hint", "table": table, "seat": slot, "level": level })).await;
+    if hint["ok"].as_bool() != Some(true) {
+        return;
+    }
+    let resp = r.call(json!({ "op": "apply", "table": table, "seat": slot, "action": hint["action"], "with_views": true })).await;
+    if resp["ok"].as_bool() == Some(true) {
+        distribute(state, l, &resp).await;
+    }
 }
 
 /// A clock ran out (or another referee event).
@@ -766,7 +800,7 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
             let l = Lobby {
                 id: id.clone(), package: package.to_string(), version: version.clone(), game: game.clone(), host: uid.to_string(), privacy, settings, options,
                 members: vec![Member { user: uid.to_string(), name: name.clone(), slot: Some(0), spectator: false, ready: true, bot: None, seat: Some(seat), waiting: false, offline_since: None, joined: now_ms(), watch: json!("public"), kick_votes: HashSet::new() }],
-                invited: invited.clone(), state: "open".into(), table: None, session_n: 0, v: 0, origin, delayed: vec![],
+                invited: invited.clone(), state: "open".into(), table: None, session_n: 0, v: 0, origin, delayed: vec![], to_act: vec![], bot_due: None,
             };
             g.lobbies.insert(id.clone(), l);
             g.by_user.insert(uid.to_string(), id.clone());
@@ -1155,7 +1189,7 @@ pub fn start_ticker(state: Shared) {
         });
     }
     tokio::spawn(async move {
-        let mut t = tokio::time::interval(Duration::from_millis(500));
+        let mut t = tokio::time::interval(Duration::from_millis(200));
         loop {
             t.tick().await;
             tick(&state).await;
@@ -1170,6 +1204,13 @@ async fn tick(state: &Shared) {
     let gone: Vec<String> = g.lobbies.values().flat_map(|l| l.members.iter()).filter(|m| m.offline_since.map(|t| now - t > grace_ms()).unwrap_or(false)).map(|m| m.user.clone()).collect();
     for u in gone {
         remove_member(state, &mut g, &u, None).await;
+    }
+    // the computer's moves
+    for l in g.lobbies.values_mut() {
+        if l.bot_due.map(|t| t <= now).unwrap_or(false) {
+            l.bot_due = None;
+            bot_move(state, l).await;
+        }
     }
     // delayed spectator views
     for l in g.lobbies.values_mut() {

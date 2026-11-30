@@ -149,7 +149,7 @@ fn sha_hex(b: &[u8]) -> String {
 /// Opens a .llgame: checks the publisher's signature and every file's hash.
 /// (Encrypted packages need the instance's key: not yet.)
 async fn open_package(state: &Shared, bytes: &[u8]) -> Result<(Value, String, BTreeMap<String, Vec<u8>>), String> {
-    let store_key = store::key(state).await.ok_or("Link this Llamble to a Llamble Store account first")?;
+    let store_key = store::key(state).await.ok_or("Link this Llamble to your Llamble account first")?;
     let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|_| "That isn't a game package (.llgame)".to_string())?;
     let mut manifest = None;
     let mut sig = None;
@@ -432,7 +432,7 @@ pub async fn verify_license(state: &Shared, lic: &Value) -> ApiResult<Value> {
     };
     let sb = base64::engine::general_purpose::STANDARD.decode(sig).map_err(|_| AppError::bad("bad license signature"))?;
     let sig = Signature::from_slice(&sb).map_err(|_| AppError::bad("bad license signature"))?;
-    let key = store::key(state).await.ok_or_else(|| AppError::bad("Link this Llamble to a Llamble Store account first"))?;
+    let key = store::key(state).await.ok_or_else(|| AppError::bad("Link this Llamble to your Llamble account first"))?;
     key.verify(payload.as_bytes(), &sig).map_err(|_| AppError::bad("The license isn't from the Llamble Store"))?;
     serde_json::from_str(payload).map_err(|_| AppError::bad("bad license"))
 }

@@ -6,7 +6,7 @@
 # personal licenses and their guest seats, offering seats to the instance, the line), kids,
 # linking to the store (tests/fake_store.py), one-click installs, suggestions, and removing
 # a package.
-# Needs LLAMBLE_GAME_GRACE_MS=1500 and LLAMBLE_STORE_URL=http://127.0.0.1:8188 (run_all.sh sets them).
+# Needs LLAMBLE_GAME_GRACE_MS=1500, LLAMBLE_GAME_BOT_PAUSE_MS=200 and LLAMBLE_STORE_URL=http://127.0.0.1:8188 (run_all.sh sets them).
 import base64, hashlib, io, json, os, sys, threading, time, zipfile, requests
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives import serialization
@@ -74,14 +74,19 @@ other_key = Ed25519PrivateKey.generate()
 
 # ---- turning games on: only by linking a store account
 r = requests.put(B + "/api/admin/settings", headers=H(A), json={"games_enabled": True})
-assert r.status_code == 400 and "Store" in r.text, r.text
+assert r.status_code == 400 and "Llamble account" in r.text, r.text
 assert requests.put(B + "/api/games/admin", headers=H(A), json={"enabled": True}).status_code == 400
 assert requests.post(B + "/api/games/admin/link", headers=H(W), json={"server": B}).status_code == 403
 link = ok(requests.post(B + "/api/games/admin/link", headers=H(A), json={"server": B}))["url"]
 assert link.startswith("http://127.0.0.1:8188/link?") and "state=" in link
 back = requests.get(link, allow_redirects=False).headers["location"]
 assert back.startswith(B + "/api/games/store/linked?")
-assert "Games are on" in requests.get(back).text
+# the link carries this Llamble's identity: its ID (a hash of its key, checked by the store),
+# its address, and its address as the starting name; /api/instance says the same ID
+inst = ok(requests.get(B + "/api/instance"))
+assert len(inst["id"]) == 52 and fake_store.seen_link["id"] == inst["id"], fake_store.seen_link
+assert fake_store.seen_link["address"] == B and fake_store.seen_link["name"] == B.split("://")[1]
+assert "Linked" in requests.get(back).text
 assert "old or was already used" in requests.get(back).text, "a link works once"
 adm = ok(requests.get(B + "/api/games/admin", headers=H(A)))
 assert adm["enabled"] and adm["linked"]["account"] == "boss@example.com"
@@ -280,8 +285,10 @@ assert call(X, {"op": "add_bot", "slot": 1, "level": 1})["code"] == "taken"
 call(X, {"op": "set_option", "key": "clock", "value": {"initial_s": 1}})
 ex.clear()
 call(X, {"op": "rematch"})
-v = ex.wait(lambda m: m["op"] == "view", "bot moved")["view"]
-assert v["moves"] == 1 and v["state"]["cells"][0] == 0, "the computer (X) opened"
+v = ex.wait(lambda m: m["op"] == "view", "the game started")["view"]
+assert v["moves"] == 0, "the computer moves on its own, a moment later (so the move shows)"
+v = ex.wait(lambda m: m["op"] == "view" and m["view"]["moves"] == 1, "bot moved")["view"]
+assert v["state"]["cells"][0] == 0, "the computer (X) opened"
 end = ex.wait(lambda m: m["op"] == "ended", "clock ran out", timeout=8)
 assert end["outcome"]["reason"] == "time" and end["outcome"]["winners"] == [0]
 call(X, {"op": "set_option", "key": "clock", "value": None})
