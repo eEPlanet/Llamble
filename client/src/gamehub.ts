@@ -12,6 +12,7 @@
 import { create } from "zustand";
 import { api, session } from "./api";
 import { binaryHandler, sendGateway, sendGatewayBinary } from "./gateway";
+import { onGameAsk } from "./gameask";
 import { onVoiceRooms, onVoiceRoute, setGameVoiceWanted, useGameVoice, type VoicePeople, type VoiceRoute } from "./gamevoice";
 import { useStore } from "./store";
 import { toast } from "./ui";
@@ -50,6 +51,8 @@ export type GameInfo = {
   id: string; name: string; blurb?: string; slots?: { min: number; max: number; names?: string[] }; options?: GameOption[];
   competitive?: boolean; rotations?: string[]; spectate_modes?: string[]; stats?: StatDef[]; achievements?: number; levels?: boolean;
   bots?: { fill?: boolean; levels?: number[]; level_names?: string[] } | null;
+  /** age rating: e, e10, t, m, ao */
+  rating?: string;
 };
 export type GamePackage = {
   id: string; version: string; name: string; studio?: string; publisher?: string; web: boolean; free: boolean;
@@ -66,6 +69,10 @@ export type LobbyMember = {
   sitting_out?: boolean;
   /** place in the next-up queue (1 = next) */
   queue?: number | null;
+  /** in the lobby's own voice instead of its call */
+  moved?: boolean;
+  /** a spectator listening to this team */
+  listen_team?: number | null;
 };
 /** What the game says about itself: a short line and a few fields (mode, map, round...). */
 export type GameStatus = { line: string; fields: Record<string, string>; picture?: string } | null;
@@ -89,6 +96,9 @@ export type Lobby = {
   teams?: LobbyTeam[]; roles?: TeamRole[]; team_size?: { min: number; max: number }; team_names?: "custom" | "fixed";
   /** a real-time game (its own server): the host can stop it */
   realtime?: boolean;
+  /** spectators the host lets listen to a team (competitive games) */
+  listeners?: string[];
+  competitive?: boolean;
   /** the game's voice rules (team voice) */
   voice?: { in_game: string; spectators: string; lobby: string; dead?: string; dead_options?: string[] };
 };
@@ -131,9 +141,21 @@ type GS = {
   standings: { session: string; rows: Record<string, any>[] } | null;
   /** bumped when the lobbies started from a call or voice room change (its Join buttons) */
   roomLobbies: number;
+  /** starting a lobby while in a DM or party call: who comes along, and its voice */
+  starting: { package: string; game: string; channel: string; bring: boolean; voice: "keep" | "move"; then?: "open" } | null;
 };
 
-export const useGames = create<GS>(() => ({ enabled: false, packages: [], lobby: null, lists: {}, seat: null, chat: [], invites: [], frame: null, inviting: false, watchEl: null, standings: null, roomLobbies: 0 }));
+export const useGames = create<GS>(() => ({ enabled: false, packages: [], lobby: null, lists: {}, seat: null, chat: [], invites: [], frame: null, inviting: false, watchEl: null, standings: null, roomLobbies: 0, starting: null }));
+
+/** Age ratings, lowest first. */
+export const RATINGS: [string, string][] = [
+  ["e", "Everyone"],
+  ["e10", "Everyone 10+"],
+  ["t", "Teen"],
+  ["m", "Mature 17+"],
+  ["ao", "Adults only"],
+];
+export const ratingName = (r?: string) => RATINGS.find(([k]) => k === r)?.[1] ?? "";
 
 export function pkg(id: string): GamePackage | undefined {
   return useGames.getState().packages.find((p) => p.id === id);
@@ -193,6 +215,11 @@ export function onGameEvent(t: string, d: any) {
     const inv = { ...d, at: Date.now() } as GameInvite;
     useGames.setState((s) => ({ invites: [inv, ...s.invites.filter((i) => i.lobby !== inv.lobby)].slice(0, 10) }));
     toast(`${d.from_name} invited you to play ${gameName(d.package, d.game)}`);
+    return;
+  }
+  if (t === "GAME_ASK") {
+    // someone in your call asks you to join their lobby (or move to its voice)
+    onGameAsk(d);
     return;
   }
   if (t === "GAME_PULLED") {
@@ -632,11 +659,42 @@ export function closeGame() {
 // ---------------------------------------------------------------- starting a game
 
 /** Host a lobby: from Home → Games, a hub, or a call (origin = the call's channel: a DM or
- *  party call pulls everyone in it into the lobby; a voice room gives its people a Join button). */
-export async function hostLobby(packageId: string, game: string, origin?: string) {
-  const r = await call(packageId, { op: "host", game, ...(origin ? { origin } : {}) });
+ *  party call locks it to the call and, with `bring`, asks everyone in it to join; a voice
+ *  room gives its people a Join button). `voice: "move"` uses the lobby's voice instead of the
+ *  call (the people brought are asked about that too). */
+export async function hostLobby(packageId: string, game: string, origin?: string, opts: { bring?: boolean; voice?: "keep" | "move" } = {}) {
+  const r = await call(packageId, { op: "host", game, ...(origin ? { origin } : {}), ...opts });
   if (r.ok) openGameHub(packageId);
   return r;
+}
+
+/** The DM or party call you're in, if any. */
+export function myCall(): string | null {
+  const c = useVoice.getState().channelId;
+  const kind = c ? useStore.getState().channels[c]?.kind : undefined;
+  return c && (kind === "dm" || kind === "party") ? c : null;
+}
+
+/** Start a lobby. In a DM or party call, first ask who comes along and which voice to use
+ *  (the start screen): from the call screen everyone is brought by default, from Games not. */
+export async function startLobby(packageId: string, game: string, from: "call" | "games", then?: "open") {
+  const c = myCall();
+  if (c) {
+    useGames.setState({ starting: { package: packageId, game, channel: c, bring: from === "call", voice: "keep", then } });
+    return { ok: true, pending: true } as any;
+  }
+  const r = await hostLobby(packageId, game);
+  if (r.ok && then === "open") openGame(packageId, game, useGames.getState().lobby?.id);
+  return r;
+}
+
+/** The start screen's Start. */
+export async function startFromSheet() {
+  const st = useGames.getState().starting;
+  if (!st) return;
+  useGames.setState({ starting: null });
+  const r = await hostLobby(st.package, st.game, st.channel, { bring: st.bring, voice: st.voice });
+  if (r.ok && (st.then === "open" || st.bring)) openGame(st.package, st.game, useGames.getState().lobby?.id);
 }
 
 export async function joinLobby(packageId: string, id: string, spectate = false) {

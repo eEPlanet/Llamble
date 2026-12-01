@@ -78,6 +78,10 @@
             android:name=".CallAction"
             android:exported="false" />
 
+        <receiver
+            android:name=".AskAction"
+            android:exported="false" />
+
         <service
             android:name=".VoiceService"
             android:exported="false"

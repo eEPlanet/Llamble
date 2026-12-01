@@ -391,6 +391,13 @@ declare global {
         onAlarm?: (cb: (p: any) => void) => () => void;
         /** main window ← snooze/dismiss pressed on the overlay */
         onAlarmAction?: (cb: (a: { id: string; action: "snooze" | "dismiss"; minutes?: number }) => void) => () => void;
+        /** main window → show a question over games (a game lobby: Join / Not now), or clear it (null, id) */
+        ask?: (p: { id: string; text: string; yes: string; no: string } | null, id?: string) => void;
+        /** overlay → answered on the box */
+        askAnswer?: (a: { id: string; yes: boolean }) => void;
+        onAsk?: (cb: (p: { id: string; text: string; yes: string; no: string } | null) => void) => () => void;
+        /** main window ← answered on the box over a game */
+        onAskAction?: (cb: (a: { id: string; yes: boolean }) => void) => () => void;
       };
       readAsset?: (name: string) => Promise<Uint8Array>;
       images?: {

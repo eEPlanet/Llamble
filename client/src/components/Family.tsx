@@ -1,4 +1,5 @@
 // Family: kid accounts and their parents. Also the password-reset approvals list.
+import { RATINGS } from "../gamehub";
 import { useEffect, useState } from "react";
 import { KidAlarms } from "./Alarms";
 import { useShallow } from "zustand/react/shallow";
@@ -20,6 +21,7 @@ interface Kid {
     kid_safe_bot: boolean;
     can_delete: boolean;
     watch_party?: boolean;
+    games_max_rating?: string;
     quiet: { enabled: boolean; start: string; end: string; days: number[]; utc_offset_min: number };
   };
   requests: { id: string; kind: "dm" | "join"; target: any; created_at: number }[];
@@ -287,6 +289,15 @@ function KidCard({ k, open, onToggle, onChange, me }: { k: Kid; open: boolean; o
           </Row>
           <Row title="Watch Party" desc="Can join Watch Party spaces to watch videos with others in their servers.">
             <Toggle on={!!s.watch_party} onChange={(on) => set({ watch_party: on })} />
+          </Row>
+          <Row title="Games up to" desc="Games rated higher don't show for them and can't be played. Voice in games stays with people you approved.">
+            <select className="kid-max-rating" value={s.games_max_rating ?? "e"} onChange={(e) => set({ games_max_rating: e.target.value })}>
+              {RATINGS.map(([k, v]) => (
+                <option key={k} value={k}>
+                  {v}
+                </option>
+              ))}
+            </select>
           </Row>
           <Row title="Quiet hours" desc="No chatting or calls during these hours.">
             <Toggle on={s.quiet.enabled} onChange={(on) => setQuiet({ enabled: on })} />

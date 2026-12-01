@@ -593,24 +593,20 @@ assert lst(W, ew)[L3["id"]], "the host sees their own"
 assert call(W, {"op": "set_privacy", "privacy": "open"})["ok"]
 assert ew.wait(lambda m: m["op"] == "lobby" and m["lobby"]["join"] == "open", "open again")["lobby"]["privacy"] == "open"
 assert lst(Y, ey)[L3["id"]]["can_join"]
-# a kid: only lobbies they're invited to, and their own are invite only
+# a kid joins and hosts like anyone else (the game's rating and their guardian's limit apply)
 kid = ok(requests.post(B + "/api/kids", headers=H(A), json={"username": "kiddo", "display_name": "Kiddo", "password": "kid-pass12"}))
 KID = kid["user"]["id"]
 ok(requests.post(f"{B}/api/kids/{KID}/guilds", headers=H(A), json={"guild_id": gid}))
 KT = ok(requests.post(B + "/api/auth/login", json={"username": "kiddo", "password": "kid-pass12"}))["token"]
 ek = Ear(KT)
-assert L3["id"] not in lst(KT, ek)
-assert call(KT, {"op": "join", "id": L3["id"]})["code"] == "invite_only"
-ok(requests.post(B + "/api/games/invite", headers=H(W), json={"lobby": L3["id"], "users": [KID]}))
-assert lst(KT, ek)[L3["id"]]["can_join"]
+assert lst(KT, ek)[L3["id"]]["can_join"], "an open lobby: a kid may join"
 assert call(KT, {"op": "join", "id": L3["id"]})["ok"]
 call(KT, {"op": "leave"}); call(W, {"op": "leave"})
 ek.ev.clear()
 assert call(KT, {"op": "host", "game": "ttt", "join": "open"})["ok"]
 KL = ek.wait(lambda m: m["op"] == "lobby" and m["lobby"]["members"], "kid's lobby")["lobby"]
-assert KL["join"] == "invite", "a kid's lobby is invite only"
-assert call(KT, {"op": "set_join", "join": "open"})["code"] == "not_for_kids"
-assert KL["id"] not in lst(X, ex)
+assert KL["join"] == "open", "a kid's lobby is like anyone's"
+assert KL["id"] in lst(X, ex)
 call(KT, {"op": "leave"})
 # inside a server: its people may join (not someone outside it, unless invited)
 assert call(W, {"op": "host", "game": "ttt", "origin": {"guild": "nope"}})["code"] == "not_member"

@@ -1,7 +1,9 @@
-//! Game voice. Every lobby has its own voice room (`game-<lobby>`; a lobby started from a call
-//! uses the call instead), joined with "Join lobby voice" or the game's `voice_join`. With team
-//! voice (manifest `voice.in_game: "team"`) each player hears only their own team during a
-//! game, spectators have their own room (or share the lobby's, per the host's setup), and
+//! Game voice. Your voice stays where you are: Llamble never moves anyone who didn't say OK.
+//! Every lobby has its own voice room (`game-<lobby>`; a lobby started from a call uses the
+//! call instead), joined with "Join lobby voice" or the game's `voice_join`. With team voice
+//! (manifest `voice.in_game: "team"`) each player in the lobby's own voice hears only their own
+//! team during a game (people in the call stay in it, unless the host turned on "Team voice
+//! required", always on for tournaments: then they're told before joining and move too), spectators have their own room (or share the lobby's, per the host's setup), and
 //! players who are out of the match (the game says so: `voice_state`) go where the host's
 //! `dead_voice` setup says. People in the call who aren't in the lobby hear none of the players.
 //! When the game ends everyone hears everyone again.
@@ -26,10 +28,13 @@
 //!   them (the same rule as messages); otherwise they talk in a room of their own, aren't given
 //!   rooms they'd only listen to, and the host is told.
 //! - Nobody is put in game voice who didn't ask: people who aren't in the lobby's call get a
-//!   "Join lobby voice" button; people in the call are moved with it.
-//! - A lobby started in a server's voice room: with the host's "Move players to lobby voice"
-//!   the lobby's people in the room are moved to the lobby's own room (the room is turned off
-//!   for them, like a split) until they go back or the host turns it off.
+//!   "Join lobby voice" button; people in the call move only when the teams are required.
+//! - "Move this call to the lobby": whoever said OK is moved out of the call into the lobby's
+//!   own room (the call is turned off for them, like a split) until they go back.
+//! - Spectators hear (the host's): each other, the lobby's voice, or the team they pick
+//!   (listen-only; in a competitive game only spectators the host trusts).
+//! - A kid's voice stays with the group their guardian approved: in their call they stay in
+//!   it, even when team voice is required.
 
 use crate::state::Shared;
 use dashmap::DashMap;
@@ -91,9 +96,10 @@ pub struct Who {
     pub player: bool,
     /// out of the match right now (the game said so)
     pub dead: bool,
-    /// moved out of the voice room the lobby started in, into the lobby's own voice (the
-    /// host's "Move players to lobby voice")
+    /// moved out of the call the lobby started in, into the lobby's own voice (they said OK)
     pub moved: bool,
+    /// a spectator listening (only) to this team's room
+    pub listen: Option<usize>,
 }
 
 /// The lobby as voice sees it.
@@ -105,6 +111,12 @@ pub struct View {
     pub origin: Option<String>,
     pub playing: bool,
     pub team_voice: bool,
+    /// "Team voice required" (tournaments, or the host): people in the call move to their
+    /// team rooms too. Otherwise the call stays their voice; only people in the lobby's own
+    /// voice split into teams.
+    pub required: bool,
+    /// "spectators" | "lobby" | "teams" (listen-only to the team each spectator picks)
+    pub spectators_hear: String,
     /// the host's pick from `conf.dead_options`
     pub dead_voice: String,
     pub talk_to_players: bool,
@@ -257,8 +269,11 @@ fn places(state: &Shared, v: &View) -> HashMap<String, Place> {
         // moved to the lobby's voice: treated like someone who isn't in the call
         let in_the_call = in_call(state, &w.user, &v.origin);
         let call = in_the_call && !w.moved;
-        let mut p = if split(v) {
-            let spec_lobby = v.dead_voice == "spectators_in_lobby";
+        let spec_lobby = v.dead_voice == "spectators_in_lobby" || v.spectators_hear == "lobby";
+        let mut p = if split(v) && call && !v.required {
+            // your voice stays where you are: the call isn't split unless team voice is required
+            Place::main(if w.player { w.team } else { None }, w.dead)
+        } else if split(v) {
             match (w.player, w.team) {
                 (true, Some(t)) if !w.dead => Place::new(vec![g("team", format!("{base}-t{t}"), true)], Some(t), false),
                 (true, Some(t)) => {
@@ -270,14 +285,28 @@ fn places(state: &Shared, v: &View) -> HashMap<String, Place> {
                     };
                     Place::new(grants, Some(t), true)
                 }
-                // spectators: their own room, or the lobby (the lobby's call for people in it)
-                _ if spec_lobby && call => Place::main(None, false),
-                _ if spec_lobby => Place::new(vec![g("lobby", base.clone(), true)], None, false),
-                _ => Place::new(vec![g("spectators", format!("{base}-s"), true)], None, false),
+                // spectators: their own room, or the lobby (the lobby's call for people in it);
+                // with "Spectators hear: the teams", plus the team they picked (listen-only)
+                _ => {
+                    let mut p = if spec_lobby && call {
+                        Place::main(None, false)
+                    } else if spec_lobby {
+                        Place::new(vec![g("lobby", base.clone(), true)], None, false)
+                    } else {
+                        Place::new(vec![g("spectators", format!("{base}-s"), true)], None, false)
+                    };
+                    if let (Some(t), false) = (w.listen, spec_lobby) {
+                        p.grants.push(g("team", format!("{base}-t{t}"), false));
+                    }
+                    p
+                }
             }
         } else if call {
             // people in the lobby's call stay in their call unless the teams split
             Place::main(None, false)
+        } else if v.playing && !w.player && v.spectators_hear == "lobby" && !v.talk_to_players {
+            // spectators hear the lobby's voice but don't talk into it
+            Place::new(vec![g("spectators", format!("{base}-s"), true), g("lobby", base.clone(), false)], None, false)
         } else if v.playing && !w.player && (v.conf.spectators == "separate" || !v.talk_to_players) {
             Place::new(vec![g("spectators", format!("{base}-s"), true)], None, false)
         } else {
@@ -305,6 +334,13 @@ fn summary(v: &View, places: &HashMap<String, Place>) -> Value {
 
 async fn apply(state: &Shared, v: View) {
     let mut places = places(state, &v);
+    // a kid's voice stays with the group their guardian approved: in their call, they stay in
+    // it even when team voice is required
+    for w in &v.members {
+        if in_call(state, &w.user, &v.origin) && !w.moved && places.get(&w.user).map(|p| p.label != "main").unwrap_or(false) && crate::kids::is_kid(state, &w.user).await {
+            places.insert(w.user.clone(), Place::main(w.team, w.dead));
+        }
+    }
     // kids: only in a room where everyone (talking or listening) may talk with them. The room
     // they talk in becomes a room of their own; a room they'd only listen to is left out.
     let mut notes = vec![];

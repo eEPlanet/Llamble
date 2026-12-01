@@ -51,6 +51,8 @@ pub struct KidSettings {
     pub can_delete: bool,
     /// may join Watch Party spaces (off until a parent turns it on)
     pub watch_party: bool,
+    /// the highest game rating this kid may see and play (e, e10, t, m, ao)
+    pub games_max_rating: String,
 }
 
 impl Default for KidSettings {
@@ -63,6 +65,7 @@ impl Default for KidSettings {
             quiet: Quiet::default(),
             can_delete: false,
             watch_party: false,
+            games_max_rating: "e".into(),
         }
     }
 }
@@ -351,6 +354,9 @@ pub async fn update_kid_settings(State(state): State<Shared>, auth: AuthUser, Pa
     let s: KidSettings = serde_json::from_value(cur).map_err(|e| AppError::bad(e.to_string()))?;
     if !["approved", "anyone"].contains(&s.dm_mode.as_str()) {
         return Err(AppError::bad("dm_mode must be approved or anyone"));
+    }
+    if !crate::games::RATINGS.contains(&s.games_max_rating.as_str()) {
+        return Err(AppError::bad("games_max_rating must be e, e10, t, m or ao"));
     }
     sqlx::query("INSERT OR REPLACE INTO kid_settings (kid_id, value) VALUES (?,?)")
         .bind(&kid)

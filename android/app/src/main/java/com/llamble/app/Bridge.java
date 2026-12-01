@@ -30,8 +30,12 @@ final class Bridge {
     private Uri saving;
     private OutputStream savingOut;
 
+    /** the bridge to the page now (a game lobby question answered on its notification) */
+    static Bridge current;
+
     Bridge(MainActivity app) {
         this.app = app;
+        current = this;
     }
 
     /** the app was opened again during a call: the same page (and call) now shows in this screen */
@@ -134,6 +138,13 @@ final class Bridge {
                     break;
                 case "say-stop":
                     Speak.stop();
+                    break;
+                case "ask":
+                    // a game lobby question from someone in the call: answer on the notification
+                    Notify.ask(app, m.optString("id"), m.optString("title"), m.optString("body"), m.optString("yes", "OK"), m.optString("no", "Not now"), m.optLong("timeout", 20_000));
+                    break;
+                case "ask-close":
+                    Notify.cancel(app, "ask-" + m.optString("id"));
                     break;
                 case "open":
                     app.openOutside(m.optString("url"));

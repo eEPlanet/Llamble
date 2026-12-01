@@ -174,6 +174,19 @@ contextBridge.exposeInMainWorld("llambleNative", {
       ipcRenderer.on("alarm-action", h);
       return () => ipcRenderer.removeListener("alarm-action", h);
     },
+    // a game lobby question (Join / Not now) shown over another game
+    ask: (p, id) => ipcRenderer.send("overlay-ask", p ? { ...p } : { clear: String(id || "") }),
+    askAnswer: (a) => ipcRenderer.send("overlay-ask-action", { id: String(a.id), yes: !!a.yes }),
+    onAsk: (cb) => {
+      const h = (_e, p) => cb(p);
+      ipcRenderer.on("overlay-ask", h);
+      return () => ipcRenderer.removeListener("overlay-ask", h);
+    },
+    onAskAction: (cb) => {
+      const h = (_e, a) => cb(a);
+      ipcRenderer.on("ask-action", h);
+      return () => ipcRenderer.removeListener("ask-action", h);
+    },
   },
   images: {
     status: () => ipcRenderer.invoke("img-status"),

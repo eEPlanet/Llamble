@@ -2023,3 +2023,15 @@ table.standings td { padding: 3px 6px; border-top: 1px solid rgba(255,255,255,.0
 .game-stats { display: flex; flex-direction: column; gap: 8px; }
 .board-rank { min-width: 24px; font-weight: 700; opacity: .7; }
 .game-row.locked { opacity: .55; }
+
+/* game lobby questions from someone in your call (Join / Not now), above any invite strip */
+.game-invite.game-ask { bottom: 76px; z-index: 960; }
+.start-lobby .radio-col { margin: 8px 0 0 0; }
+.start-lobby h3 { margin-top: 0; }
+.game-rating { font-size: 11px; padding: 1px 6px; border-radius: 6px; background: var(--bg-3, #2a3346); color: var(--text-muted, #aab); margin-left: 6px; }
+.listen-team { display: flex; align-items: center; gap: 8px; }
+.listeners { display: flex; flex-direction: column; gap: 4px; }
+/* the Windows app's box over another game: like an incoming call, top center */
+.ask-ov-wrap { position: fixed; top: 24px; left: 50%; transform: translateX(-50%); z-index: 100; pointer-events: auto; }
+.ask-ov { background: var(--bg-1, #192233); color: var(--text, #fff); border-radius: 14px; padding: 14px 16px; box-shadow: 0 8px 30px rgba(0,0,0,.55); max-width: 440px; display: flex; flex-direction: column; gap: 10px; }
+.ask-ov-btns { display: flex; justify-content: flex-end; gap: 8px; }

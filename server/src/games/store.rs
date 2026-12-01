@@ -107,7 +107,7 @@ pub async fn admin_get(State(state): State<Shared>, auth: AuthUser) -> ApiResult
         "admins_manage": s.games_admins_manage, "managers_approve": s.games_managers_approve,
         "linked": l.map(|l| json!({ "account": l["account"], "name": l["name"] })),
         "instance_id": crate::identity::get(&state).await.id,
-        "autojoin": s.game_waitlist_autojoin, "managers": managers,
+        "autojoin": s.game_waitlist_autojoin, "managers": managers, "max_rating": s.games_max_rating,
         "suggestions": suggestions.into_iter().map(|(id, slug, title, by, note, at)| json!({ "id": id, "slug": slug, "title": title, "by": by, "note": note, "at": at })).collect::<Vec<_>>(),
     })))
 }
@@ -122,11 +122,16 @@ pub struct AdminPut {
     pub admins_manage: Option<bool>,
     /// Master Admin only
     pub managers_approve: Option<bool>,
+    /// the highest game rating allowed here (Master Admin only)
+    pub max_rating: Option<String>,
 }
 
 pub async fn admin_put(State(state): State<Shared>, auth: AuthUser, Json(r): Json<AdminPut>) -> ApiResult<Json<Value>> {
     if !super::manager(&state, &auth) {
         return Err(AppError::forbidden());
+    }
+    if r.max_rating.is_some() && !auth.is_master {
+        return Err(AppError::forbidden_msg("Only the Master Admin sets the highest rating"));
     }
     if (r.managers.is_some() || r.admins_manage.is_some() || r.managers_approve.is_some()) && !auth.is_master {
         return Err(AppError::forbidden_msg("Only the Master Admin decides who manages games"));
@@ -157,6 +162,12 @@ pub async fn admin_put(State(state): State<Shared>, auth: AuthUser, Json(r): Jso
     }
     if let Some(a) = r.managers_approve {
         s.games_managers_approve = a;
+    }
+    if let Some(m) = r.max_rating {
+        if !super::RATINGS.contains(&m.as_str()) {
+            return Err(AppError::bad("Pick one of the ratings"));
+        }
+        s.games_max_rating = m;
     }
     crate::settings::save(&state, &s).await?;
     super::announce(&state).await;

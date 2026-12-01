@@ -18,11 +18,14 @@
 //!   (players keep their slots), winner_stays, everyone_rotates (those who leave a slot go to
 //!   the back of the queue), or a tournament (tournament.rs; Llamble starts each match).
 //! - Stats and achievements from the referee's outcome are kept per person (stats.rs).
-//! - Where a lobby starts decides who may join and its voice: from a DM or party call everyone
-//!   in the call is pulled in and it's locked to the call; from a server's voice room its
+//! - Where a lobby starts decides who may join and its voice: from a DM or party call it's
+//!   locked to the call, and with "Bring everyone from this call" each person in it is asked to
+//!   join (GAME_ASK; nobody is pulled in or moved without saying yes); from a server's voice room its
 //!   people get a Join button (only that room, the server, or invites); from Games it's open,
 //!   the server's people or invites. The host can change it; invites always work; a server's
-//!   bans and the kids' rules always apply. Lists only show lobbies you may join or watch.
+//!   bans always apply. Kids join like anyone else; a game above someone's rating limit (the
+//!   Master Admin's, or a kid's guardian's) doesn't show and can't start. Lists only show
+//!   lobbies you may join or watch.
 
 use super::tournament::{self, Tournament};
 use super::{blobs, game_of, is_free, referee, rt, stats, voice};
@@ -232,9 +235,11 @@ struct Member {
     kick_votes: HashSet<String>,
     /// "Just watch": keeps their seat but stays out of the queue
     sit_out: bool,
-    /// went back to the voice room the lobby started in, while the host moves players to the
-    /// lobby's voice ("Move players to lobby voice")
-    stay_in_room: bool,
+    /// in the lobby's own voice instead of the call it started from (they said OK to moving,
+    /// or moved themselves); nobody is moved without saying so
+    moved: bool,
+    /// a spectator listening (only) to this team ("Spectators hear: the teams")
+    listen_team: Option<usize>,
 }
 
 impl Member {
@@ -303,6 +308,11 @@ struct Lobby {
     /// slots the game says are out right now (team voice's dead rooms); everyone is alive
     /// again at each match and when the game says a new round began
     dead: HashSet<usize>,
+    /// spectators the host trusts to listen to a team in a competitive game (casters, people
+    /// recording): only they get "Spectators hear: the teams" there
+    listeners: HashSet<String>,
+    /// a competitive game (tournaments): spectators hear the teams only when trusted
+    competitive: bool,
 }
 
 // ---------------------------------------------------------------- where a lobby started, who may join
@@ -400,9 +410,10 @@ fn in_origin_call(state: &Shared, o: &Origin, uid: &str) -> bool {
 }
 
 /// Why someone may not join (or watch) a lobby; None when they may. Members may; a server's
-/// bans always apply (invited or not); invites always work otherwise; kids join only when
-/// invited; everyone else goes by the lobby's join rule.
-async fn join_refusal(state: &Shared, l: &Lobby, uid: &str, is_kid: bool) -> Option<(String, String)> {
+/// bans always apply (invited or not); invites always work otherwise; everyone else (kids too:
+/// the game's rating and their guardian's limit are checked elsewhere) goes by the lobby's
+/// join rule.
+async fn join_refusal(state: &Shared, l: &Lobby, uid: &str, _is_kid: bool) -> Option<(String, String)> {
     if l.member(uid).is_some() {
         return None;
     }
@@ -413,9 +424,6 @@ async fn join_refusal(state: &Shared, l: &Lobby, uid: &str, is_kid: bool) -> Opt
     }
     if l.invited.contains(uid) {
         return None;
-    }
-    if is_kid {
-        return Some(err("invite_only", "This lobby is invite only"));
     }
     match l.join.as_str() {
         "open" => None,
@@ -432,6 +440,29 @@ async fn join_refusal(state: &Shared, l: &Lobby, uid: &str, is_kid: bool) -> Opt
 fn room_hint(state: &Shared, channel: &str, package: &str) {
     let ids: Vec<String> = state.hub.voice.iter().filter(|v| v.channel_id == channel).map(|v| v.user_id.clone()).collect();
     state.hub.send_users(&ids, "GAME_LOBBIES", &json!({ "channel": channel, "package": package }));
+}
+
+/// Ask people in a call about a lobby (GAME_ASK): nobody joins a lobby or moves their voice
+/// without saying yes. `kind`:
+/// - `bring`: join the lobby (they're invited)
+/// - `bring_move`: join it and use its voice instead of the call
+/// - `move`: (already in the lobby) use its voice instead of the call
+/// - `call_move`: join it and move from their call (not the lobby's) to its voice
+/// Their app shows a small strip (spoken on a phone in the background, a box over another
+/// game on a PC); no answer in about 20 seconds means Not now.
+#[allow(clippy::too_many_arguments)]
+fn ask(state: &Shared, users: &[String], kind: &str, lobby: &str, package: &str, game: &str, game_name: &str, from: &str, from_name: &str, channel: Option<String>) {
+    for u in users {
+        state.hub.send_user(
+            u,
+            "GAME_ASK",
+            &json!({ "id": new_id(), "kind": kind, "lobby": lobby, "package": package, "game": game, "game_name": game_name, "from": from, "from_name": from_name, "channel": channel }),
+        );
+    }
+}
+
+fn origin_channel(g: &Games, lobby: &str) -> Option<String> {
+    g.lobbies.get(lobby).and_then(|l| l.origin.channel.clone())
 }
 
 struct Wait {
@@ -579,6 +610,7 @@ impl Lobby {
                     "user": m.user, "name": m.name, "slot": m.slot, "spectator": m.spectator, "ready": m.ready,
                     "away": m.offline_since.is_some(), "waiting": m.waiting, "sitting_out": m.sit_out,
                     "queue": self.queue.iter().position(|u| *u == m.user).map(|i| i + 1),
+                    "moved": m.moved, "listen_team": m.listen_team,
                 });
                 if let Some(l) = m.bot {
                     o["bot"] = json!(true);
@@ -598,6 +630,7 @@ impl Lobby {
             "members": members, "slots_free": max.saturating_sub(self.players()), "state": self.state, "you": you,
             "origin": self.origin.json(), "status": self.status, "queue": self.queue, "rotation": self.rotation,
             "tournament": self.tournament.as_ref().map(|t| t.json()), "slots_max": max,
+            "listeners": self.listeners, "competitive": self.competitive,
             "realtime": self.rt.is_some(),
         });
         if let Some(t) = &self.teams {
@@ -778,10 +811,15 @@ fn voice_sync(state: &Shared, l: &Lobby) {
     if l.voice.in_game == "unchanged" && !crate::voice_server::enabled(state) {
         return;
     }
-    let team_voice = l.settings.get("team_voice").and_then(|v| v.as_bool()).unwrap_or(false);
-    // "Move players to lobby voice" (started from a voice room): out of the shared room, into
-    // the lobby's own, except who went back
-    let moved = l.origin.kind == "voice_room" && l.settings.get("move_voice").and_then(|v| v.as_bool()).unwrap_or(false);
+    // tournaments always use team voice, and require it
+    let tournament = l.rotation == "tournament";
+    let team_voice = tournament || l.settings.get("team_voice").and_then(|v| v.as_bool()).unwrap_or(false);
+    // the host's "Team voice required": people in the call move to their team rooms too (they
+    // were told before joining); otherwise their call stays their voice
+    let required = team_voice && (tournament || l.settings.get("team_voice_required").and_then(|v| v.as_bool()).unwrap_or(false));
+    let hear = spectators_hear(l);
+    // a competitive game: only spectators the host trusts may listen to a team
+    let may_listen = |u: &str| !(l.competitive || l.rotation == "tournament") || l.listeners.contains(u);
     let members: Vec<voice::Who> = l
         .members
         .iter()
@@ -789,7 +827,8 @@ fn voice_sync(state: &Shared, l: &Lobby) {
         .map(|m| {
             let player = !m.spectator && m.slot.is_some();
             let dead = l.state == "playing" && player && m.slot.map(|s| l.dead.contains(&s)).unwrap_or(false);
-            voice::Who { user: m.user.clone(), name: m.name.clone(), team: l.team_of_member(m), player, dead, moved: moved && !m.stay_in_room }
+            let listen = if !player && hear == "teams" && may_listen(&m.user) { m.listen_team.filter(|t| l.teams.as_ref().map(|c| *t < c.count_max).unwrap_or(false)) } else { None };
+            voice::Who { user: m.user.clone(), name: m.name.clone(), team: l.team_of_member(m), player, dead, moved: m.moved, listen }
         })
         .collect();
     let dead_voice = l.settings.get("dead_voice").and_then(|v| v.as_str()).filter(|d| l.voice.dead_options.iter().any(|x| x == d)).unwrap_or(&l.voice.dead).to_string();
@@ -802,12 +841,24 @@ fn voice_sync(state: &Shared, l: &Lobby) {
             origin: l.origin.call().cloned(),
             playing: l.state == "playing",
             team_voice,
+            required,
             dead_voice,
+            spectators_hear: hear,
             talk_to_players: l.settings.get("talk_to_players").and_then(|v| v.as_bool()).unwrap_or(false),
             conf: l.voice.clone(),
             members,
         },
     );
+}
+
+/// What spectators hear during a match: "spectators" (each other), "lobby" (the lobby's
+/// voice) or "teams" (a team they pick, listen-only).
+fn spectators_hear(l: &Lobby) -> String {
+    let h = l.settings.get("spectators_hear").and_then(|v| v.as_str()).unwrap_or("spectators");
+    if h == "teams" && l.voice.in_game != "team" {
+        return "spectators".into();
+    }
+    h.to_string()
 }
 
 /// `voice_state` from a referee: one `{slot, state}` or a list of them. A missing slot means
@@ -1054,7 +1105,7 @@ pub async fn lobbies_for(state: &Shared, auth: &AuthUser, channel: Option<&str>)
             continue;
         }
         if let Some(gi) = super::manifest_of(state, &l.package, &l.version).await {
-            if auth.is_kid && !game_of(&gi, &l.game).map(|x| x["kids_ok"].as_bool().unwrap_or(false)).unwrap_or(false) {
+            if !super::rating_allowed(state, &auth.id, game_of(&gi, &l.game).unwrap_or(&Value::Null)).await {
                 continue;
             }
             let mut v = l.listing(slots_max(&gi, &l.game), true);
@@ -1162,7 +1213,7 @@ async fn add_member(state: &Shared, g: &mut Games, l_id: &str, uid: &str, specta
     let slot = if in_tournament { None } else { slot };
     l.members.push(Member {
         user: uid.to_string(), name, slot, spectator, ready: false, bot: None, seat, waiting,
-        offline_since: None, joined: now_ms(), watch: json!("public"), kick_votes: HashSet::new(), sit_out: in_tournament && !spectator, stay_in_room: false,
+        offline_since: None, joined: now_ms(), watch: json!("public"), kick_votes: HashSet::new(), sit_out: in_tournament && !spectator, moved: false, listen_team: None,
     });
     g.by_user.insert(uid.to_string(), l_id.to_string());
     if waiting {
@@ -1186,12 +1237,16 @@ fn default_settings(m: &Value, game: &str) -> Map<String, Value> {
     s.insert("free_look".into(), json!(false));
     s.insert("delay_s".into(), json!(0));
     s.insert("talk_to_players".into(), json!(false));
-    // team voice: on when the game asks for it (the host can turn it off for a casual game)
+    // team voice: on when the game asks for it (the host can turn it off for a casual game).
+    // It splits the lobby's own voice; people in a call stay in it unless the host turns on
+    // "Team voice required" (always on for tournaments).
     let vc = voice::conf_of(m, game);
     if vc.in_game == "team" {
         s.insert("team_voice".into(), json!(true));
+        s.insert("team_voice_required".into(), json!(false));
         s.insert("dead_voice".into(), json!(vc.dead));
     }
+    s.insert("spectators_hear".into(), json!("spectators"));
     s
 }
 
@@ -1859,6 +1914,9 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
                 if join_refusal(state, l, uid, auth.is_kid).await.is_some() {
                     continue;
                 }
+                if !super::rating_allowed(state, uid, game_of(&m, &l.game).unwrap_or(&Value::Null)).await {
+                    continue;
+                }
                 out.push(l.listing(slots_max(&m, &l.game), true));
             }
             send(state, uid, package, json!({ "op": "lobby_list", "lobbies": out }));
@@ -1867,13 +1925,10 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
         "host" | "quick_match" => {
             let game = msg["game"].as_str().unwrap_or("").to_string();
             let gi = game_of(&m, &game).ok_or(err("bad_game", "No such game"))?;
-            if auth.is_kid && !gi["kids_ok"].as_bool().unwrap_or(false) {
-                return Err(err("not_for_kids", "This game isn't available"));
+            if !super::rating_allowed(state, uid, gi).await {
+                return Err(err("rating", "This game is above your rating limit"));
             }
             if op == "quick_match" {
-                if auth.is_kid {
-                    return Err(err("not_for_kids", "Ask a parent to invite you to a game"));
-                }
                 let max = slots_max(&m, &game);
                 let found = g
                     .lobbies
@@ -1913,30 +1968,28 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
                 }
             }
             // where it starts decides who may join (the host can change it) and its voice:
-            // - a DM or party call: everyone in the call is pulled in; locked to the call
+            // - a DM or party call: locked to the call; with "Bring everyone from this call"
+            //   each person in it is asked to join (nobody is pulled in without saying yes)
             // - a server's voice room: its people get a Join button; nobody is pulled in
             // - Home → Games or a hub: open, the server's members (inside a server) or invites
             let origin = origin_from(state, uid, &msg["origin"]).await?;
             let opts = origin.join_options();
             let privacy = msg["privacy"].as_str().filter(|p| ["open", "invite", "hidden"].contains(p)).unwrap_or("open");
-            let mut join = match msg["join"].as_str().filter(|j| opts.contains(j)) {
+            let join = match msg["join"].as_str().filter(|j| opts.contains(j)) {
                 Some(j) => j.to_string(),
                 None if origin.kind == "games" && privacy != "open" => "invite".into(),
                 None => opts[0].to_string(),
             };
             let hidden = origin.kind == "games" && privacy == "hidden";
-            if auth.is_kid {
-                join = "invite".into();
-            }
-            let pull: Vec<String> = if matches!(origin.kind.as_str(), "dm" | "party") {
+            let bring: Vec<String> = if matches!(origin.kind.as_str(), "dm" | "party") && msg["bring"].as_bool().unwrap_or(true) {
                 let c = origin.channel.clone().unwrap_or_default();
                 state.hub.voice.iter().filter(|v| v.channel_id == c && v.user_id != uid).map(|v| v.user_id.clone()).collect()
             } else {
                 vec![]
             };
-            if origin.kind == "voice_room" {
-                settings.insert("move_voice".into(), json!(false));
-            }
+            // "Move to the lobby voice" (a call's own lobby): the host moves now; the people
+            // brought are asked to join and move in the same question
+            let move_voice = origin.call().is_some() && msg["voice"].as_str() == Some("move");
             let id = new_id();
             let name = display_name(state, uid).await;
             let rtc = rt::conf_for(&m, &game);
@@ -1947,13 +2000,15 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
             let world = rtc.as_ref().map(|c| c.lobby_world).unwrap_or(false);
             let l = Lobby {
                 id: id.clone(), package: package.to_string(), version: version.clone(), game: game.clone(), host: uid.to_string(), join, hidden, settings, options,
-                members: vec![Member { user: uid.to_string(), name: name.clone(), slot: Some(0), spectator: false, ready: true, bot: None, seat: Some(seat), waiting: false, offline_since: None, joined: now_ms(), watch: json!("public"), kick_votes: HashSet::new(), sit_out: false, stay_in_room: false }],
+                members: vec![Member { user: uid.to_string(), name: name.clone(), slot: Some(0), spectator: false, ready: true, bot: None, seat: Some(seat), waiting: false, offline_since: None, joined: now_ms(), watch: json!("public"), kick_votes: HashSet::new(), sit_out: false, moved: move_voice, listen_team: None }],
                 invited: HashSet::new(), state: "open".into(), table: None, session_n: 0, v: 0, origin, room_sig: String::new(), delayed: vec![], to_act: vec![], bot_due: None,
                 status: Value::Null, queue: vec![], rotation: "hold".into(), tournament: None, round: vec![], match_due: None,
                 rt: rtc, held, highlights: vec![], seated: HashSet::new(),
                 teams: team_conf(&m, &game), team_names: HashMap::new(), blobs: vec![], standings: Value::Null, flagged: HashMap::new(),
                 voice: voice::conf_of(&m, &game),
                 dead: HashSet::new(),
+                listeners: HashSet::new(),
+                competitive: gi["competitive"].as_bool().unwrap_or(false),
             };
             if held {
                 rt::hold(state, package, &version);
@@ -1965,28 +2020,26 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
             g.by_user.insert(uid.to_string(), id.clone());
             let l = g.lobbies.get_mut(&id).unwrap();
             push_lobby(state, l).await;
-            // a DM or party call: everyone in it is pulled in (and may come back: invited).
-            // Someone already in another lobby, or blocked either way, isn't; a kid only for a
-            // game for kids.
-            let kids_ok = gi["kids_ok"].as_bool().unwrap_or(false);
-            for u in pull {
+            // "Bring everyone from this call": each person in it is asked (and invited, so they
+            // may join). Nobody blocked either way, nor anyone above their rating limit.
+            let game_name = gi["name"].as_str().unwrap_or(&game).to_string();
+            let mut asked = vec![];
+            for u in bring {
                 if crate::api::safety::blocked_either(state, uid, &u).await {
                     continue;
                 }
-                if !kids_ok && crate::kids::is_kid(state, &u).await {
+                if !super::rating_allowed(state, &u, gi).await {
                     continue;
                 }
-                if let Some(l) = g.lobbies.get_mut(&id) {
+                asked.push(u);
+            }
+            if let Some(l) = g.lobbies.get_mut(&id) {
+                for u in &asked {
                     l.invited.insert(u.clone());
                 }
-                if g.by_user.contains_key(&u) {
-                    state.hub.send_user(&u, "GAME_INVITE", &json!({ "lobby": id, "package": package, "game": game, "from": uid, "from_name": name }));
-                    continue;
-                }
-                if add_member(state, &mut g, &id, &u, false).await.is_ok() {
-                    state.hub.send_user(&u, "GAME_PULLED", &json!({ "lobby": id, "package": package, "game": game, "from": uid, "from_name": name }));
-                }
             }
+            let kind = if move_voice { "bring_move" } else { "bring" };
+            ask(state, &asked, kind, &id, package, &game, &game_name, uid, &name, origin_channel(&g, &id));
             return Ok(());
         }
         "join" => {
@@ -1996,8 +2049,8 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
             if mine.as_deref() == Some(id.as_str()) {
                 return Ok(());
             }
-            if auth.is_kid && !game_of(&m, &l.game).map(|g| g["kids_ok"].as_bool().unwrap_or(false)).unwrap_or(false) {
-                return Err(err("not_for_kids", "This game isn't available"));
+            if !super::rating_allowed(state, uid, game_of(&m, &l.game).unwrap_or(&Value::Null)).await {
+                return Err(err("rating", "This game is above your rating limit"));
             }
             if let Some(e) = join_refusal(state, l, uid, auth.is_kid).await {
                 return Err(e);
@@ -2018,7 +2071,7 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
     let is_host = g.lobbies.get(&id).map(|l| l.host == uid).unwrap_or(false);
     let host_only = [
         "set_option", "set_privacy", "set_join", "set_setting", "kick", "add_bot", "start", "rematch", "set_rotation", "tournament_create", "tournament_start", "tournament_cancel",
-        "move_member", "balance_teams", "stop",
+        "move_member", "balance_teams", "stop", "set_listener",
     ];
     if host_only.contains(&op.as_str()) && !is_host {
         return Err(err("not_host", "Only the host can do that"));
@@ -2208,9 +2261,6 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
         }
         "set_privacy" => {
             let p = msg["privacy"].as_str().filter(|p| ["open", "invite", "hidden"].contains(p)).ok_or(err("bad_privacy", "Open, invite or hidden"))?;
-            if auth.is_kid && p == "open" {
-                return Err(err("not_for_kids", "Your lobbies are invite only"));
-            }
             let l = g.lobbies.get_mut(&id).unwrap();
             // open: the origin's own rule unless one that isn't invite-only is already on
             if p == "open" {
@@ -2226,37 +2276,100 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
         "set_join" => {
             let l = g.lobbies.get_mut(&id).unwrap();
             let j = msg["join"].as_str().filter(|j| l.origin.join_options().contains(j)).ok_or(err("bad_join", "Not a way to join this lobby"))?;
-            if auth.is_kid && j != "invite" {
-                return Err(err("not_for_kids", "Your lobbies are invite only"));
-            }
             l.join = j.to_string();
             l.hidden = false;
             push_lobby(state, l).await;
         }
         "voice_back" => {
-            // back to the voice room the lobby started in (on), or into the lobby's voice (off),
-            // while the host moves players to the lobby's voice
+            // back to the call the lobby started from (on), or into the lobby's own voice (off):
+            // each person decides for themselves
             let l = g.lobbies.get_mut(&id).unwrap();
-            if l.origin.kind != "voice_room" {
-                return Err(err("no_room", "This lobby didn't start in a voice room"));
+            if l.origin.call().is_none() {
+                return Err(err("no_call", "This lobby didn't start from a call"));
             }
             let on = msg["on"].as_bool().unwrap_or(true);
             if let Some(x) = l.member_mut(uid) {
-                x.stay_in_room = on;
+                x.moved = !on;
             }
             push_lobby(state, l).await;
         }
-        "set_setting" if msg["key"].as_str() == Some("move_voice") => {
-            // "Move players to lobby voice" (started from a voice room): the lobby's people move
-            // out of the shared room into the lobby's own; off, everyone is back in the room
+        "move_call" => {
+            // "Move this call to the lobby": you move now; everyone else in your call is asked
+            // (OK / Stay). Nobody is moved without saying OK.
+            let Some(here) = state.hub.voice.get(uid).map(|v| v.channel_id.clone()) else {
+                return Err(err("not_in_call", "You're not in a call"));
+            };
             let l = g.lobbies.get_mut(&id).unwrap();
-            if l.origin.kind != "voice_room" {
-                return Err(err("bad_setting", "Only for lobbies started in a voice room"));
+            let others: Vec<String> = state.hub.voice.iter().filter(|v| v.channel_id == here && v.user_id != uid).map(|v| v.user_id.clone()).collect();
+            let from_name = l.member(uid).map(|x| x.name.clone()).unwrap_or_default();
+            let game_name = game_of(&m, &l.game).and_then(|x| x["name"].as_str()).unwrap_or(&l.game).to_string();
+            let gi = game_of(&m, &l.game).cloned().unwrap_or(Value::Null);
+            let from_call = l.origin.call() == Some(&here);
+            let mut members = vec![];
+            let mut outside = vec![];
+            for u in others {
+                if crate::api::safety::blocked_either(state, uid, &u).await {
+                    continue;
+                }
+                if let Some(gid) = &l.origin.guild {
+                    if banned(state, gid, &u).await {
+                        continue;
+                    }
+                }
+                if l.member(&u).map(|x| x.moved).unwrap_or(false) {
+                    continue;
+                }
+                if l.member(&u).is_some() {
+                    members.push(u);
+                } else if super::rating_allowed(state, &u, &gi).await {
+                    l.invited.insert(u.clone());
+                    outside.push(u);
+                }
             }
-            let on = msg["value"].as_bool().ok_or(err("bad_setting", "On or off"))?;
-            l.settings.insert("move_voice".into(), json!(on));
-            for x in l.members.iter_mut() {
-                x.stay_in_room = false;
+            if from_call {
+                // the lobby's own call: into the lobby's voice (the call is off for movers)
+                if let Some(x) = l.member_mut(uid) {
+                    x.moved = true;
+                }
+                push_lobby(state, l).await;
+                let (lid, pkg, gm) = (l.id.clone(), l.package.clone(), l.game.clone());
+                ask(state, &members, "move", &lid, &pkg, &gm, &game_name, uid, &from_name, Some(here.clone()));
+                ask(state, &outside, "bring_move", &lid, &pkg, &gm, &game_name, uid, &from_name, Some(here));
+            } else {
+                // another call: they join the lobby and its voice (their app leaves the call)
+                let (lid, pkg, gm) = (l.id.clone(), l.package.clone(), l.game.clone());
+                let all: Vec<String> = members.into_iter().chain(outside).collect();
+                ask(state, &all, "call_move", &lid, &pkg, &gm, &game_name, uid, &from_name, Some(here));
+            }
+        }
+        "listen_team" => {
+            // a spectator picks the team to listen to ("Spectators hear: the teams"), or none
+            let l = g.lobbies.get_mut(&id).unwrap();
+            let count = l.teams.as_ref().map(|t| t.count_max).unwrap_or(0);
+            let t = match &msg["team"] {
+                Value::Null => None,
+                v => Some(v.as_u64().map(|t| t as usize).filter(|t| *t < count).ok_or(err("bad_team", "No such team"))?),
+            };
+            let me = l.member(uid).ok_or(err("no_lobby", "You're not in a lobby"))?;
+            if t.is_some() && !(me.spectator || me.slot.is_none()) {
+                return Err(err("not_spectator", "Only spectators listen to a team"));
+            }
+            if let Some(x) = l.member_mut(uid) {
+                x.listen_team = t;
+            }
+            push_lobby(state, l).await;
+        }
+        "set_listener" => {
+            // a competitive game: the host trusts a spectator to listen to the teams
+            let l = g.lobbies.get_mut(&id).unwrap();
+            let who = msg["user"].as_str().unwrap_or("").to_string();
+            if l.member(&who).is_none() {
+                return Err(err("not_member", "They're not in this lobby"));
+            }
+            if msg["on"].as_bool().unwrap_or(true) {
+                l.listeners.insert(who);
+            } else {
+                l.listeners.remove(&who);
             }
             push_lobby(state, l).await;
         }
@@ -2264,6 +2377,9 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
             let l = g.lobbies.get_mut(&id).unwrap();
             let key = msg["key"].as_str().unwrap_or("").to_string();
             let v = check_setting(&m, &l.game, &key, &msg["value"])?;
+            if l.rotation == "tournament" && (key == "team_voice" || key == "team_voice_required") && v == json!(false) {
+                return Err(err("tournament_voice", "Tournaments always use team voice"));
+            }
             l.settings.insert(key.clone(), v.clone());
             let gmodes = game_of(&m, &l.game).map(spectate_modes).unwrap_or_default();
             if key == "talk_to_players" && v == json!(true) {
@@ -2354,7 +2470,7 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
             let lname = names.get((lv - 1).max(0) as usize).and_then(|n| n.as_str()).unwrap_or("Computer").to_string();
             l.members.push(Member {
                 user: format!("bot{s}"), name: format!("Computer · {lname}"), slot: Some(s), spectator: false, ready: true, bot: Some(lv), seat: None,
-                waiting: false, offline_since: None, joined: now_ms(), watch: Value::Null, kick_votes: HashSet::new(), sit_out: false, stay_in_room: false,
+                waiting: false, offline_since: None, joined: now_ms(), watch: Value::Null, kick_votes: HashSet::new(), sit_out: false, moved: false, listen_team: None,
             });
             push_lobby(state, l).await;
         }
@@ -2782,7 +2898,16 @@ fn check_setting(m: &Value, game: &str, key: &str, v: &Value) -> Result<Value, (
             Ok(json!(has.into_iter().filter(|x| want.contains(x)).collect::<Vec<_>>()))
         }
         "spectators" | "talk_to_players" => v.as_bool().map(|b| json!(b)).ok_or(err("bad_setting", "On or off")),
-        "team_voice" => {
+        "spectators_hear" => {
+            let team = voice::conf_of(m, game).in_game == "team";
+            match v.as_str() {
+                Some("spectators") | Some("lobby") => Ok(v.clone()),
+                Some("teams") if team => Ok(v.clone()),
+                Some("teams") => Err(err("bad_setting", "This game has no team voice")),
+                _ => Err(err("bad_setting", "Nobody, the lobby voice or the teams")),
+            }
+        }
+        "team_voice" | "team_voice_required" => {
             if voice::conf_of(m, game).in_game != "team" {
                 return Err(err("bad_setting", "This game has no team voice"));
             }

@@ -80,6 +80,13 @@ pub struct ServerSettings {
     /// when a seat frees up, the next person in line joins automatically (off: they get an offer)
     #[serde(default = "yes")]
     pub game_waitlist_autojoin: bool,
+    /// the highest game rating allowed here (e, e10, t, m, ao); Mature and up off by default
+    #[serde(default = "default_max_rating")]
+    pub games_max_rating: String,
+}
+
+fn default_max_rating() -> String {
+    "t".into()
 }
 
 fn yes() -> bool {
@@ -127,6 +134,7 @@ impl ServerSettings {
             games_admins_manage: false,
             games_managers_approve: false,
             game_waitlist_autojoin: true,
+            games_max_rating: default_max_rating(),
         }
     }
     pub fn max_upload_bytes(&self) -> u64 {
@@ -241,6 +249,9 @@ pub async fn put_settings(State(state): State<Shared>, auth: AuthUser, Json(req)
     }
     if s.games_enabled && !before_games_linked(&state).await {
         return Err(AppError::bad("Link this Llamble to your Llamble account first"));
+    }
+    if !crate::games::RATINGS.contains(&s.games_max_rating.as_str()) {
+        return Err(AppError::bad("games_max_rating must be e, e10, t, m or ao"));
     }
     if !["connections", "everyone"].contains(&s.invite_search.as_str()) {
         return Err(AppError::bad("invite_search must be connections or everyone"));

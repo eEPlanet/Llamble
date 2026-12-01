@@ -145,6 +145,37 @@ pub fn game_of<'a>(m: &'a Value, game: &str) -> Option<&'a Value> {
     m["games"].as_array()?.iter().find(|g| g["id"].as_str() == Some(game))
 }
 
+/// Age ratings, lowest first: Everyone, Everyone 10+, Teen, Mature 17+, Adults only. Rated by
+/// the publisher (manifest `rating`, per game or for the whole package).
+pub const RATINGS: [&str; 5] = ["e", "e10", "t", "m", "ao"];
+
+fn rating_rank(r: &str) -> usize {
+    RATINGS.iter().position(|x| *x == r).unwrap_or(2)
+}
+
+/// A game's rating: its own, else the package's (the store copies it into each game). A game
+/// without one counts as Everyone if it says it's for kids (`kids_ok`), otherwise as Teen.
+pub fn rating_of(g: &Value) -> &'static str {
+    match g["rating"].as_str().and_then(|r| RATINGS.iter().find(|x| **x == r)) {
+        Some(r) => r,
+        None if g["kids_ok"].as_bool().unwrap_or(false) => "e",
+        None => "t",
+    }
+}
+
+/// May this person see and play this game: at or under the Master Admin's highest rating, and
+/// for a kid also under their guardian's.
+pub async fn rating_allowed(state: &Shared, uid: &str, g: &Value) -> bool {
+    let r = rating_rank(rating_of(g));
+    if r > rating_rank(&crate::settings::get(state).await.games_max_rating) {
+        return false;
+    }
+    if crate::kids::is_kid(state, uid).await {
+        return r <= rating_rank(&crate::kids::settings(state, uid).await.games_max_rating);
+    }
+    true
+}
+
 /// The client platforms a package can have a build for.
 pub const CLIENT_PLATFORMS: [&str; 4] = ["web", "windows-x64", "macos", "linux-x64"];
 
@@ -340,6 +371,11 @@ pub async fn list(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json
         return Ok(Json(json!({ "enabled": false, "packages": [], "manager": manager(&state, &auth) })));
     }
     let rows: Vec<(String, String, String)> = sqlx::query_as("SELECT id, version, publisher FROM game_packages WHERE active = 1 ORDER BY id").fetch_all(&state.db).await?;
+    // games above the Master Admin's highest rating (or a kid's guardian's) don't show
+    let mut max_rank = rating_rank(&crate::settings::get(&state).await.games_max_rating);
+    if auth.is_kid {
+        max_rank = max_rank.min(rating_rank(&crate::kids::settings(&state, &auth.id).await.games_max_rating));
+    }
     let mut out = vec![];
     for (id, version, publisher) in rows {
         let Some(m) = manifest_of(&state, &id, &version).await else { continue };
@@ -348,10 +384,10 @@ pub async fn list(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json
             .cloned()
             .unwrap_or_default()
             .into_iter()
-            .filter(|g| !auth.is_kid || g["kids_ok"].as_bool().unwrap_or(false))
+            .filter(|g| rating_rank(rating_of(g)) <= max_rank)
             .map(|g| {
                 json!({
-                    "id": g["id"], "name": g["name"], "blurb": g["blurb"], "slots": g["slots"], "options": g["options"], "bots": g["bots"],
+                    "id": g["id"], "name": g["name"], "blurb": g["blurb"], "slots": g["slots"], "options": g["options"], "bots": g["bots"], "rating": rating_of(&g),
                     "competitive": g["competitive"].as_bool().unwrap_or(false), "rotations": lobby::rotations(&g),
                     "spectate_modes": lobby::spectate_modes(&g), "stats": stats::stat_defs(&g),
                     "achievements": g["achievements"].as_array().map(|a| a.len()).unwrap_or(0), "levels": g["levels"].is_object(),

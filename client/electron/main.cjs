@@ -920,6 +920,7 @@ let overlayHideWhenFocused = true;
 let overlayEditing = false;
 let lastSnap = null;
 let overlayAlarm = null; // a ringing alarm shows on the overlay even when the overlay is off
+let overlayAsk = null; // a game lobby question (Join / Not now) shows over another game too
 let overlayInteractive = false;
 
 function makeOverlay() {
@@ -947,6 +948,7 @@ function makeOverlay() {
   overlay.webContents.on("did-finish-load", () => {
     if (lastSnap) overlay.webContents.send("overlay-snapshot", lastSnap);
     if (overlayAlarm) overlay.webContents.send("overlay-alarm", { ...overlayAlarm, only: !overlayWanted });
+    if (overlayAsk) overlay.webContents.send("overlay-ask", { ...overlayAsk, only: !overlayWanted });
     // a window made just for "Move widgets" loads after we asked: tell it now
     if (overlayEditing) overlay.webContents.send("overlay-edit", true);
   });
@@ -955,7 +957,7 @@ function makeOverlay() {
 
 function syncOverlay() {
   const mainInFront = win && win.isFocused() && win.isVisible();
-  const show = overlayEditing || (!!overlayAlarm && !mainInFront) || (overlayWanted && !(overlayHideWhenFocused && mainInFront));
+  const show = overlayEditing || ((!!overlayAlarm || !!overlayAsk) && !mainInFront) || (overlayWanted && !(overlayHideWhenFocused && mainInFront));
   if (show && !overlay) makeOverlay();
   if (!overlay) return;
   if (show) {
@@ -1014,9 +1016,29 @@ ipcMain.on("overlay-alarm", (_e, p) => {
   try { if (win && !win.isDestroyed()) win.flashFrame(!!overlayAlarm && !win.isFocused()); } catch {}
   syncOverlay();
 });
-// the overlay turns click-through off only while the pointer is over the alarm card
+// A game lobby question from someone in your call, shown over another game (like an
+// incoming call): Join / Not now. Cleared when answered (here or in the app) or after 20 s.
+ipcMain.on("overlay-ask", (_e, p) => {
+  if (p && p.clear !== undefined) {
+    if (!overlayAsk || !p.clear || overlayAsk.id === p.clear) overlayAsk = null;
+  } else if (p && typeof p.id === "string") {
+    overlayAsk = { id: p.id, text: String(p.text || "").slice(0, 300), yes: String(p.yes || "OK").slice(0, 30), no: String(p.no || "Not now").slice(0, 30) };
+  }
+  if (overlayAsk && !overlay) makeOverlay();
+  if (overlay && !overlay.isDestroyed()) overlay.webContents.send("overlay-ask", overlayAsk && { ...overlayAsk, only: !overlayWanted });
+  if (!overlayAsk && !overlayAlarm && overlayInteractive) {
+    overlayInteractive = false;
+    if (overlay && !overlayEditing) overlay.setIgnoreMouseEvents(true, { forward: true });
+  }
+  syncOverlay();
+});
+ipcMain.on("overlay-ask-action", (_e, a) => {
+  if (win && !win.isDestroyed()) win.webContents.send("ask-action", { id: String(a && a.id), yes: !!(a && a.yes) });
+});
+// the overlay turns click-through off only while the pointer is over the alarm card (or the
+// question box)
 ipcMain.on("overlay-interactive", (_e, on) => {
-  overlayInteractive = !!on && !!overlayAlarm;
+  overlayInteractive = !!on && (!!overlayAlarm || !!overlayAsk);
   if (overlay && !overlay.isDestroyed() && !overlayEditing) {
     overlay.setIgnoreMouseEvents(!overlayInteractive, { forward: true });
   }

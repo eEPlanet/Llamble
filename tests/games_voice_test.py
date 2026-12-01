@@ -87,7 +87,7 @@ AID, WID, XID, YID, ZID = me(A), me(W), me(X), me(Y), me(Z)
 class Ear:
     def __init__(self, t):
         self.ev = []
-        self.hub = []  # other game events: GAME_PULLED, GAME_LOBBIES, GAME_INVITE
+        self.hub = []  # other game events: GAME_ASK, GAME_LOBBIES, GAME_INVITE
         self.ws = create_connection(B.replace("http", "ws") + "/api/gateway?access_token=" + t)
         self.ready = json.loads(self.ws.recv())["d"]
         threading.Thread(target=self.loop, daemon=True).start()
@@ -100,7 +100,7 @@ class Ear:
             if isinstance(raw, bytes): continue
             m = json.loads(raw)
             if m.get("t") == "GAME": self.ev.append(m["d"]["msg"])
-            elif m.get("t") in ("GAME_PULLED", "GAME_LOBBIES", "GAME_INVITE"): self.hub.append((m["t"], m["d"]))
+            elif m.get("t") in ("GAME_ASK", "GAME_PULLED", "GAME_LOBBIES", "GAME_INVITE"): self.hub.append((m["t"], m["d"]))
     def wait(self, pred, what, timeout=8):
         end = time.time() + timeout
         while time.time() < end:
@@ -137,6 +137,9 @@ m = {
                          "dead_options": ["with_spectators", "team_dead", "silent", "spectators_in_lobby", "bogus"]}},
               # no team voice: the lobby still has its own voice room
               {"id": "plain", "name": "Plain", "slots": {"min": 1, "max": 4}, "kids_ok": True, "server": "dedicated",
+               "spectate": {"allowed": True, "modes": ["feed"]}, "options": []},
+              # rated Mature: off on this Llamble until the Master Admin allows it
+              {"id": "grim", "name": "Grim", "slots": {"min": 1, "max": 4}, "rating": "m", "server": "dedicated",
                "spectate": {"allowed": True, "modes": ["feed"]}, "options": []}],
     "client": {"web": "client/web/index.html"},
     "server": {"type": "dedicated", "protocol": "llamble-rt/1", "builds": {"linux-x64": "server/linux/dot-server"}, "rt": {"input_hz": 20, "snap_hz": 10}, "warm": "on_start"},
@@ -158,6 +161,7 @@ assert call(W, {"op": "host", "game": "race", "origin": room})["ok"]
 L = ew.wait(lambda m: m["op"] == "lobby", "lobby")["lobby"]
 assert L["origin"]["kind"] == "voice_room" and L["origin"]["channel"] == room and L["origin"]["guild"] == gid, L["origin"]
 assert L["join"] == "call" and L["settings"]["team_voice"] is True and [m["user"] for m in L["members"]] == [WID]
+assert L["settings"]["team_voice_required"] is False and L["settings"]["spectators_hear"] == "spectators", L["settings"]
 assert L["settings"]["dead_voice"] == "with_spectators"
 assert L["voice"]["dead"] == "with_spectators" and L["voice"]["dead_options"] == ["with_spectators", "team_dead", "silent", "spectators_in_lobby"], L["voice"]
 LID = L["id"]
@@ -185,6 +189,11 @@ assert call(X, {"op": "set_setting", "key": "team_voice", "value": False})["code
 assert call(X, {"op": "set_setting", "key": "dead_voice", "value": "silent"})["code"] == "not_host"
 assert call(W, {"op": "set_setting", "key": "dead_voice", "value": "bogus"})["code"] == "bad_setting"
 
+# ---- Team voice required (the host's; players are told): the call splits into teams. Without
+# it the call stays everyone's voice (checked below).
+assert call(X, {"op": "set_setting", "key": "team_voice_required", "value": True})["code"] == "not_host"
+assert call(W, {"op": "set_setting", "key": "team_voice_required", "value": True})["ok"]
+assert ew.wait(lambda m: m["op"] == "lobby" and m["lobby"]["settings"].get("team_voice_required") is True, "required on")
 # ---- Start: the call is split
 for e in (ew, ex, ey, ez, ea): e.clear()
 t0 = time.time()
@@ -313,16 +322,33 @@ for b in calls("UpdateParticipant", room, since=t2):
 assert ez.route(lambda m: m["room"] == "lobby", "z back to the lobby room")
 assert jwt_room(ok(token(Z, LID))["token"]) == f"game-{LID}"
 
-# ---- the host turns team voice off: the next game doesn't split the call
+# ---- casual (team voice on, not required): your voice stays where you are, the call isn't split
 ok(requests.post(f"{B}/api/channels/{room}/voice", headers=H(W)))
-assert call(W, {"op": "set_setting", "key": "team_voice", "value": False})["ok"]
+assert call(W, {"op": "set_setting", "key": "team_voice_required", "value": False})["ok"]
 for t in (X, Y): call(t, {"op": "ready", "on": True})
 t3 = time.time()
 assert call(W, {"op": "rematch"})["ok"]
 ew.wait(lambda m: m["op"] == "start", "rematch")
 time.sleep(1)
-assert not calls("UpdateParticipant", room, since=t3), "no split with team voice off"
+assert not calls("UpdateParticipant", room, since=t3), "no split for the call when team voice isn't required"
+assert ew.route(lambda m: m["room"] == "main" and m["team"] == 0, "wren keeps the call")["game_room"] is False
 assert ez.route(lambda m: m["room"] == "spectators", "spectators still apart")
+# ---- spectators hear the teams (listen-only, the team they pick); a casual game: anyone
+assert call(W, {"op": "set_setting", "key": "spectators_hear", "value": "bogus"})["code"] == "bad_setting"
+assert call(Z, {"op": "listen_team", "team": 1})["ok"]
+ez.clear()
+assert call(W, {"op": "set_setting", "key": "spectators_hear", "value": "teams"})["ok"]
+rz = ez.route(lambda m: len(m["rooms"]) == 2, "z listens to team 1")
+assert [(g["room"], g["talk"]) for g in rz["rooms"]] == [("spectators", True), ("team", False)], rz
+assert claims(ok(token(Z, LID, "team"))["token"])["video"]["room"] == f"game-{LID}-t1"
+assert call(Y, {"op": "listen_team", "team": 0})["code"] == "not_spectator", "players don't listen in"
+# the host can trust a spectator to listen (in a competitive game only they may)
+assert call(Z, {"op": "set_listener", "user": ZID, "on": True})["code"] == "not_host"
+assert call(W, {"op": "set_listener", "user": ZID, "on": True})["ok"]
+ez.clear()
+assert call(Z, {"op": "listen_team", "team": None})["ok"]
+assert ez.route(lambda m: len(m["rooms"]) == 1, "z stops listening")["room"] == "spectators"
+assert call(W, {"op": "set_setting", "key": "spectators_hear", "value": "spectators"})["ok"]
 
 # ---- the lobby closes: game voice is gone
 for e in (ew, ez): e.clear()
@@ -431,16 +457,25 @@ oinv = ok(requests.post(f"{B}/api/guilds/{ogid}/invites", headers=H(A), json={"m
 O = ok(requests.post(B + "/api/auth/register", json={"invite": oinv, "username": "olga", "password": "pass-word-123"}))["token"]
 OID = me(O); eo = Ear(O)
 
-# ---- a DM call: everyone in it is pulled in; locked to the call; voice is the call
+# ---- a DM call: "Bring everyone from this call" asks each of them (nobody is pulled in);
+# locked to the call; voice is the call
 dm = ok(requests.post(B + "/api/users/@me/channels", headers=H(W), json={"recipient_id": XID}))["id"]
 voice_in(W, dm); voice_in(X, dm)
 for e in (ew, ex, ey): e.clear()
+assert call(W, {"op": "host", "game": "plain", "origin": dm, "bring": False})["ok"]
+time.sleep(0.4)
+assert not any(k == "GAME_ASK" for k, _ in ex.hub), "not brought: not asked"
+call(W, {"op": "leave"})
+ew.clear()
 assert call(W, {"op": "host", "game": "plain", "origin": dm})["ok"]
-D = lobby_of(ew, lambda l: len(l["members"]) == 2, "x pulled in")
+D = lobby_of(ew)
 DID = D["id"]
+assert [m["user"] for m in D["members"]] == [WID], "nobody is pulled in"
 assert D["origin"]["kind"] == "dm" and D["origin"]["channel"] == dm and D["origin"]["guild"] is None, D["origin"]
 assert D["join"] == "call" and D["join_options"] == ["call", "invite", "open"] and D["privacy"] == "open", D
-assert ex.got("GAME_PULLED")["lobby"] == DID, "xena hears she's in"
+a = ex.got("GAME_ASK", lambda d: d["lobby"] == DID)
+assert a["kind"] == "bring" and a["from"] == WID and a["game_name"] == "Plain" and a["channel"] == dm and a["id"], a
+assert call(X, {"op": "join", "id": DID})["ok"], "xena says Join"
 assert lobby_of(ex)["id"] == DID
 assert ex.route(lambda m: True, "x's route")["room"] == "main", "the call is their voice"
 assert call(Y, {"op": "join", "id": DID})["code"] == "call_only", "locked to the call"
@@ -451,7 +486,20 @@ ok(requests.post(B + "/api/games/invite", headers=H(W), json={"lobby": DID, "use
 assert listed(Y, ey, DID)
 assert call(Y, {"op": "join", "id": DID})["ok"], "invites always work"
 call(Y, {"op": "leave"})
-assert call(W, {"op": "set_setting", "key": "move_voice", "value": True})["code"] == "bad_setting", "only for voice rooms"
+# "Move this call to the lobby": wren moves now; xena is asked and moves only when she says OK
+ROOMS[dm] = [{"identity": u, "permission": {"can_subscribe": True, "can_publish": True}} for u in (WID, XID)]
+for e in (ew, ex): e.clear()
+assert call(W, {"op": "move_call"})["ok"]
+assert ew.route(lambda m: m["room"] == "lobby", "w in lobby voice")["moved"] is True
+a = ex.got("GAME_ASK", lambda d: d["kind"] == "move")
+assert a["lobby"] == DID and a["channel"] == dm
+vr = ex.wait(lambda m: m["op"] == "voice_rooms" and m["people"][WID]["room"] == "lobby", "who is where")
+assert vr["people"][XID]["room"] == "main", "xena stays in the call until she says OK"
+assert call(X, {"op": "voice_back", "on": False})["ok"]
+assert ex.route(lambda m: m["room"] == "lobby", "x moved")["moved"] is True
+for t, e in ((W, ew), (X, ex)):
+    assert call(t, {"op": "voice_back", "on": True})["ok"]
+    e.route(lambda m: m["room"] == "main", "back in the call")
 assert call(W, {"op": "set_join", "join": "server"})["code"] == "bad_join", "a DM has no server"
 assert call(X, {"op": "set_join", "join": "open"})["code"] == "not_host"
 assert call(W, {"op": "set_join", "join": "open"})["ok"], "the host unlocks it"
@@ -463,22 +511,38 @@ assert lobby_of(ew, lambda l: l["privacy"] == "invite")["join"] == "invite"
 assert call(Z, {"op": "join", "id": DID})["code"] == "invite_only"
 for t in (W, X): call(t, {"op": "leave"}); voice_out(t)
 
-# ---- a party call: the same; someone already in a lobby is invited instead of pulled; team
-# voice splits the party's call like any call
+# ---- "Move to the lobby voice" at the start: the host moves; the people brought are asked to
+# join and move in one question
+voice_in(W, dm); voice_in(X, dm)
+for e in (ew, ex): e.clear()
+assert call(W, {"op": "host", "game": "plain", "origin": dm, "voice": "move"})["ok"]
+D2 = lobby_of(ew)["id"]
+assert ew.route(lambda m: m["lobby"] == D2 and m["room"] == "lobby", "w in lobby voice")["moved"] is True
+a = ex.got("GAME_ASK", lambda d: d["lobby"] == D2)
+assert a["kind"] == "bring_move", a
+assert call(X, {"op": "join", "id": D2})["ok"] and call(X, {"op": "voice_back", "on": False})["ok"]
+assert ex.route(lambda m: m["lobby"] == D2 and m["room"] == "lobby", "x in lobby voice")["moved"] is True
+for t in (W, X): call(t, {"op": "leave"}); voice_out(t)
+
+# ---- a party call: the same (everyone in it is asked, even someone in another lobby); with
+# team voice required the party's call splits into teams like any call
 party = ok(requests.post(B + "/api/parties", headers=H(W), json={"user_ids": [XID, YID], "name": "Racers"}))["id"]
 for t in (W, X, Y): voice_in(t, party)
 assert call(Y, {"op": "host", "game": "plain"})["ok"]
 YL = lobby_of(ey, what="yuri's own lobby")["id"]
 for e in (ew, ex, ey): e.clear()
 assert call(W, {"op": "host", "game": "race", "origin": party})["ok"]
-PL = lobby_of(ew, lambda l: len(l["members"]) == 2, "x pulled into the party's lobby")
+PL = lobby_of(ew)
+assert ex.got("GAME_ASK", lambda d: d["lobby"] == PL["id"])["kind"] == "bring"
+assert ey.got("GAME_ASK", lambda d: d["lobby"] == PL["id"])["kind"] == "bring", "yuri is asked too"
+assert call(X, {"op": "join", "id": PL["id"]})["ok"]
+PL = lobby_of(ew, lambda l: len(l["members"]) == 2, "x in the party's lobby")
 assert PL["origin"]["kind"] == "party" and PL["origin"]["name"] == "Racers" and {m["user"] for m in PL["members"]} == {WID, XID}
-assert ey.got("GAME_INVITE")["lobby"] == PL["id"], "yuri is in a lobby already: invited"
-assert not any(k == "GAME_PULLED" for k, _ in ey.hub)
 call(Y, {"op": "leave"})
 assert YL != PL["id"]
 assert call(Y, {"op": "join", "id": PL["id"]})["ok"], "in the call (and invited)"
 for t in (X, Y): call(t, {"op": "ready", "on": True})
+assert call(W, {"op": "set_setting", "key": "team_voice_required", "value": True})["ok"]
 ROOMS[party] = [{"identity": u, "permission": {"can_subscribe": True, "can_publish": True}} for u in (WID, XID, YID)]
 t8 = time.time()
 assert call(W, {"op": "start"})["ok"]
@@ -494,11 +558,11 @@ for e in (ew, ex, ey): e.clear()
 assert call(W, {"op": "host", "game": "plain", "origin": room})["ok"]
 V = lobby_of(ew)
 VID = V["id"]
-assert V["join"] == "call" and V["join_options"] == ["call", "server", "invite"] and V["settings"]["move_voice"] is False
+assert V["join"] == "call" and V["join_options"] == ["call", "server", "invite"] and "move_voice" not in V["settings"]
 assert V["origin"]["name"], V["origin"]
 ex.got("GAME_LOBBIES", lambda d: d["channel"] == room)
 time.sleep(0.3)
-assert not any(k == "GAME_PULLED" for k, _ in ex.hub) and len(lobby_of(ew)["members"]) == 1, "nobody is pulled in"
+assert not any(k in ("GAME_PULLED", "GAME_ASK") for k, _ in ex.hub) and len(lobby_of(ew)["members"]) == 1, "nobody is pulled in or asked"
 here = lobbies_here(X, room)
 assert [l["id"] for l in here] == [VID] and here[0]["can_join"] and here[0]["can_watch"] and here[0]["package"] == PK and here[0]["game_name"] == "Plain", here
 assert lobbies_here(Y, room) == [] and not listed(Y, ey, VID), "yuri isn't in the voice room"
@@ -538,23 +602,24 @@ assert call(W, {"op": "set_join", "join": "invite"})["ok"]
 assert call(Y, {"op": "join", "id": VID})["code"] == "invite_only"
 assert not listed(Y, ey, VID)
 assert call(W, {"op": "set_join", "join": "call"})["ok"]
-# kids join only when invited, even from the room
+# kids join like anyone else (the game's rating and their guardian's limit apply)
 voice_in(K, room)
-assert lobbies_here(K, room) == []
-assert call(K, {"op": "join", "id": VID})["code"] == "invite_only"
-ok(requests.post(B + "/api/games/invite", headers=H(W), json={"lobby": VID, "users": [KID]}))
+assert [l["id"] for l in lobbies_here(K, room)] == [VID]
 assert call(K, {"op": "join", "id": VID})["ok"]
 call(K, {"op": "leave"}); voice_out(K)
-# Move players to lobby voice: the players in the room move to the lobby's room (the room is
-# off for them); one goes back on their own; off, everyone is back in the room
+# "Move this call to the lobby" from the room it started in: wren moves (the room is off for
+# her); xena is asked and moves when she says OK; each goes back on their own
 ROOMS[room] = [{"identity": u, "permission": {"can_subscribe": True, "can_publish": True}} for u in (WID, XID)]
-assert call(X, {"op": "set_setting", "key": "move_voice", "value": True})["code"] == "not_host"
 for e in (ew, ex, ez): e.clear()
 t9 = time.time()
-assert call(W, {"op": "set_setting", "key": "move_voice", "value": True})["ok"]
+assert call(W, {"op": "move_call"})["ok"]
 rw = ew.route(lambda m: m["room"] == "lobby", "w moved to lobby voice")
-assert rw["moved"] is True and rw["game_room"] is True and rw["call"] == room and set(rw["hear"]) == {XID, ZID}, rw
+assert rw["moved"] is True and rw["game_room"] is True and rw["call"] == room, rw
+assert ex.got("GAME_ASK", lambda d: d["kind"] == "move")["lobby"] == VID
+until(lambda: {b["identity"] for b in calls("UpdateParticipant", room, since=t9)} == {WID}, "the room off for wren only")
+assert call(X, {"op": "voice_back", "on": False})["ok"]
 assert ex.route(lambda m: m["room"] == "lobby", "x moved")["moved"] is True
+assert set(ew.route(lambda m: set(m["hear"]) == {XID, ZID}, "w hears x and z")["hear"]) == {XID, ZID}
 until(lambda: {b["identity"] for b in calls("UpdateParticipant", room, since=t9)} == {WID, XID}, "the room off for the movers")
 for b in calls("UpdateParticipant", room, since=t9):
     assert b["permission"]["canSubscribe"] is False and b["permission"]["canPublish"] is False, b
@@ -567,7 +632,7 @@ up = until(lambda: calls("UpdateParticipant", room, XID, since=t10), "the room o
 assert up[0]["permission"]["canSubscribe"] is True, up
 assert not calls("UpdateParticipant", room, WID, since=t10)
 ew.clear(); t11 = time.time()
-assert call(W, {"op": "set_setting", "key": "move_voice", "value": False})["ok"]
+assert call(W, {"op": "voice_back", "on": True})["ok"]
 assert ew.route(lambda m: m["room"] == "main", "w back")["moved"] is False
 until(lambda: calls("UpdateParticipant", room, WID, since=t11), "the room on again for w")
 # the lobby closes: the room's Join buttons go
@@ -594,4 +659,42 @@ assert G2["join"] == "open" and G2["join_options"] == ["open", "invite"]
 assert call(W, {"op": "set_join", "join": "server"})["code"] == "bad_join"
 call(W, {"op": "leave"})
 
+# ---- "Move this call to the lobby" from another call: the others there are asked to join
+# the lobby and its voice
+dm2 = ok(requests.post(B + "/api/users/@me/channels", headers=H(W), json={"recipient_id": YID}))["id"]
+voice_in(W, dm2); voice_in(Y, dm2)
+ew.clear()
+assert call(W, {"op": "host", "game": "plain"})["ok"]
+G3 = lobby_of(ew, lambda l: l["origin"]["kind"] == "games")["id"]
+ey.clear()
+assert call(W, {"op": "move_call"})["ok"]
+a = ey.got("GAME_ASK", lambda d: d["kind"] == "call_move")
+assert a["lobby"] == G3 and a["channel"] == dm2, a
+call(W, {"op": "set_join", "join": "invite"})
+assert call(Y, {"op": "join", "id": G3})["ok"], "asked: invited"
+assert ey.route(lambda m: m["lobby"] == G3, "y's route")["game_room"] is True
+for t in (W, Y): call(t, {"op": "leave"}); voice_out(t)
+
+# ---- ratings: the Master Admin's highest (Teen by default) and a guardian's per kid
+games_of = lambda t: [g["id"] for p in ok(requests.get(B + "/api/games", headers=H(t)))["packages"] if p["id"] == PK for g in p["games"]]
+assert "grim" not in games_of(W) and "plain" in games_of(W), "Mature is off by default"
+assert call(W, {"op": "host", "game": "grim"})["code"] == "rating"
+assert requests.put(B + "/api/admin/settings", headers=H(A), json={"games_max_rating": "bogus"}).status_code == 400
+ok(requests.put(B + "/api/admin/settings", headers=H(A), json={"games_max_rating": "ao"}))
+assert "grim" in games_of(W)
+rate = {g["id"]: g["rating"] for p in ok(requests.get(B + "/api/games", headers=H(W)))["packages"] if p["id"] == PK for g in p["games"]}
+assert rate == {"race": "e", "plain": "e", "grim": "m"}, rate
+ew.clear()
+assert call(W, {"op": "host", "game": "grim"})["ok"]
+GR = lobby_of(ew, lambda l: l["game"] == "grim")["id"]
+call(W, {"op": "set_join", "join": "open"})
+# kids: Everyone by default; the guardian raises it
+assert "grim" not in games_of(K) and "plain" in games_of(K)
+assert call(K, {"op": "join", "id": GR})["code"] == "rating"
+assert not listed(K, ek, GR)
+assert requests.post(f"{B}/api/kids/{KID}/settings", headers=H(A), json={"games_max_rating": "x"}).status_code == 400
+ok(requests.post(f"{B}/api/kids/{KID}/settings", headers=H(A), json={"games_max_rating": "m"}))
+assert "grim" in games_of(K)
+assert call(K, {"op": "join", "id": GR})["ok"]
+call(K, {"op": "leave"}); call(W, {"op": "leave"})
 print("games voice ok")

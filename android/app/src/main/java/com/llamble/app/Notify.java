@@ -80,6 +80,29 @@ final class Notify {
         c.getSystemService(NotificationManager.class).notify(tag, 1, n);
     }
 
+    /** A game lobby question from someone in your call (Join / Not now, OK / Stay): answered
+     *  right on the notification without opening the app; gone after the timeout (= Not now). */
+    static void ask(Context c, String id, String title, String body, String yes, String no, long timeoutMs) {
+        String tag = "ask-" + id;
+        Intent y = new Intent(c, AskAction.class).putExtra("id", id).putExtra("yes", true);
+        Intent n = new Intent(c, AskAction.class).putExtra("id", id).putExtra("yes", false);
+        PendingIntent yPi = PendingIntent.getBroadcast(c, ("y" + tag).hashCode(), y, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        PendingIntent nPi = PendingIntent.getBroadcast(c, ("n" + tag).hashCode(), n, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        Notification note = new Notification.Builder(c, MESSAGES)
+                .setSmallIcon(R.drawable.ic_stat)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setStyle(new Notification.BigTextStyle().bigText(body))
+                .setColor(0xff8ad13c)
+                .setAutoCancel(true)
+                .setTimeoutAfter(timeoutMs)
+                .setContentIntent(open(c, tag, false))
+                .addAction(new Notification.Action.Builder(null, no, nPi).build())
+                .addAction(new Notification.Action.Builder(null, yes, yPi).build())
+                .build();
+        c.getSystemService(NotificationManager.class).notify(tag, 1, note);
+    }
+
     /** Someone is calling: a ringing, full-screen call notification with Answer and Decline. */
     /** ringing calls showing now (to stop them all the moment a call is answered) */
     static final java.util.Set<String> ringing = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
