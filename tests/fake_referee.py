@@ -5,6 +5,8 @@
 # the seat to move (like real referees hide what isn't yours). Finished games carry per-player
 # stats (marks, xp, fastest_win) and unlock "three_in_a_row" for a winner by three in a row.
 # Teams: create's "teams" and "roles" show in every view's state (so tests can see them).
+# Team voice: action {"type": "voice", "voice": ...} answers with voice_state (who is out) in
+# the response; {"type": "voice_event", "voice": {...}} sends a voice_state event instead.
 # Blobs: {"op": "blob"} answers share = the blob's kind when it's "all", "team" or "none"
 # ("none" otherwise); the views list the blobs it heard about (and whether it got the bytes).
 import json, sys, threading, time
@@ -98,6 +100,13 @@ for line in sys.stdin:
             out(resp(t, rid, m.get("with_views")))
         elif op == "apply":
             t = tables[m["table"]]; seat = m["seat"]; a = m["action"]
+            if a.get("type") == "voice":
+                # team voice: who is out, in the response (nothing else changes)
+                r = resp(t, rid, m.get("with_views")); r["voice_state"] = a["voice"]; out(r); continue
+            if a.get("type") == "voice_event":
+                # the same as an event of its own (a new round: everyone back)
+                out({"id": rid, "ok": True, "to_act": view(t, None)["to_act"], "outcome": outcome(t), "moves": t["moves"], "bot_moves": []})
+                out(dict({"event": "voice_state", "table": m["table"]}, **a["voice"])); continue
             if outcome(t) is not None:
                 out({"id": rid, "ok": False, "error": {"code": "game_over", "message": "The game is over"}}); continue
             if a.get("type") == "resign":

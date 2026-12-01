@@ -295,9 +295,21 @@ let pttRelease: number | undefined;
 let pttNative = false;
 let pttOff: (() => void) | null = null;
 
+const pttWatchers = new Set<(open: boolean) => void>();
+/** Is the mic open as far as push-to-talk goes (always, with push-to-talk off). Game voice
+ *  rooms follow it too: `onPushToTalk` hears every change. */
+export function pttIsOpen(): boolean {
+  return !pushToTalk().on || pttHeld;
+}
+export function onPushToTalk(f: (open: boolean) => void): () => void {
+  pttWatchers.add(f);
+  return () => pttWatchers.delete(f);
+}
+
 /** The mic sends only while the key is held (plus a short tail so word endings aren't cut). */
 function applyPtt() {
   const p = pushToTalk();
+  pttWatchers.forEach((f) => f(!p.on || pttHeld));
   vset({ ptt: p.on && !!room, pttOpen: p.on && pttHeld });
   const track = room?.localParticipant.getTrackPublication(Track.Source.Microphone)?.track as LocalAudioTrack | undefined;
   const st = vget();

@@ -16,6 +16,16 @@ async fn mint_livekit_token(state: &Shared, room: &str, identity: &str, name: &s
 /// A voice server token good for `ttl_s` seconds (to join; the voice server refreshes it while
 /// connected). Game voice rooms use short ones, so an old token can't get anyone back in.
 pub async fn mint_token_ttl(state: &Shared, room: &str, identity: &str, name: &str, sources: &[&str], ttl_s: i64) -> ApiResult<String> {
+    mint_token_grants(state, room, identity, name, sources, ttl_s, true).await
+}
+
+/// A token for a room that only lets you listen: nothing may be sent into it (no tracks, no
+/// data). Game voice gives these to players who are out of a match.
+pub async fn mint_listen_token(state: &Shared, room: &str, identity: &str, name: &str, ttl_s: i64) -> ApiResult<String> {
+    mint_token_grants(state, room, identity, name, &[], ttl_s, false).await
+}
+
+async fn mint_token_grants(state: &Shared, room: &str, identity: &str, name: &str, sources: &[&str], ttl_s: i64, data: bool) -> ApiResult<String> {
     let (key, secret) = crate::voice_server::credentials(state).await.ok_or_else(|| AppError::bad("voice not configured"))?;
     let now = chrono_now();
     let claims = json!({
@@ -29,7 +39,7 @@ pub async fn mint_token_ttl(state: &Shared, room: &str, identity: &str, name: &s
             "roomJoin": true,
             "canSubscribe": true,
             "canPublish": !sources.is_empty(),
-            "canPublishData": true,
+            "canPublishData": data,
             // allowed everything (talk + video): no list, which also lets through tracks of
             // no particular kind, like a show's music player; otherwise only what's allowed
             "canPublishSources": if sources.len() >= 4 { &[][..] } else { sources },

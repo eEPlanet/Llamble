@@ -586,21 +586,44 @@ function Standings({ lobby }: { lobby: Lobby }) {
   );
 }
 
-/** Team voice: where your voice goes, and "Join race voice" for people not in the lobby's call. */
+const DEAD_VOICE_NAMES: Record<string, string> = {
+  with_spectators: "Join the spectators",
+  team_dead: "Their own room, and listen to their team",
+  silent: "Only listen to their team",
+  spectators_in_lobby: "A room of their own (spectators in the lobby)",
+};
+
+/** A game voice room's name for people. */
+function roomName(label: string, team: number | null | undefined, teamNames: (t: number) => string): string {
+  if (label === "team") return team != null ? teamNames(team) : "Team";
+  if (label === "dead") return team != null ? `Out (${teamNames(team)})` : "Out";
+  if (label === "spectators") return "Spectators";
+  if (label === "main") return "Call";
+  return "Lobby";
+}
+
+/** Lobby voice: the lobby's own voice room ("Join lobby voice"); with team voice, where your
+ *  voice goes during a game, and which room everyone is in. */
 function GameVoice({ lobby }: { lobby: Lobby }) {
   const gv = useGameVoice();
   const callId = useVoice((s) => s.channelId);
-  if (!lobby.voice || lobby.voice.in_game === "unchanged") return null;
   const r = gv.route && gv.route.lobby === lobby.id ? gv.route : null;
   const inCall = !!r?.call && callId === r.call;
   const names = (ids: string[]) => ids.map((u) => lobby.members.find((m) => m.user === u)?.name ?? "someone").join(", ");
-  const where = r?.room === "team" ? "your team" : r?.room === "spectators" ? "the spectators" : "the lobby";
+  const teamName = (t: number) => lobby.teams?.find((x) => x.index === t)?.name ?? `Team ${t + 1}`;
+  const mine = gv.joinedRooms.length ? gv.joinedRooms : r?.rooms ?? [];
+  const where = mine.map((g) => roomName(g.room, r?.team, teamName) + (g.talk ? "" : " (listening)")).join(" · ");
+  const people = gv.people && gv.people.lobby === lobby.id && lobby.state === "playing" ? gv.people.people : null;
+  const teamVoice = lobby.voice?.in_game === "team";
+  // no voice for this lobby on this server (no voice server, or not yet routed)
+  if (!r && !gv.error) return null;
   return (
     <div className="lobby-note game-voice">
-      {inCall && !r?.split && <span className="grow">Team voice: when the game starts, your call splits into teams; after it, everyone hears everyone again.</span>}
+      {inCall && !r?.split && <span className="grow">{teamVoice ? "Team voice: when the game starts, your call splits into teams; after it, everyone hears everyone again." : "Your call is this lobby's voice."}</span>}
       {inCall && r?.split && (
         <span className="grow">
-          <span className="voice-badge">Team voice</span> {gv.joined ? `You hear ${r.hear?.length ? names(r.hear) : "nobody yet"}.` : "Joining your team's voice..."}
+          <span className="voice-badge">Team voice</span> {gv.joined ? `${where}. You hear ${r.hear?.length ? names(r.hear) : "nobody yet"}.` : "Joining your team's voice..."}
+          {r.state === "dead" && <span className="muted small"> You're out until the next round.</span>}
         </span>
       )}
       {!inCall && r?.game_room && (
@@ -608,19 +631,36 @@ function GameVoice({ lobby }: { lobby: Lobby }) {
           <span className="grow">
             {gv.joined ? (
               <>
-                <span className="voice-badge">{r.room === "team" ? "Team voice" : "Race voice"}</span> With {where}
+                <span className="voice-badge">{r.room === "team" ? "Team voice" : "Lobby voice"}</span> {where}
                 {r.hear?.length ? `: ${names(r.hear)}` : ""}
+                {r.state === "dead" && <span className="muted small"> You're out until the next round.</span>}
               </>
             ) : (
-              "Talk with the other players while you race."
+              "Talk with the others in this lobby."
             )}
           </span>
           <button className="btn small" onClick={() => setGameVoiceWanted(gv.wanted === lobby.id ? null : lobby.id)}>
-            {gv.wanted === lobby.id ? "Leave race voice" : "Join race voice"}
+            {gv.wanted === lobby.id ? "Leave voice" : "Join lobby voice"}
           </button>
         </>
       )}
       {gv.error && <span className="muted small">{gv.error}</span>}
+      {people && (
+        <div className="voice-rooms small">
+          {lobby.members
+            .filter((m) => !m.bot && people[m.user])
+            .map((m) => {
+              const p = people[m.user];
+              const rooms = p.rooms.length ? p.rooms.map((g) => roomName(g.room, p.team, teamName) + (g.talk ? "" : " (listening)")).join(" + ") : "Call";
+              return (
+                <span key={m.user} className="voice-room-who" data-user={m.user}>
+                  {m.name}: {rooms}
+                  {p.alone ? " (on their own)" : ""}
+                </span>
+              );
+            })}
+        </div>
+      )}
     </div>
   );
 }
@@ -714,6 +754,18 @@ function HostSettings({ lobby, info, send }: { lobby: Lobby; info?: GameInfo; se
       )}
       {lobby.voice?.in_game === "team" && (
         <TRow on={lobby.settings.team_voice !== false} onChange={(on) => send({ op: "set_setting", key: "team_voice", value: on })} label="Team voice: during a game each team hears only itself" />
+      )}
+      {lobby.voice?.in_game === "team" && lobby.settings.team_voice !== false && (lobby.voice.dead_options?.length ?? 0) > 1 && (
+        <label>
+          Players who are out
+          <select className="dead-voice" value={lobby.settings.dead_voice ?? lobby.voice.dead} onChange={(e) => send({ op: "set_setting", key: "dead_voice", value: e.target.value })}>
+            {lobby.voice.dead_options!.map((d) => (
+              <option key={d} value={d}>
+                {DEAD_VOICE_NAMES[d] ?? d}
+              </option>
+            ))}
+          </select>
+        </label>
       )}
     </div>
   );

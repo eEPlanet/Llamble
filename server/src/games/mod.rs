@@ -665,13 +665,18 @@ pub async fn server_logs(State(state): State<Shared>, auth: AuthUser, Path(id): 
 #[derive(Deserialize)]
 pub struct VoiceReq {
     pub lobby: String,
+    /// which of your rooms (`voice_route`'s `rooms[].room`: lobby, team, spectators, dead);
+    /// left out: your first one (the one you talk in, if any)
+    #[serde(default)]
+    pub room: Option<String>,
 }
 
-/// A token for the game voice room you belong in now ("Join race voice", or your team's room
-/// during a game with team voice).
+/// A token for a game voice room you belong in now ("Join race voice", or your team's room
+/// during a game with team voice; a player who is out may have two: one to talk in, one to
+/// only listen to).
 pub async fn voice_token(State(state): State<Shared>, auth: AuthUser, headers: axum::http::HeaderMap, Json(r): Json<VoiceReq>) -> ApiResult<Json<Value>> {
     require_enabled(&state)?;
-    match voice::token(&state, &auth, &r.lobby, &headers).await {
+    match voice::token(&state, &auth, &r.lobby, r.room.as_deref(), &headers).await {
         Ok(v) => Ok(Json(v)),
         Err((403, m)) => Err(AppError::forbidden_msg(&m)),
         Err((404, _)) => Err(AppError::not_found()),

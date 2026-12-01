@@ -9,7 +9,9 @@
 # is tests/fake_referee.py. Then a real-time game with teams (tests/fake_rt_server.py): the
 # lobby page's team boxes (take an empty role, the host drags someone to another team), binary
 # frames through the web frame ({rt: ArrayBuffer}, both ways), the server's standings on the
-# lobby page, and the host's Stop.
+# lobby page, and the host's Stop. Lobby voice: "Join lobby voice" / "Leave voice" on the lobby
+# page, the game's voice_join / voice_leave doing the same, and the host's pick for where
+# players who are out talk (dead_voice, a picker like the rotation's).
 import hashlib, io, json, os, sys, zipfile, requests
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives import serialization
@@ -171,7 +173,8 @@ with sync_playwright() as p:
           "games": [{"id": "race", "name": "Race", "slots": {"min": 1, "max": 4}, "server": "dedicated", "options": [],
                      "bots": {"fill": True, "levels": [1]}, "spectate": {"allowed": True, "modes": ["feed"]},
                      "teams": {"size": {"min": 1, "max": 2}, "count": {"min": 2, "max": 2}, "names": ["Red", "Blue"],
-                               "roles": [{"id": "driver", "name": "Driver", "required": True, "bot": True}, {"id": "codriver", "name": "Co-driver"}]}}],
+                               "roles": [{"id": "driver", "name": "Driver", "required": True, "bot": True}, {"id": "codriver", "name": "Co-driver"}]},
+                     "voice": {"in_game": "team", "dead": "with_spectators", "dead_options": ["with_spectators", "team_dead", "silent"]}}],
           "client": {"web": "client/web/index.html"},
           "server": {"type": "dedicated", "protocol": "llamble-rt/1", "builds": {"linux-x64": "server/linux/race"}, "rt": {"input_hz": 30, "snap_hz": 30}, "warm": "on_start"}}
     rfiles = {"server/linux/race": open(os.path.join(HERE, "fake_rt_server.py"), "rb").read(), "client/web/index.html": GAME_PAGE}
@@ -206,6 +209,24 @@ with sync_playwright() as p:
     red.locator(".team-role[data-role='driver']").get_by_role("button", name="Computer").click()
     red.locator(".team-role[data-role='driver']", has_text="Computer").wait_for()
     pg.screenshot(path="/tmp/shots/games-teams.png")
+    # lobby voice: the button on the lobby page, and the game asking for it
+    gv = pg.locator(".game-voice")
+    gv.get_by_role("button", name="Join lobby voice").wait_for(timeout=8000)
+    fr.evaluate("send({op: 'voice_join'})")
+    gv.get_by_role("button", name="Leave voice").wait_for()
+    fr.evaluate("send({op: 'voice_leave'})")
+    gv.get_by_role("button", name="Join lobby voice").wait_for()
+    gv.get_by_role("button", name="Join lobby voice").click()
+    gv.get_by_role("button", name="Leave voice").click()
+    gv.get_by_role("button", name="Join lobby voice").wait_for()
+    # the host picks where players who are out talk
+    dv = pg.locator("select.dead-voice")
+    dv.wait_for()
+    assert dv.input_value() == "with_spectators"
+    assert dv.locator("option").count() == 3
+    dv.select_option("team_dead")
+    fr.wait_for_function("window.got.filter(m => m.op === 'lobby').pop().lobby.settings.dead_voice === 'team_dead'", timeout=6000)
+    assert fr.evaluate("window.got.filter(m => m.op === 'lobby').pop().lobby.voice.dead_options").__len__() == 3
     rcall(S, {"op": "ready", "on": True})
     pg.locator(".lobby-actions").get_by_role("button", name="Start").click()
     fr.wait_for_function("window.got.some(m => m.op === 'start' && m.team === 1 && m.role === 'driver')", timeout=8000)

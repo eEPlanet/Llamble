@@ -7,7 +7,8 @@
 # Reliable messages (rt_send) drive the tests: {"ask": "inputs"} answers with the input seqs
 # this conn got through, {"info": true} with the conn's joins and leaves, {"status": line},
 # {"highlight": kind}, {"big": true} (a snap over the size cap, then a small one), {"err": true}
-# (an error event), {"echo": x} (a message to everyone) and {"crash": true} (the process dies).
+# (an error event), {"echo": x} (a message to everyone), {"voice": {slot?, state}} (a voice_state
+# event: a player out or back in, no slot for a new round) and {"crash": true} (the process dies).
 #
 # Binary frames (b, base64) and streams: binary inputs are only counted per stream. A binary
 # rt_send is a command in text: "ask" (a binary answer with the input seqs per stream and the
@@ -198,6 +199,9 @@ def handle(r):
             out({"event": "error", "match": mid, "conn": c, "code": "nope", "message": "Not now"})
         if "echo" in d:
             out({"event": "msg", "match": mid, "to": "all", "d": {"echo": d["echo"], "from_slot": slot}})
+        if "voice" in d:
+            # team voice: a player is out ({"slot", "state"}), or everyone is back ({"state": "alive"})
+            out(dict({"event": "voice_state", "match": mid}, **d["voice"]))
     elif op == "stop":
         out({"id": rid, "ok": True})
         if m and not m.get("ignore_stop"):
