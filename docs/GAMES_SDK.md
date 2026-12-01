@@ -278,6 +278,27 @@ Export settings: Compatibility renderer, **Thread support off**, and a custom HT
 
 ## 12. Native games from any engine (Unreal, Unity, Godot, custom)
 
+### Native builds in the desktop apps (what ships today)
+A game package can carry a client build per platform next to its web build:
+
+```json
+"client": {
+  "web": "client/web/index.html",
+  "windows-x64": "client/windows/Chess.exe",
+  "macos": "client/macos/Chess.zip",
+  "linux-x64": "client/linux/chess"
+}
+```
+
+- Each build is its entry's folder (files beside the entry, like a `.pck`, belong to it). `macos` is one universal `.app`, zipped. The old form (`"client": {"web": ...}` or a bare path) still works.
+- The store hashes every build's files into the signed manifest (`client_builds`: entry, folder, and a SHA-256 per file). An upload whose listed builds are missing is refused.
+- The Llamble server hands each device only the build it asks for (`POST /api/games/play/{id}?platform=linux-x64` gives a token that reads that build's folder and the signed manifest, nothing else). Browsers and Android always get the web build.
+- The desktop app runs its platform's build when there is one, with no prompt, else the web build. It downloads the build from its own Llamble server, checks the store's signature on the manifest (with the store key the server trusts, `GET /api/games/store-key`), that the manifest is for that package and version, and every file's hash, before it runs anything. Builds are cached per package version and checked again at every launch.
+- Launch: `-- --llamble-session=<base64 JSON {game, lobby?, intro_seen?, intro_off?, watch?, display}>`. `display` is `window` (in the Llamble window: `--wid <the window's handle>`, on Linux also `--display-driver x11`; the app places the game's window over its game area, since a window started with `--wid` can't move itself), `own` (macOS: the game keeps its own window and places it over the game area itself) or `fullscreen` (the person's "Start games full screen" setting: `--fullscreen`, no `--wid`).
+- Bridge: stdout lines `LLAMBLE:{json}` carry exactly what the web frame posts; stdin gets the same JSON lines the frame receives (hello first). Extra messages for native builds: the game sends `{"op": "window", "handle": "<native window handle>"}` (the app places that window); the app sends `{"op": "area", "x", "y", "w", "h", "scale", "shown"}` (physical pixels, relative to the Llamble window's content; screen pixels on macOS) at launch and whenever the game area moves, resizes, hides or shows.
+- Full screen (web and native): the game sends `{"op": "fullscreen", "on": true}`; the app decides and answers `{"op": "fullscreen", "on": ...}`.
+- If the game's process ends mid-match it counts as a disconnect: the lobby and the seat wait through the server's grace period, and opening the game again picks up where it was.
+
 Any game that ships a Windows build can live in Llamble. Developers pick how deeply to integrate.
 
 ### Level 1: Launch only (no code changes)

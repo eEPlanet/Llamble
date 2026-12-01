@@ -2,6 +2,9 @@
 // The server holds every lobby. A game running in the frame talks to the app only through
 // postMessage; the app relays its calls to the server and the server's answers (GAME
 // events) back to it. Llamble's own lobby space shows the same lobby from outside the game.
+// In the desktop apps a game with a build for this computer runs natively instead (checked
+// against the store's signature by the app first, see electron/nativegame.cjs): its messages
+// come and go over its stdout and stdin, through the same code as the frame's.
 import { create } from "zustand";
 import { api, session } from "./api";
 import { useStore } from "./store";
@@ -25,6 +28,8 @@ export type GameInfo = {
 };
 export type GamePackage = {
   id: string; version: string; name: string; studio?: string; publisher?: string; web: boolean; free: boolean;
+  /** the client builds it has: web, windows-x64, macos, linux-x64 */
+  builds?: string[];
   games: GameInfo[]; seats: { free: boolean; total?: number; used?: number; open?: number; personal?: boolean };
   playing: number; lobbies: number;
 };
@@ -67,7 +72,13 @@ type GS = {
   chat: Chat[];
   invites: GameInvite[];
   /** the game frame: open game, its address, and whether it's showing */
-  frame: { package: string; game: string; url: string; shown: boolean; inline?: boolean } | null;
+  frame: {
+    package: string; game: string; url: string; shown: boolean; inline?: boolean;
+    /** a native build (desktop apps): getting it ready (download, check) or running */
+    native?: { status: "preparing" | "running"; done?: number; total?: number; standalone?: boolean };
+    /** the game asked for full screen (the game area fills the window or the screen) */
+    full?: boolean;
+  } | null;
   /** where an inline (watching) game draws: the lobby page's watch area */
   watchEl: HTMLElement | null;
   /** Llamble's invite picker is open for the lobby */
@@ -173,27 +184,37 @@ export function onGameEvent(t: string, d: any) {
 }
 
 // ---------------------------------------------------------------- the game frame
+// One code path for both ways a game runs: the web frame (postMessage) and a native build
+// (the desktop app relays its stdout and stdin). The app holds everything for the game until
+// it says hello.
 
 let frameWin: Window | null = null;
+let post: ((msg: any) => void) | null = null;
 let queue: any[] = [];
 let ready = false;
+const nativeGame = () => window.llambleNative?.nativeGame;
 
-export function setFrameWindow(w: Window | null) {
+function resetBridge(to: ((msg: any) => void) | null, w: Window | null = null) {
   frameWin = w;
+  post = to;
   ready = false;
   queue = [];
 }
 
+export function setFrameWindow(w: Window | null) {
+  resetBridge(w ? (m) => w.postMessage(JSON.stringify(m), "*") : null, w);
+}
+
 function toFrame(msg: any) {
-  if (!frameWin) return;
+  if (!post) return;
   if (!ready) {
     queue.push(msg);
     return;
   }
-  frameWin.postMessage(JSON.stringify(msg), "*");
+  post(msg);
 }
 
-/** Messages from the game: only from our frame, only strings. */
+/** Messages from the frame: only from our frame, only strings. */
 window.addEventListener("message", (e) => {
   if (!frameWin || e.source !== frameWin || typeof e.data !== "string") return;
   let msg: any;
@@ -202,11 +223,17 @@ window.addEventListener("message", (e) => {
   } catch {
     return;
   }
+  fromGame(msg);
+});
+
+/** A message from the game (the frame's postMessage, or a native build's stdout). */
+function fromGame(msg: any) {
   const f = useGames.getState().frame;
-  if (!f || !msg || typeof msg.op !== "string") return;
+  if (!f || !msg || typeof msg !== "object" || typeof msg.op !== "string") return;
   if (msg.op === "hello") {
     ready = true;
-    for (const m of queue) frameWin.postMessage(JSON.stringify(m), "*");
+    const p = post;
+    for (const m of queue) p?.(m);
     queue = [];
     sendVoice();
   }
@@ -217,6 +244,11 @@ window.addEventListener("message", (e) => {
   }
   if (msg.op === "voice_silent") {
     toggleDeafen();
+    return;
+  }
+  // the game asks for full screen (or to leave it); the app decides and answers fullscreen {on}
+  if (msg.op === "fullscreen") {
+    setGameFullscreen(!!msg.on);
     return;
   }
   // the game reports its opening was seen, or the player turned it off or on in its settings
@@ -235,7 +267,128 @@ window.addEventListener("message", (e) => {
     return;
   }
   call(f.package, msg);
+}
+
+// ---- full screen
+
+let lastFull = false;
+
+/** Full screen for the game: the web frame uses the page's full screen; a native game in the
+ *  window fills the Llamble window, which goes full screen; a game started full screen in its
+ *  own window switches itself. The game is told the outcome: fullscreen {on}. */
+export async function setGameFullscreen(on: boolean) {
+  const f = useGames.getState().frame;
+  if (!f) return;
+  if (f.native) {
+    if (!f.native.standalone) {
+      await nativeGame()?.fullscreen(on);
+      const cur = useGames.getState().frame;
+      if (cur && cur.package === f.package) useGames.setState({ frame: { ...cur, full: on } });
+    }
+    lastFull = on;
+    toFrame({ op: "fullscreen", on });
+    return;
+  }
+  const el = document.querySelector(".game-frame");
+  try {
+    if (on && !document.fullscreenElement) await el?.requestFullscreen?.();
+    else if (!on && document.fullscreenElement) await document.exitFullscreen();
+  } catch {
+    /* refused (no click behind it): the answer says so */
+  }
+  lastFull = !!document.fullscreenElement;
+  toFrame({ op: "fullscreen", on: lastFull });
+}
+
+document.addEventListener("fullscreenchange", () => {
+  const f = useGames.getState().frame;
+  if (!f || f.native) return;
+  const on = !!document.fullscreenElement;
+  if (on !== lastFull) {
+    lastFull = on;
+    toFrame({ op: "fullscreen", on });
+  }
 });
+
+// Esc leaves a native game's full screen when Llamble has the keyboard
+window.addEventListener("keydown", (e) => {
+  const f = useGames.getState().frame;
+  if (e.key === "Escape" && f?.native && f.full) setGameFullscreen(false);
+});
+
+// ---- native builds (desktop apps)
+
+/** Where the game area is in the page (CSS pixels), kept for the next launch and sent to the app. */
+let area: { x: number; y: number; w: number; h: number; shown: boolean } | null = null;
+
+export function reportGameArea(r: { x: number; y: number; w: number; h: number; shown: boolean }) {
+  area = r;
+  if (useGames.getState().frame?.native?.status === "running") nativeGame()?.area(r);
+}
+
+/** "Start games full screen" (My Settings → Games; this device only). */
+export function startFullscreen(): boolean {
+  return localStorage.getItem("llamble.games.fullscreen") === "1";
+}
+export function setStartFullscreen(on: boolean) {
+  localStorage.setItem("llamble.games.fullscreen", on ? "1" : "0");
+}
+
+nativeGame()?.on((v) => {
+  const f = useGames.getState().frame;
+  if (!f?.native || (v.package && v.package !== f.package)) return;
+  if (v.type === "msg") fromGame(v.msg);
+  else if (v.type === "progress") useGames.setState({ frame: { ...f, native: { ...f.native, done: v.done, total: v.total } } });
+  else if (v.type === "fullscreen" && !v.on && f.full) {
+    // the window left full screen by itself
+    useGames.setState({ frame: { ...f, full: false } });
+    lastFull = false;
+    toFrame({ op: "fullscreen", on: false });
+  } else if (v.type === "exit") {
+    // like a dropped connection: the lobby and your seat wait (the server's grace period),
+    // and opening the game again picks up where it was
+    resetBridge(null);
+    useGames.setState({ frame: null });
+    if (f.full) nativeGame()?.fullscreen(false);
+    if (useGames.getState().lobby?.package === f.package) toast("The game closed. Open it again from the lobby to pick up where you were.");
+  }
+});
+
+/** Run the package's build for this computer. False when it can't (then the web build may). */
+async function openNative(p: GamePackage, game: string, ctx: Record<string, any>, inline: boolean): Promise<boolean> {
+  const nat = nativeGame()!;
+  closeGame();
+  try {
+    const r = await api(`/api/games/play/${encodeURIComponent(p.id)}?platform=${encodeURIComponent(nat.platform)}`, { method: "POST" });
+    useGames.setState({ frame: { package: p.id, game, url: "", shown: true, inline, native: { status: "preparing" } } });
+    resetBridge((m) => nat.send(m));
+    const res = await nat.start({
+      server: session.server || location.origin, base: r.base, package: p.id, version: r.version, platform: nat.platform, ctx,
+      fullscreen: startFullscreen(), area: area ?? undefined,
+    });
+    const f = useGames.getState().frame;
+    if ("error" in res) {
+      if (f?.package === p.id && f.native) {
+        resetBridge(null);
+        useGames.setState({ frame: null });
+      }
+      toast(p.web ? `${res.error}. Opening the web version.` : res.error, "error");
+      return false;
+    }
+    if (f?.package === p.id && f.native) {
+      useGames.setState({ frame: { ...f, native: { status: "running", standalone: res.standalone } } });
+      if (area) nat.area(area);
+    }
+    return true;
+  } catch (e: any) {
+    if (useGames.getState().frame?.native) {
+      resetBridge(null);
+      useGames.setState({ frame: null });
+    }
+    toast(e?.message || "The game couldn't open", "error");
+    return false;
+  }
+}
 
 function introState(packageId: string): { seen: boolean; off: boolean } {
   try {
@@ -248,20 +401,25 @@ function introState(packageId: string): { seen: boolean; off: boolean } {
 /** Open a game. With a lobby, it goes straight to that lobby. */
 export async function openGame(packageId: string, game: string, lobby?: string, inline = false) {
   const p = pkg(packageId);
-  if (!p?.web) {
-    toast("This game has no web version yet", "error");
+  const nat = nativeGame();
+  // the desktop apps run the build for this computer when there is one (no prompt)
+  const native = !!p && !!nat && !!p.builds?.includes(nat.platform);
+  if (!p || (!p.web && !native)) {
+    toast("This game has no version for this device yet", "error");
     return;
   }
+  const ctx: Record<string, string | number> = { game };
+  if (lobby) ctx.lobby = lobby;
+  // the publisher's opening: the game's frame can't remember anything, so Llamble keeps
+  // whether it was seen (then it can be skipped) and whether the player turned it off
+  const intro = introState(packageId);
+  if (intro.seen) ctx.intro_seen = 1;
+  if (intro.off) ctx.intro_off = 1;
+  if (inline) ctx.watch = 1;
+  if (native && ((await openNative(p, game, ctx, inline)) || !p.web)) return;
   try {
+    closeGame();
     const r = await api(`/api/games/play/${encodeURIComponent(packageId)}`, { method: "POST" });
-    const ctx: Record<string, string | number> = { game };
-    if (lobby) ctx.lobby = lobby;
-    // the publisher's opening: the game's frame can't remember anything, so Llamble keeps
-    // whether it was seen (then it can be skipped) and whether the player turned it off
-    const intro = introState(packageId);
-    if (intro.seen) ctx.intro_seen = 1;
-    if (intro.off) ctx.intro_off = 1;
-    if (inline) ctx.watch = 1;
     // the apps (Windows, Android) load Llamble from their own files: the game comes from the server
     const url = `${session.server}${r.url}?llamble=${encodeURIComponent(JSON.stringify(ctx))}`;
     useGames.setState({ frame: { package: packageId, game, url, shown: true, inline } });
@@ -277,7 +435,12 @@ export function showFrame(shown: boolean) {
 
 /** Close the game. The lobby stays (and your seat) until you leave it. */
 export function closeGame() {
-  setFrameWindow(null);
+  const f = useGames.getState().frame;
+  if (f?.native) {
+    nativeGame()?.stop();
+    if (f.full) nativeGame()?.fullscreen(false);
+  }
+  resetBridge(null);
   useGames.setState({ frame: null });
 }
 

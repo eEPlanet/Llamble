@@ -90,6 +90,12 @@ with sync_playwright() as p:
     fr.evaluate("send({op: 'invite'})")
     pg.get_by_text("Invite to the lobby").wait_for()
     pg.locator(".modal").get_by_role("button", name="Cancel").click()
+    # the game asks for full screen: the app decides and answers (the same op as native builds)
+    fr.evaluate("send({op: 'fullscreen', on: true})")
+    fr.wait_for_function("window.got.some(m => m.op === 'fullscreen' && typeof m.on === 'boolean')", timeout=6000)
+    if fr.evaluate("window.got.filter(m => m.op === 'fullscreen').pop().on"):
+        fr.evaluate("send({op: 'fullscreen', on: false})")
+        fr.wait_for_function("window.got.filter(m => m.op === 'fullscreen').pop().on === false", timeout=6000)
     # sam joins and readies; Start from the lobby space
     call(S, {"op": "join", "id": lob["id"]}); call(S, {"op": "ready", "on": True})
     pg.locator(".game-frame-bar").get_by_role("button", name="Lobby", exact=True).click()

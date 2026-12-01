@@ -7,7 +7,7 @@ import { api, session } from "../api";
 import { useStore } from "../store";
 import { toast } from "../ui";
 import {
-  call, canPlay, closeGame, gameName, hostLobby, hubPackage, joinLobby, leaveLobby, loadGames, openGame, openGameHub, pkg, setFrameWindow,
+  call, canPlay, closeGame, gameName, hostLobby, hubPackage, joinLobby, leaveLobby, loadGames, openGame, openGameHub, pkg, reportGameArea, setFrameWindow, setGameFullscreen,
   showFrame, shownHubs, useGames, type GameInfo, type GamePackage, type GameStatus, type Lobby, type LobbyListing, type Tournament,
 } from "../gamehub";
 import { Icon, Toggle } from "./common";
@@ -725,19 +725,23 @@ export function GameHubButtons() {
 
 // ---------------------------------------------------------------- the game frame
 
-/** The game, in a sandboxed frame (no access to Llamble or your sign-in). */
+/** The game, in a sandboxed frame (no access to Llamble or your sign-in), or a native build
+ *  the desktop app runs over the game area. */
 export function GameFrame() {
   const frame = useGames((s) => s.frame);
   const ref = useRef<HTMLIFrameElement>(null);
+  const native = !!frame?.native;
   useEffect(() => {
-    setFrameWindow(ref.current?.contentWindow ?? null);
-  }, [frame?.url]);
+    if (!native) setFrameWindow(ref.current?.contentWindow ?? null);
+  }, [frame?.url, native]);
   const watchEl = useGames((s) => s.watchEl);
   if (!frame) return null;
   const p = pkg(frame.package);
   const inline = !!frame.inline && !!watchEl;
+  const shown = frame.inline ? inline : frame.shown;
+  const n = frame.native;
   const body = (
-    <div className={"game-frame" + (inline ? " inline" : "") + ((frame.inline ? inline : frame.shown) ? "" : " hidden")}>
+    <div className={"game-frame" + (inline ? " inline" : "") + (shown ? "" : " hidden") + (frame.full ? " full" : "")}>
       <div className="game-frame-bar">
         <Icon name="gamepad" size={18} />
         <span className="grow">{p ? gameName(p.id, frame.game) : "Game"}</span>
@@ -751,18 +755,60 @@ export function GameFrame() {
         >
           Lobby
         </button>
-        <button className="btn small secondary" onClick={() => document.querySelector(".game-frame")?.requestFullscreen?.().catch(() => {})} title="Full screen">
+        <button className="btn small secondary" onClick={() => setGameFullscreen(!frame.full)} title="Full screen">
           Full screen
         </button>
         <button className="icon-btn" onClick={() => closeGame()} title="Close the game (you stay in the lobby)">
           <Icon name="x" size={18} />
         </button>
       </div>
-      <iframe ref={ref} key={frame.url} src={frame.url} sandbox="allow-scripts" allow="autoplay; fullscreen; gamepad" title="Game" />
+      {n ? (
+        <NativeArea shown={shown} preparing={n.status === "preparing"} done={n.done} total={n.total} />
+      ) : (
+        <iframe ref={ref} key={frame.url} src={frame.url} sandbox="allow-scripts" allow="autoplay; fullscreen; gamepad" title="Game" />
+      )}
     </div>
   );
   // watching from the lobby page: the game draws right there, like a shared screen
   return inline ? createPortal(body, watchEl!) : body;
+}
+
+/** Where a native game draws: the app places the game's window over this area and follows it
+ *  as it moves or resizes (and hides the game while the area isn't showing). */
+function NativeArea({ shown, preparing, done, total }: { shown: boolean; preparing: boolean; done?: number; total?: number }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    let last = "";
+    const report = () => {
+      const r = el.getBoundingClientRect();
+      const a = { x: r.left, y: r.top, w: r.width, h: r.height, shown: shown && r.width > 0 && r.height > 0 };
+      const k = JSON.stringify(a);
+      if (k !== last) {
+        last = k;
+        reportGameArea(a);
+      }
+    };
+    report();
+    const ro = new ResizeObserver(report);
+    ro.observe(el);
+    window.addEventListener("resize", report);
+    // layout moves the area without resizing it (the side panel, scrolling the lobby page)
+    const t = setInterval(report, 500);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("resize", report);
+      clearInterval(t);
+      reportGameArea({ x: 0, y: 0, w: 0, h: 0, shown: false });
+    };
+  }, [shown]);
+  const pct = total ? Math.floor(((done ?? 0) / total) * 100) : 0;
+  return (
+    <div className="game-native" ref={ref}>
+      {preparing && <div className="game-native-status">{total ? `Getting the game ready… ${pct}%` : "Getting the game ready…"}</div>}
+    </div>
+  );
 }
 
 /** Llamble's invite picker for the lobby (games never see friend lists). */

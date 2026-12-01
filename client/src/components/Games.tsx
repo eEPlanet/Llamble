@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { setShowPlaying, showPlaying, useGames } from "../games";
+import { setStartFullscreen, startFullscreen } from "../gamehub";
 import { Toggle } from "./common";
 
 type Custom = { enabled?: boolean; games: Record<string, string>; ignored: Record<string, boolean> };
@@ -13,10 +14,34 @@ export function GamesSettings() {
   const [running, setRunning] = useState<{ exe: string; title: string; game: string | null }[] | null>(null);
   const [pick, setPick] = useState("");
   const [name, setName] = useState("");
+  const [full, setFull] = useState(startFullscreen());
   useEffect(() => {
     n?.custom().then(setCustom);
   }, []);
-  if (!n) return <p className="muted">Game detection needs the Windows app.</p>;
+  // Llamble games with a build for this computer run as programs, in the Llamble window
+  const startFull = window.llambleNative?.nativeGame && (
+    <div className="perm-row">
+      <div>
+        <div className="bold">Start games full screen</div>
+        <div className="muted small">Off: Llamble's games open in the Llamble window. On: they open full screen on their own.</div>
+      </div>
+      <Toggle
+        on={full}
+        onChange={(v) => {
+          setStartFullscreen(v);
+          setFull(v);
+        }}
+      />
+    </div>
+  );
+  if (!n)
+    return (
+      <div>
+        <h2>Games</h2>
+        {startFull}
+        <p className="muted">Game detection needs the Windows app.</p>
+      </div>
+    );
 
   const openList = async () => setRunning(await n.running());
   const add = async () => {
@@ -30,6 +55,7 @@ export function GamesSettings() {
   return (
     <div>
       <h2>Games</h2>
+      {startFull}
       <p className="muted small">
         Llamble notices games you have open (Steam, Epic, GOG, Xbox, EA, Ubisoft, Riot, Roblox, Minecraft and more). That lets you stream a game in one
         click from a call, and it's picked first when you share your screen or record a show. It checks every 15 seconds and nothing leaves this PC

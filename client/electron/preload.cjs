@@ -1,7 +1,25 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
+// which native game build this computer runs (null: none, web builds only)
+const gamePlatform =
+  process.platform === "win32" && process.arch === "x64" ? "windows-x64" : process.platform === "darwin" ? "macos" : process.platform === "linux" && process.arch === "x64" ? "linux-x64" : null;
+
 contextBridge.exposeInMainWorld("llambleNative", {
   platform: process.platform,
+  // native game builds (see electron/nativegame.cjs): the app checks and runs them
+  nativeGame: gamePlatform && {
+    platform: gamePlatform,
+    start: (o) => ipcRenderer.invoke("native-game-start", o),
+    send: (msg) => ipcRenderer.send("native-game-send", msg),
+    area: (r) => ipcRenderer.send("native-game-area", r),
+    fullscreen: (on) => ipcRenderer.invoke("native-game-fullscreen", on),
+    stop: () => ipcRenderer.send("native-game-stop"),
+    on: (cb) => {
+      const h = (_e, v) => cb(v);
+      ipcRenderer.on("native-game", h);
+      return () => ipcRenderer.removeListener("native-game", h);
+    },
+  },
   getScreenSources: () => ipcRenderer.invoke("screen-sources"),
   setScreenSource: (choice) => ipcRenderer.invoke("set-screen-source", choice),
   // instant replay (Windows): keeps the last seconds of your game; Alt+F10 saves
