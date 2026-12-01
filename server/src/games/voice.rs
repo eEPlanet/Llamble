@@ -27,6 +27,9 @@
 //!   rooms they'd only listen to, and the host is told.
 //! - Nobody is put in game voice who didn't ask: people who aren't in the lobby's call get a
 //!   "Join lobby voice" button; people in the call are moved with it.
+//! - A lobby started in a server's voice room: with the host's "Move players to lobby voice"
+//!   the lobby's people in the room are moved to the lobby's own room (the room is turned off
+//!   for them, like a split) until they go back or the host turns it off.
 
 use crate::state::Shared;
 use dashmap::DashMap;
@@ -88,6 +91,9 @@ pub struct Who {
     pub player: bool,
     /// out of the match right now (the game said so)
     pub dead: bool,
+    /// moved out of the voice room the lobby started in, into the lobby's own voice (the
+    /// host's "Move players to lobby voice")
+    pub moved: bool,
 }
 
 /// The lobby as voice sees it.
@@ -130,15 +136,17 @@ struct Place {
     /// a kid on their own (not everyone in the room may talk with them)
     alone: bool,
     hear: Vec<String>,
+    /// in the lobby's call, but moved to the lobby's voice (the call is off for them)
+    moved: bool,
 }
 
 impl Place {
     fn main(team: Option<usize>, dead: bool) -> Place {
-        Place { label: "main".into(), grants: vec![], team, dead, alone: false, hear: vec![] }
+        Place { label: "main".into(), grants: vec![], team, dead, alone: false, hear: vec![], moved: false }
     }
     fn new(grants: Vec<Grant>, team: Option<usize>, dead: bool) -> Place {
         let label = grants.first().map(|g| g.label.clone()).unwrap_or_else(|| "main".into());
-        Place { label, grants, team, dead, alone: false, hear: vec![] }
+        Place { label, grants, team, dead, alone: false, hear: vec![], moved: false }
     }
     fn grant(&self, room: &str) -> Option<&Grant> {
         self.grants.iter().find(|g| g.room == room)
@@ -246,8 +254,10 @@ fn places(state: &Shared, v: &View) -> HashMap<String, Place> {
     let base = format!("game-{}", v.lobby);
     let mut out = HashMap::new();
     for w in &v.members {
-        let call = in_call(state, &w.user, &v.origin);
-        let p = if split(v) {
+        // moved to the lobby's voice: treated like someone who isn't in the call
+        let in_the_call = in_call(state, &w.user, &v.origin);
+        let call = in_the_call && !w.moved;
+        let mut p = if split(v) {
             let spec_lobby = v.dead_voice == "spectators_in_lobby";
             match (w.player, w.team) {
                 (true, Some(t)) if !w.dead => Place::new(vec![g("team", format!("{base}-t{t}"), true)], Some(t), false),
@@ -273,6 +283,7 @@ fn places(state: &Shared, v: &View) -> HashMap<String, Place> {
         } else {
             Place::new(vec![g("lobby", base.clone(), true)], None, false)
         };
+        p.moved = in_the_call && w.moved && !p.grants.is_empty();
         out.insert(w.user.clone(), p);
     }
     out
@@ -400,13 +411,14 @@ async fn apply(state: &Shared, v: View) {
             }
         }
     }
-    // the call: off for everyone in the lobby who has game rooms while the teams are split,
-    // back on after
-    let want_off: HashSet<String> = if split(&v) {
-        v.members.iter().filter(|w| in_call(state, &w.user, &v.origin) && places.get(&w.user).map(|p| p.label != "main").unwrap_or(false)).map(|w| w.user.clone()).collect()
-    } else {
-        HashSet::new()
-    };
+    // the call: off for everyone in the lobby who has game rooms while the teams are split
+    // (or who was moved to the lobby's voice), back on after
+    let want_off: HashSet<String> = v
+        .members
+        .iter()
+        .filter(|w| (split(&v) || w.moved) && in_call(state, &w.user, &v.origin) && places.get(&w.user).map(|p| p.label != "main").unwrap_or(false))
+        .map(|w| w.user.clone())
+        .collect();
     if let Some(o) = &v.origin {
         for u in want_off.difference(&was_off) {
             call_off(state, o, u).await;
@@ -441,7 +453,7 @@ fn tell(state: &Shared, v: &View, user: &str, p: Option<&Place>) {
         Some(p) => json!({
             "op": "voice_route", "lobby": v.lobby, "room": p.label, "team": p.team, "hear": p.hear,
             // join game voice rooms (the app does on its own only for people in the lobby's call)
-            "game_room": !p.grants.is_empty(), "call": v.origin, "split": split(v),
+            "game_room": !p.grants.is_empty(), "call": v.origin, "split": split(v), "moved": p.moved,
             // out of the match or in it, and every room: where you talk and where you only listen
             "state": p.state(), "rooms": p.rooms_json(), "alone": p.alone,
         }),

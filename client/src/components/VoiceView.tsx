@@ -1,4 +1,4 @@
-import { PlayGameButton } from "./GameHub";
+import { PlayGameButton, RoomLobbies } from "./GameHub";
 import { useEffect, useRef, useState } from "react";
 import { FriendsButton } from "./FriendsButton";
 import { Track, type Participant } from "livekit-client";
@@ -133,6 +133,7 @@ function VoiceRoom({ channel, chat, onChat }: { channel: Channel; chat: boolean;
             : "Join Voice"}
         </button>
         {v.error && <p className="form-error">{v.error}</p>}
+        {channel.kind !== "watch" && channel.kind !== "stage" && <RoomLobbies channelId={channel.id} />}
       </div>
     );
   }
@@ -195,6 +196,7 @@ function VoiceRoom({ channel, chat, onChat }: { channel: Channel; chat: boolean;
         </div>
       )}
       <LlambleVoice channel={channel} />
+      {channel.kind !== "watch" && channel.kind !== "stage" && <RoomLobbies channelId={channel.id} />}
       {v.audioBlocked && (
         <button className="voice-alert clickable" onClick={enableAudio}>
           🔇 Your browser paused call sound. <b>Click here to hear everyone.</b>

@@ -13,6 +13,8 @@
 # Teams and roles for referee games (pick_team, move_member, team names, balance, computer
 # players by role, required roles, the referee's create gets teams and roles, per-slot views),
 # and session blobs (limits, the referee deciding who may read them, deleted with the session).
+# Join rules for lobbies from Games (open, invite only, a server's people; lists only show what
+# you may join or watch; invites; kids only when invited, their own lobbies invite only).
 # Needs LLAMBLE_GAME_ACCOUNT_SYNC_S=2, LLAMBLE_GAME_GRACE_MS=1500, LLAMBLE_GAME_BOT_PAUSE_MS=200, LLAMBLE_GAME_MATCH_PAUSE_MS=300
 # and LLAMBLE_STORE_URL=http://127.0.0.1:8188 (run_all.sh sets them).
 import base64, hashlib, io, json, os, sys, threading, time, zipfile, requests
@@ -561,6 +563,64 @@ assert inv_ev["lobby"] == LID2 and inv_ev["from_name"] == "wren"
 assert call(X, {"op": "join", "id": LID2})["ok"]
 assert call(Y, {"op": "host", "game": "ttt", "origin": "nowhere"})["code"] == "not_in_call"
 call(X, {"op": "leave"}); call(W, {"op": "leave"})
+
+# ---- join rules for lobbies started from Games (calls and voice rooms: games_voice_test.py):
+# open or invite only (and the server's people inside a server); lists only show lobbies you
+# may join or watch; invites always work; kids join only when invited
+def lst(t, e, game="ttt"):
+    e.ev.clear(); call(t, {"op": "list_lobbies", "filters": {"game": game}})
+    return {l["id"]: l for l in e.wait(lambda m: m["op"] == "lobby_list", "list")["lobbies"]}
+ew.ev.clear()
+call(W, {"op": "host", "game": "ttt"})
+L3 = ew.wait(lambda m: m["op"] == "lobby" and m["lobby"]["members"], "lobby from Games")["lobby"]
+assert L3["origin"] == {"kind": "games", "channel": None, "guild": None, "name": None} and L3["join"] == "open" and L3["join_options"] == ["open", "invite"], L3
+li = lst(X, ex)[L3["id"]]
+assert li["join"] == "open" and li["can_join"] and li["can_watch"] and li["origin"]["kind"] == "games", li
+assert call(W, {"op": "set_join", "join": "server"})["code"] == "bad_join", "no server here"
+assert call(W, {"op": "set_join", "join": "call"})["code"] == "bad_join", "no call here"
+assert call(W, {"op": "set_join", "join": "invite"})["ok"]
+assert L3["id"] not in lst(X, ex), "invite only: not in others' lists"
+assert requests.get(f"{B}/api/games/lobbies/{L3['id']}", headers=H(X)).status_code == 404
+assert call(X, {"op": "join", "id": L3["id"]})["code"] == "invite_only"
+assert ok(requests.get(B + "/api/games/lobbies", headers=H(X)))["lobbies"] == []
+ex.ev.clear(); call(X, {"op": "quick_match", "game": "ttt"})
+assert ex.wait(lambda m: m["op"] == "lobby" and m["lobby"]["members"], "x's own lobby")["lobby"]["id"] != L3["id"], "quick match only finds open lobbies"
+call(X, {"op": "leave"})
+ok(requests.post(B + "/api/games/invite", headers=H(W), json={"lobby": L3["id"], "users": [XID]}))
+assert lst(X, ex)[L3["id"]]["can_join"], "invited: listed, and may join"
+assert [l["id"] for l in ok(requests.get(B + "/api/games/lobbies", headers=H(X)))["lobbies"]] == [L3["id"]]
+assert lst(W, ew)[L3["id"]], "the host sees their own"
+assert call(W, {"op": "set_privacy", "privacy": "open"})["ok"]
+assert ew.wait(lambda m: m["op"] == "lobby" and m["lobby"]["join"] == "open", "open again")["lobby"]["privacy"] == "open"
+assert lst(Y, ey)[L3["id"]]["can_join"]
+# a kid: only lobbies they're invited to, and their own are invite only
+kid = ok(requests.post(B + "/api/kids", headers=H(A), json={"username": "kiddo", "display_name": "Kiddo", "password": "kid-pass12"}))
+KID = kid["user"]["id"]
+ok(requests.post(f"{B}/api/kids/{KID}/guilds", headers=H(A), json={"guild_id": gid}))
+KT = ok(requests.post(B + "/api/auth/login", json={"username": "kiddo", "password": "kid-pass12"}))["token"]
+ek = Ear(KT)
+assert L3["id"] not in lst(KT, ek)
+assert call(KT, {"op": "join", "id": L3["id"]})["code"] == "invite_only"
+ok(requests.post(B + "/api/games/invite", headers=H(W), json={"lobby": L3["id"], "users": [KID]}))
+assert lst(KT, ek)[L3["id"]]["can_join"]
+assert call(KT, {"op": "join", "id": L3["id"]})["ok"]
+call(KT, {"op": "leave"}); call(W, {"op": "leave"})
+ek.ev.clear()
+assert call(KT, {"op": "host", "game": "ttt", "join": "open"})["ok"]
+KL = ek.wait(lambda m: m["op"] == "lobby" and m["lobby"]["members"], "kid's lobby")["lobby"]
+assert KL["join"] == "invite", "a kid's lobby is invite only"
+assert call(KT, {"op": "set_join", "join": "open"})["code"] == "not_for_kids"
+assert KL["id"] not in lst(X, ex)
+call(KT, {"op": "leave"})
+# inside a server: its people may join (not someone outside it, unless invited)
+assert call(W, {"op": "host", "game": "ttt", "origin": {"guild": "nope"}})["code"] == "not_member"
+ew.ev.clear()
+assert call(W, {"op": "host", "game": "ttt", "origin": {"guild": gid}, "join": "server"})["ok"]
+L4 = ew.wait(lambda m: m["op"] == "lobby" and m["lobby"]["members"], "lobby in a server")["lobby"]
+assert L4["origin"]["guild"] == gid and L4["origin"]["name"] == "Town" and L4["join"] == "server" and L4["join_options"] == ["open", "server", "invite"], L4
+assert lst(Z, ez)[L4["id"]]["can_join"]
+assert call(Z, {"op": "join", "id": L4["id"]})["ok"]
+for t in (Z, W): call(t, {"op": "leave"})
 
 # ---- seats for a paid game: licenses come from members' own linked Llamble accounts
 PP = "test.paid"

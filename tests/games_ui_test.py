@@ -11,8 +11,12 @@
 # frames through the web frame ({rt: ArrayBuffer}, both ways), the server's standings on the
 # lobby page, and the host's Stop. Lobby voice: "Join lobby voice" / "Leave voice" on the lobby
 # page, the game's voice_join / voice_leave doing the same, and the host's pick for where
-# players who are out talk (dead_voice, a picker like the rotation's).
-import hashlib, io, json, os, sys, zipfile, requests
+# players who are out talk (dead_voice, a picker like the rotation's). Where a lobby starts
+# (needs the voice server settings, LIVEKIT_URL and its key and secret, for calls): a voice
+# room's Join button for a game started there, the host's "Who can join" and "Move players to
+# lobby voice", and a DM call pulling everyone in it into the lobby.
+import hashlib, io, json, os, sys, time, zipfile, requests
+from websocket import create_connection
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives import serialization
 from playwright.sync_api import sync_playwright
@@ -273,5 +277,64 @@ with sync_playwright() as p:
     fr.wait_for_function("window.got.some(m => m.op === 'ended' && m.outcome.reason === 'stopped')", timeout=8000)
     pg.locator(".lobby-actions").get_by_role("button", name="Rematch").wait_for()
     pg.screenshot(path="/tmp/shots/games-race.png")
+    for t in (S, M): rcall(t, {"op": "leave"})
+
+    # ==== where a lobby starts
+    ws = create_connection(B.replace("http", "ws") + "/api/gateway?access_token=" + M)
+    rd = json.loads(ws.recv())["d"]; ws.close()
+    vroom = next(c for g in rd["guilds"] if g["guild"]["id"] == gid for c in g["channels"] if c["kind"] == "voice")
+    voice_in = lambda t, c: ok(requests.post(f"{B}/api/channels/{c}/voice", headers=H(t)))
+    voice_out = lambda t: ok(requests.post(B + "/api/voice/leave", headers=H(t)))
+    sid = ok(requests.get(B + "/api/users/@me", headers=H(S)))["id"]
+    # sam starts a game in the voice room; maya (in the room) gets a Join button there
+    voice_in(S, vroom["id"]); voice_in(M, vroom["id"])
+    assert call(S, {"op": "host", "game": "ttt", "origin": vroom["id"]})["ok"]
+    pg.click(f".guild-btn[data-gid='{gid}']"); pg.wait_for_timeout(300)
+    pg.click(f".channel[data-cid='{vroom['id']}']")
+    rl = pg.locator(".room-lobby", has_text="Sam is playing Tic-tac-toe")
+    rl.wait_for(timeout=8000)
+    pg.screenshot(path="/tmp/shots/games-room-join.png")
+    rl.get_by_role("button", name="Join", exact=True).click()
+    pg.locator(".lobby-space .lobby-origin", has_text="Started in").wait_for(timeout=8000)
+    assert "Only this voice room" in pg.locator(".lobby-head").inner_text(), pg.locator(".lobby-head").inner_text()
+    pg.locator(".lobby-slot", has_text="Maya").wait_for()
+    pg.locator(".lobby-actions").get_by_role("button", name="Leave").click()
+    call(S, {"op": "leave"})
+    # maya hosts from the room: who can join, and moving the players to the lobby's voice
+    assert call(M, {"op": "host", "game": "ttt", "origin": vroom["id"]})["ok"]
+    pg.locator(".game-hub-btn").first.click()
+    sel = pg.locator("select.lobby-join")
+    sel.wait_for(timeout=8000)
+    assert sel.input_value() == "call" and sel.locator("option").count() == 3
+    assert sel.locator("option").all_inner_texts() == ["Only this voice room", "Anyone in this server", "Invite only"], sel.locator("option").all_inner_texts()
+    sel.select_option("server")
+    lid = None
+    for _ in range(40):
+        lb = ok(requests.get(B + "/api/games/lobbies", headers=H(M)))["lobbies"]
+        if lb and lb[0]["join"] == "server": lid = lb[0]["id"]; break
+        time.sleep(0.1)
+    assert lid, "the join rule reached the server"
+    mv = pg.locator(".perm-row", has_text="Move players to lobby voice")
+    mv.locator("button.toggle").click()
+    for _ in range(40):
+        if ok(requests.get(f"{B}/api/games/lobbies/{lid}", headers=H(M)))["settings"].get("move_voice"): break
+        time.sleep(0.1)
+    else:
+        raise AssertionError("move_voice didn't reach the server")
+    mv.locator("button.toggle.on").wait_for()
+    pg.screenshot(path="/tmp/shots/games-room-host.png")
+    pg.locator(".lobby-actions").get_by_role("button", name="Leave").click()
+    pg.get_by_role("button", name="Host a lobby").wait_for()
+    voice_out(S); voice_out(M)
+    # a DM call: sam starts a game and maya is pulled into the lobby
+    dm = ok(requests.post(B + "/api/users/@me/channels", headers=H(S), json={"recipient_id": ok(requests.get(B + "/api/users/@me", headers=H(M)))["id"]}))["id"]
+    voice_in(S, dm); voice_in(M, dm)
+    assert call(S, {"op": "host", "game": "ttt", "origin": dm})["ok"]
+    pg.get_by_text("Sam started Tic-tac-toe: you're in the lobby").wait_for(timeout=8000)
+    pg.locator(".lobby-space .lobby-origin", has_text="Started in a call").wait_for(timeout=8000)
+    pg.locator(".lobby-slot", has_text="Maya").wait_for()
+    assert "Only people in this call" in pg.locator(".lobby-head").inner_text()
+    pg.screenshot(path="/tmp/shots/games-dm-pulled.png")
+    for t in (S, M): call(t, {"op": "leave"}); voice_out(t)
 store.shutdown()
 print("games ui ok")

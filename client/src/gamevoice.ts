@@ -6,6 +6,9 @@
 // you may talk in (Llamble's mute, Silent and push-to-talk apply) and plays the others.
 // - People in the lobby's call are moved to their team room on their own when the game splits
 //   the call (the server turns the call off for them meanwhile), and back after it.
+// - People in the voice room a lobby started in are moved to the lobby's room on their own when
+//   the host picks "Move players to lobby voice" (the room is off for them meanwhile), and back
+//   after (or when they go back on their own).
 // - Everyone else joins only when they press "Join lobby voice" (or the game asks: voice_join).
 import { Room, RoomEvent, Track, type RemoteTrack } from "livekit-client";
 import { create } from "zustand";
@@ -31,6 +34,8 @@ export type VoiceRoute = {
   call?: string | null;
   /** the game split the call into teams */
   split?: boolean;
+  /** moved out of the lobby's voice room (call) into the lobby's own voice */
+  moved?: boolean;
   /** "alive" | "dead" (out of the match, team voice) */
   state?: string;
   /** every game voice room you're in, the one you talk in first */
@@ -77,7 +82,7 @@ function inLobbyCall(r: VoiceRoute): boolean {
 function shouldJoin(r: VoiceRoute | null, wanted: string | null): boolean {
   if (!r || !r.game_room) return false;
   // in the lobby's call: moved along with it; otherwise only when asked
-  return (inLobbyCall(r) && !!r.split) || wanted === r.lobby;
+  return (inLobbyCall(r) && (!!r.split || !!r.moved)) || wanted === r.lobby;
 }
 
 /** The rooms of a route (servers before rooms[] sent only the one). */
@@ -91,7 +96,7 @@ export function onVoiceRoute(r: VoiceRoute) {
   const prev = useGameVoice.getState().route;
   useGameVoice.setState({ route: r.room ? r : null, ...(r.room ? {} : { wanted: null, people: null }) });
   // back from a split game: the call is on again
-  if (prev?.split && !r.split && r.call && useVoice.getState().channelId === r.call) restoreCallMic();
+  if ((prev?.split || prev?.moved) && !(r.split || r.moved) && r.call && useVoice.getState().channelId === r.call) restoreCallMic();
   sync();
 }
 

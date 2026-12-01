@@ -102,6 +102,7 @@ pub fn router(state: Shared) -> Router<Shared> {
         .route("/api/games/call", post(crate::games::call).layer(DefaultBodyLimit::max(4 * 1024 * 1024)))
         .route("/api/games/voice", post(crate::games::voice_token))
         .route("/api/games/invite", post(crate::games::invite))
+        .route("/api/games/lobbies", get(crate::games::lobbies))
         .route("/api/games/lobbies/{id}", get(crate::games::get_lobby))
         .route("/api/games/stats/{package}/leaderboard", get(crate::games::stats::leaderboard))
         .route("/api/games/stats/{package}/user/{uid}", get(crate::games::stats::user_stats))

@@ -7,8 +7,8 @@ import { api, session } from "../api";
 import { useStore } from "../store";
 import { openModal, toast } from "../ui";
 import {
-  call, canPlay, closeGame, gameName, hostLobby, hubPackage, joinLobby, leaveLobby, loadGames, openGame, openGameHub, pkg, reportGameArea, setFrameWindow, setGameFullscreen,
-  showFrame, shownHubs, useGames, type GameInfo, type GamePackage, type GameStatus, type Lobby, type LobbyListing, type LobbyMember, type Tournament,
+  call, canPlay, closeGame, gameName, hostLobby, hubPackage, joinLobby, leaveLobby, lobbiesFrom, loadGames, openGame, openGameHub, pkg, reportGameArea, setFrameWindow, setGameFullscreen,
+  showFrame, shownHubs, useGames, type GameInfo, type GamePackage, type GameStatus, type JoinRule, type Lobby, type LobbyListing, type LobbyMember, type LobbyOrigin, type Tournament,
 } from "../gamehub";
 import { setGameVoiceWanted, useGameVoice } from "../gamevoice";
 import { useVoice } from "../voice";
@@ -45,9 +45,26 @@ function seatText(p: GamePackage): string {
   return parts.length ? parts.join(" · ") : "Not owned here";
 }
 
-/** The spectator rules, as lobby info shows them (so players know before they join). */
-export function spectatorText(s: Record<string, any>, privacy: string): string {
-  const p = PRIVACY.find(([k]) => k === privacy)?.[1] ?? "Open";
+/** Who may join a lobby without an invite, in words (the call or voice room it started from). */
+export function joinText(join: JoinRule, origin?: LobbyOrigin | null): string {
+  if (join === "open") return "Open to everyone";
+  if (join === "server") return "Anyone in this server";
+  if (join === "call") return origin?.kind === "voice_room" ? "Only this voice room" : "Only people in this call";
+  return "Invite only";
+}
+
+/** Where a lobby was started, in words ("" for Home → Games). */
+export function originText(o?: LobbyOrigin | null): string {
+  if (!o) return "";
+  if (o.kind === "voice_room") return `Started in 🔊 ${o.name ?? "a voice room"}`;
+  if (o.kind === "party") return `Started in the party call${o.name ? " " + o.name : ""}`;
+  if (o.kind === "dm") return "Started in a call";
+  return o.guild && o.name ? `Started in ${o.name}` : "";
+}
+
+/** The join rule and spectator rules, as lobby info shows them (so players know before they join). */
+export function spectatorText(s: Record<string, any>, privacy: string, join?: JoinRule, origin?: LobbyOrigin | null): string {
+  const p = join ? joinText(join, origin) : (PRIVACY.find(([k]) => k === privacy)?.[1] ?? "Open");
   if (s.spectators === false) return `${p} · No spectators`;
   let t = "Spectators: " + modesOf(s).map((m) => MODE_NAMES[m] ?? m).join(", ");
   const d = Number(s.delay_s || 0);
@@ -226,7 +243,8 @@ function LobbyRow({ l, p }: { l: LobbyListing; p: GamePackage }) {
             l.queue ? `${l.queue} next up` : "",
             l.tournament === "running" ? "tournament on" : "",
             STATE_NAMES[l.state] ?? l.state,
-            spectatorText(l.settings, l.privacy),
+            originText(l.origin),
+            spectatorText(l.settings, l.privacy, l.join, l.origin),
           ]
             .filter(Boolean)
             .join(" · ")}
@@ -308,7 +326,8 @@ function LobbySpace({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
           <StatusView st={lobby.status} />
           <div className="muted small">
             Host: {host ? "you" : lobby.members.find((m) => m.user === lobby.host)?.name} · {filled} of {max} playing
-            {lobby.queue?.length ? ` · ${lobby.queue.length} next up` : ""} · {ROTATION_NAMES[lobby.rotation ?? "hold"]} · {spectatorText(lobby.settings, lobby.privacy)}
+            {lobby.queue?.length ? ` · ${lobby.queue.length} next up` : ""} · {ROTATION_NAMES[lobby.rotation ?? "hold"]} · {spectatorText(lobby.settings, lobby.privacy, lobby.join, lobby.origin)}
+            {originText(lobby.origin) ? <span className="lobby-origin"> · {originText(lobby.origin)}</span> : null}
           </div>
         </div>
         <button className="btn" onClick={() => (frame?.package === p.id ? showFrame(true) : openGame(p.id, lobby.game, lobby.id))}>
@@ -617,9 +636,30 @@ function GameVoice({ lobby }: { lobby: Lobby }) {
   const teamVoice = lobby.voice?.in_game === "team";
   // no voice for this lobby on this server (no voice server, or not yet routed)
   if (!r && !gv.error) return null;
+  // in the call server-side, but this device isn't in it (nothing to show or press here)
+  if (!inCall && !r?.game_room && !gv.error && !people) return null;
   return (
     <div className="lobby-note game-voice">
-      {inCall && !r?.split && <span className="grow">{teamVoice ? "Team voice: when the game starts, your call splits into teams; after it, everyone hears everyone again." : "Your call is this lobby's voice."}</span>}
+      {inCall && !r?.split && !r?.moved && (
+        <>
+          <span className="grow">{teamVoice ? "Team voice: when the game starts, your call splits into teams; after it, everyone hears everyone again." : "Your call is this lobby's voice."}</span>
+          {lobby.origin?.kind === "voice_room" && lobby.settings.move_voice && (
+            <button className="btn small" onClick={() => call(lobby.package, { op: "voice_back", on: false })}>
+              Go to lobby voice
+            </button>
+          )}
+        </>
+      )}
+      {inCall && r?.moved && !r?.split && (
+        <>
+          <span className="grow">
+            <span className="voice-badge">Lobby voice</span> {gv.joined ? `${where}${r.hear?.length ? ": " + names(r.hear) : ""}` : "Moving you to the lobby's voice..."}
+          </span>
+          <button className="btn small" onClick={() => call(lobby.package, { op: "voice_back", on: true })}>
+            Back to {lobby.origin?.name ?? "the voice room"}
+          </button>
+        </>
+      )}
       {inCall && r?.split && (
         <span className="grow">
           <span className="voice-badge">Team voice</span> {gv.joined ? `${where}. You hear ${r.hear?.length ? names(r.hear) : "nobody yet"}.` : "Joining your team's voice..."}
@@ -681,16 +721,36 @@ function HostSettings({ lobby, info, send }: { lobby: Lobby; info?: GameInfo; se
   };
   return (
     <div className="lobby-settings">
-      <label>
-        Lobby
-        <select value={lobby.privacy} onChange={(e) => send({ op: "set_privacy", privacy: e.target.value })}>
-          {PRIVACY.map(([k, v]) => (
-            <option key={k} value={k}>
-              {v}
-            </option>
-          ))}
-        </select>
-      </label>
+      {lobby.join_options?.length ? (
+        <label>
+          Who can join
+          <select className="lobby-join" value={lobby.join} onChange={(e) => send({ op: "set_join", join: e.target.value })}>
+            {lobby.join_options.map((j) => (
+              <option key={j} value={j}>
+                {joinText(j, lobby.origin)}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : (
+        <label>
+          Lobby
+          <select value={lobby.privacy} onChange={(e) => send({ op: "set_privacy", privacy: e.target.value })}>
+            {PRIVACY.map(([k, v]) => (
+              <option key={k} value={k}>
+                {v}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {lobby.origin?.kind === "voice_room" && (
+        <TRow
+          on={!!lobby.settings.move_voice}
+          onChange={(on) => send({ op: "set_setting", key: "move_voice", value: on })}
+          label={`Move players to lobby voice (out of 🔊 ${lobby.origin.name ?? "the voice room"})`}
+        />
+      )}
       {rotations.length > 1 && t?.state !== "running" && (
         <label>
           After each game
@@ -1144,7 +1204,52 @@ export function GameInvites() {
 
 // ---------------------------------------------------------------- from a call
 
-/** "Play a game" in a call, party or voice room: everyone here is invited to a locked lobby. */
+/** Games started from this call or voice room that you may join or watch (its Join buttons). */
+export function RoomLobbies({ channelId }: { channelId: string }) {
+  const enabled = useGames((s) => s.enabled);
+  const bump = useGames((s) => s.roomLobbies);
+  const mine = useGames((s) => s.lobby?.id ?? null);
+  const [list, setList] = useState<LobbyListing[]>([]);
+  useEffect(() => {
+    if (!enabled) return;
+    let live = true;
+    lobbiesFrom(channelId).then((l) => live && setList(l));
+    return () => {
+      live = false;
+    };
+  }, [channelId, bump, mine, enabled]);
+  const shown = list.filter((l) => !l.mine && l.id !== mine && (l.can_join || l.can_watch));
+  if (!shown.length) return null;
+  return (
+    <div className="room-lobbies">
+      {shown.map((l) => {
+        const pid = l.package ?? "";
+        return (
+          <div key={l.id} className="room-lobby" data-lobby={l.id}>
+            <Icon name="gamepad" size={18} />
+            <span className="grow">
+              {l.host_name} is playing {l.game_name ?? gameName(pid, l.game)}
+              <span className="muted small"> · {l.players} of {l.slots_max ?? l.players + l.slots_free} playing</span>
+            </span>
+            {l.can_join && (
+              <button className="btn small" onClick={() => joinLobby(pid, l.id)}>
+                Join
+              </button>
+            )}
+            {l.can_watch && (
+              <button className="btn small secondary" onClick={() => joinLobby(pid, l.id, true)}>
+                Watch
+              </button>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** "Play a game" in a call, party or voice room: a DM or party call pulls everyone in it into the
+ *  lobby; a voice room's people get a Join button (and the host picks who else may join). */
 export function PlayGameButton({ channelId }: { channelId: string }) {
   const { enabled, packages } = useGames();
   const [open, setOpen] = useState(false);

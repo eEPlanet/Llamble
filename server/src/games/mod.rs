@@ -523,8 +523,20 @@ pub async fn invite(State(state): State<Shared>, auth: AuthUser, Json(req): Json
 /// The lobby space in the app (outside the game): the same lobby.
 pub async fn get_lobby(State(state): State<Shared>, auth: AuthUser, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     require_enabled(&state)?;
-    let l = lobby::lobby_for(&id, &auth.id).await.ok_or_else(AppError::not_found)?;
+    let l = lobby::lobby_for(&state, &id, &auth).await.ok_or_else(AppError::not_found)?;
     Ok(Json(l))
+}
+
+#[derive(Deserialize)]
+pub struct LobbiesQ {
+    pub channel: Option<String>,
+}
+
+/// Lobbies you may join or watch, in every game here; `?channel=` only those started from that
+/// call or voice room (its Join buttons).
+pub async fn lobbies(State(state): State<Shared>, auth: AuthUser, Query(q): Query<LobbiesQ>) -> ApiResult<Json<Value>> {
+    require_enabled(&state)?;
+    Ok(Json(json!({ "lobbies": lobby::lobbies_for(&state, &auth, q.channel.as_deref()).await })))
 }
 
 // ---------------------------------------------------------------- licenses

@@ -75,9 +75,15 @@ export type Tournament = {
   current: number | null; next: number | null; champion: string | null; out: string[]; rounds: number;
   standings?: { user: string; name: string; points: number; won: number; lost: number; drawn: number }[];
 };
+/** Where a lobby was started: a DM or party call, a server's voice room, or Games. */
+export type LobbyOrigin = { kind: "dm" | "party" | "voice_room" | "games"; channel: string | null; guild: string | null; name: string | null };
+/** Who may join without an invite: anyone, the server's people, the people in the call or
+ *  voice room it started from, or invited people only. */
+export type JoinRule = "open" | "server" | "call" | "invite";
 export type Lobby = {
   id: string; package: string; game: string; host: string; privacy: string; settings: Record<string, any>; options: Record<string, any>;
-  members: LobbyMember[]; slots_free: number; state: string; you: string; origin: string | null;
+  members: LobbyMember[]; slots_free: number; state: string; you: string; origin: LobbyOrigin | null;
+  join?: JoinRule; join_options?: JoinRule[];
   status?: GameStatus; queue?: string[]; rotation?: string; tournament?: Tournament | null; slots_max?: number;
   /** games with teams: the team boxes, the roles in each, team sizes, and whether names are custom */
   teams?: LobbyTeam[]; roles?: TeamRole[]; team_size?: { min: number; max: number }; team_names?: "custom" | "fixed";
@@ -91,6 +97,9 @@ export type TeamRole = { id: string; name: string; required: boolean; bot: boole
 export type LobbyListing = {
   id: string; game: string; host_name: string; players: number; slots_free: number; privacy: string; settings: Record<string, any>; state: string; options: Record<string, any>;
   status?: GameStatus; slots_max?: number; queue?: number; rotation?: string; tournament?: string | null; can_join?: boolean; can_watch?: boolean;
+  join?: JoinRule; origin?: LobbyOrigin; package?: string;
+  /** from /api/games/lobbies: your own lobby, and the game's name */
+  mine?: boolean; game_name?: string | null;
 };
 export type GameInvite = { lobby: string; package: string; game: string; from: string; from_name: string; at: number };
 type Chat = { from: string; name: string; text: string; spectator: boolean };
@@ -120,9 +129,11 @@ type GS = {
   inviting: boolean;
   /** the game server's standings (real-time games), shown on the lobby page */
   standings: { session: string; rows: Record<string, any>[] } | null;
+  /** bumped when the lobbies started from a call or voice room change (its Join buttons) */
+  roomLobbies: number;
 };
 
-export const useGames = create<GS>(() => ({ enabled: false, packages: [], lobby: null, lists: {}, seat: null, chat: [], invites: [], frame: null, inviting: false, watchEl: null, standings: null }));
+export const useGames = create<GS>(() => ({ enabled: false, packages: [], lobby: null, lists: {}, seat: null, chat: [], invites: [], frame: null, inviting: false, watchEl: null, standings: null, roomLobbies: 0 }));
 
 export function pkg(id: string): GamePackage | undefined {
   return useGames.getState().packages.find((p) => p.id === id);
@@ -182,6 +193,16 @@ export function onGameEvent(t: string, d: any) {
     const inv = { ...d, at: Date.now() } as GameInvite;
     useGames.setState((s) => ({ invites: [inv, ...s.invites.filter((i) => i.lobby !== inv.lobby)].slice(0, 10) }));
     toast(`${d.from_name} invited you to play ${gameName(d.package, d.game)}`);
+    return;
+  }
+  if (t === "GAME_PULLED") {
+    // started from a DM or party call you're in: you're in its lobby already
+    toast(`${d.from_name} started ${gameName(d.package, d.game)}: you're in the lobby`);
+    if (!useGames.getState().frame) openGameHub(d.package);
+    return;
+  }
+  if (t === "GAME_LOBBIES") {
+    useGames.setState((s) => ({ roomLobbies: s.roomLobbies + 1 }));
     return;
   }
   if (t === "GAME_RT") {
@@ -632,9 +653,10 @@ export function closeGame() {
 
 // ---------------------------------------------------------------- starting a game
 
-/** Host a lobby: from Home → Games, a hub, or a call (origin = the call's channel). */
+/** Host a lobby: from Home → Games, a hub, or a call (origin = the call's channel: a DM or
+ *  party call pulls everyone in it into the lobby; a voice room gives its people a Join button). */
 export async function hostLobby(packageId: string, game: string, origin?: string) {
-  const r = await call(packageId, { op: "host", game, ...(origin ? { origin, privacy: "invite" } : {}) });
+  const r = await call(packageId, { op: "host", game, ...(origin ? { origin } : {}) });
   if (r.ok) openGameHub(packageId);
   return r;
 }
@@ -643,6 +665,15 @@ export async function joinLobby(packageId: string, id: string, spectate = false)
   const r = await call(packageId, { op: "join", id, spectate });
   if (r.ok) openGameHub(packageId);
   return r;
+}
+
+/** Lobbies you may join or watch that were started from a call or voice room. */
+export async function lobbiesFrom(channel: string): Promise<LobbyListing[]> {
+  try {
+    return (await api(`/api/games/lobbies?channel=${encodeURIComponent(channel)}`)).lobbies || [];
+  } catch {
+    return [];
+  }
 }
 
 export function leaveLobby() {
