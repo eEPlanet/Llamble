@@ -2,8 +2,11 @@
 // The server holds every lobby. A game running in the frame talks to the app only through
 // postMessage; the app relays its calls to the server and the server's answers (GAME
 // events) back to it. Llamble's own lobby space shows the same lobby from outside the game.
+// Real-time games (llamble-rt/1) also stream rt_input / rt_send to their server over the
+// gateway (game_rt), and get rt_snap / rt_msg back (GAME_RT events), never through the calls.
 import { create } from "zustand";
 import { api, session } from "./api";
+import { sendGateway } from "./gateway";
 import { useStore } from "./store";
 import { toast } from "./ui";
 import { toggleDeafen, toggleMute, useVoice } from "./voice";
@@ -136,6 +139,11 @@ export function onGameEvent(t: string, d: any) {
     toast(`${d.from_name} invited you to play ${gameName(d.package, d.game)}`);
     return;
   }
+  if (t === "GAME_RT") {
+    // a real-time game's snaps and messages: straight to its frame, nothing else keeps them
+    if (frameOpenFor(d.package) && d.msg && typeof d.msg.op === "string") toFrame(d.msg);
+    return;
+  }
   if (t !== "GAME") return;
   const msg = d.msg;
   // the game in the frame gets everything for its package
@@ -187,7 +195,12 @@ export function setFrameWindow(w: Window | null) {
 function toFrame(msg: any) {
   if (!frameWin) return;
   if (!ready) {
+    // held until the game says hello (a real-time game's snaps would pile up: keep the last few)
     queue.push(msg);
+    if (queue.length > 300) {
+      const i = queue.findIndex((m) => m.op === "rt_snap");
+      if (i >= 0) queue.splice(i, 1);
+    }
     return;
   }
   frameWin.postMessage(JSON.stringify(msg), "*");
@@ -234,8 +247,34 @@ window.addEventListener("message", (e) => {
     useGames.setState({ inviting: true });
     return;
   }
+  if (msg.op === "rt_input" || msg.op === "rt_send") {
+    rtOut(f.package, msg);
+    return;
+  }
   call(f.package, msg);
 });
+
+// ---------------------------------------------------------------- real-time games
+
+/** The newest unsent rt_input per session: inputs that arrive before it goes out replace it. */
+const rtPending = new Map<string, { package: string; msg: any }>();
+let rtFlushing = false;
+
+function rtOut(packageId: string, msg: any) {
+  if (msg.op === "rt_send") {
+    // reliable and in order
+    sendGateway("game_rt", { package: packageId, msg });
+    return;
+  }
+  rtPending.set(`${packageId}|${msg.session ?? ""}`, { package: packageId, msg });
+  if (rtFlushing) return;
+  rtFlushing = true;
+  setTimeout(() => {
+    rtFlushing = false;
+    for (const p of rtPending.values()) sendGateway("game_rt", p);
+    rtPending.clear();
+  }, 0);
+}
 
 function introState(packageId: string): { seen: boolean; off: boolean } {
   try {

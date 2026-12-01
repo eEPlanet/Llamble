@@ -420,6 +420,8 @@ async fn session(state: Shared, auth: AuthUser, sock: WebSocket, quiet: bool) {
                                     }
                                 }
                             }
+                            // a real-time game's input and messages (llamble-rt/1), never through the lobby calls
+                            Some("game_rt") => crate::games::rt::from_app(&state, &auth, &v).await,
                             Some("job_chunk") | Some("job_tools") | Some("job_done") | Some("job_error") => crate::bot::job_event(&state, conn_id, &v),
                             _ => {}
                         }

@@ -20,7 +20,7 @@
 //! - Stats and achievements from the referee's outcome are kept per person (stats.rs).
 
 use super::tournament::{self, Tournament};
-use super::{game_of, is_free, referee, stats};
+use super::{game_of, is_free, referee, rt, stats};
 use crate::error::{new_id, now_ms};
 use crate::state::{AuthUser, Shared};
 use once_cell::sync::Lazy;
@@ -174,6 +174,14 @@ struct Lobby {
     round: Vec<(usize, String)>,
     /// when the tournament's next match starts (the ticker starts it)
     match_due: Option<i64>,
+    /// a real-time game (dedicated server): its settings. The match id is `table`.
+    rt: Option<rt::Conf>,
+    /// this lobby keeps the game's server warm (warm: on_lobby)
+    held: bool,
+    /// moments the game server pointed out (for the spectator feed), newest last
+    highlights: Vec<Value>,
+    /// people told they're playing this match (start with their slot)
+    seated: HashSet<String>,
 }
 
 struct Wait {
@@ -261,6 +269,11 @@ impl Lobby {
         self.tournament.as_ref().map(|t| t.running()).unwrap_or(false)
     }
 
+    /// Real-time games with join_in_progress seat people into free slots mid-match.
+    fn late_join(&self) -> bool {
+        self.rt.as_ref().map(|c| c.join_in_progress).unwrap_or(false) && !self.tournament_on()
+    }
+
     /// The queue is everyone who isn't playing, spectating or sitting out, in order (new
     /// people at the back). During a tournament the bracket decides instead.
     fn normalize_queue(&mut self) {
@@ -279,7 +292,7 @@ impl Lobby {
 
     /// Free slots go to the front of the queue (people with a seat; the rest wait for one).
     fn fill_from_queue(&mut self, max: usize) {
-        if self.state == "playing" || self.tournament_on() {
+        if (self.state == "playing" && !self.late_join()) || self.tournament_on() {
             return;
         }
         while let Some(s) = self.free_slot(max) {
@@ -345,16 +358,45 @@ async fn manifest(state: &Shared, l: &Lobby) -> Value {
 }
 
 async fn push_lobby(state: &Shared, l: &mut Lobby) {
+    push_only(state, l).await;
+    rt_sync(l);
+    // a real-time game seated someone mid-match (join_in_progress): they start playing
+    if l.rt.is_some() && l.state == "playing" {
+        let new: Vec<String> = l.members.iter().filter(|x| x.human() && !x.spectator && x.slot.is_some() && !l.seated.contains(&x.user)).map(|x| x.user.clone()).collect();
+        for u in new {
+            l.seated.insert(u.clone());
+            send_start(state, l, &u).await;
+        }
+    }
+}
+
+/// Everyone gets the lobby (no change to the game server's conns).
+async fn push_only(state: &Shared, l: &mut Lobby) {
     l.v += 1;
     let m = manifest(state, l).await;
     let max = slots_max(&m, &l.game);
     l.normalize_queue();
-    if l.state != "playing" {
+    if l.state != "playing" || l.late_join() {
         l.fill_from_queue(max);
     }
     for mem in l.members.iter().filter(|m| m.human()) {
         send(state, &mem.user, &l.package, json!({ "op": "lobby", "lobby": l.json(&mem.user, max) }));
     }
+}
+
+/// The real-time match's conns follow the lobby: everyone in it is a conn (players with their
+/// slot, everyone else watching), away people are away. After a match (not a pre-game world)
+/// slots stay as they were until the next one.
+fn rt_sync(l: &Lobby) {
+    let (Some(c), Some(t)) = (&l.rt, &l.table) else { return };
+    let delay = l.settings.get("delay_s").and_then(|v| v.as_i64()).unwrap_or(0);
+    let want: Vec<(String, String, Option<usize>, bool)> = l
+        .members
+        .iter()
+        .filter(|m| m.human())
+        .map(|m| (m.user.clone(), m.name.clone(), if m.spectator { None } else { m.slot }, m.offline_since.is_some()))
+        .collect();
+    rt::sync(t, delay, &want, l.state != "playing" && !c.lobby_world);
 }
 
 // ---------------------------------------------------------------- seats
@@ -556,8 +598,12 @@ async fn remove_member(state: &Shared, g: &mut Games, uid: &str, reason: Option<
         return;
     };
     let gone = l.members.remove(idx);
-    // a player leaving a game in progress resigns it
-    if l.state == "playing" {
+    // a player leaving a game in progress resigns it (a real-time game's server just hears
+    // that they left)
+    if let (Some(t), true) = (&l.table, l.rt.is_some()) {
+        rt::leave(t, uid, if reason.is_some() { "kicked" } else { "left" });
+    }
+    if l.state == "playing" && l.rt.is_none() {
         if let (Some(slot), Some(table)) = (gone.slot, l.table.clone()) {
             if let Ok(r) = referee::get(state, &l.package, &l.version).await {
                 let resp = r.call(json!({ "op": "apply", "table": table, "seat": slot, "action": { "type": "resign" }, "with_views": true })).await;
@@ -574,9 +620,14 @@ async fn remove_member(state: &Shared, g: &mut Games, uid: &str, reason: Option<
     if l.humans().next().is_none() {
         // last person out: the lobby closes
         if let Some(t) = &l.table {
-            if let Ok(r) = referee::get(state, &l.package, &l.version).await {
+            if l.rt.is_some() {
+                rt::close(t);
+            } else if let Ok(r) = referee::get(state, &l.package, &l.version).await {
                 r.call(json!({ "op": "close", "table": t })).await;
             }
+        }
+        if l.held {
+            rt::unhold(&l.package, &l.version);
         }
     } else {
         if l.host == uid {
@@ -619,7 +670,7 @@ async fn add_member(state: &Shared, g: &mut Games, l_id: &str, uid: &str, specta
     let name = display_name(state, uid).await;
     let l = g.lobbies.get_mut(l_id).unwrap();
     let max = slots_max(&m, &game);
-    let slot = if !spectator && seat.is_some() && l.state != "playing" { l.free_slot(max) } else { None };
+    let slot = if !spectator && seat.is_some() && (l.state != "playing" || l.late_join()) { l.free_slot(max) } else { None };
     let waiting = !spectator && seat.is_none();
     let slot = if in_tournament { None } else { slot };
     l.members.push(Member {
@@ -632,7 +683,7 @@ async fn add_member(state: &Shared, g: &mut Games, l_id: &str, uid: &str, specta
     }
     let l = g.lobbies.get_mut(l_id).unwrap();
     push_lobby(state, l).await;
-    if l.state == "playing" {
+    if l.state == "playing" && !l.seated.contains(uid) {
         send_start(state, l, uid).await;
     }
     Ok(())
@@ -858,16 +909,31 @@ async fn start_match(state: &Shared, l: &mut Lobby) {
     }
 }
 
+/// The start message for a member: their slot (none when watching), everyone's names, and
+/// for a real-time game the rates the game paces itself by.
+fn start_msg(l: &Lobby, mem: &Member, max: usize) -> Value {
+    let names: Vec<String> = (0..max).map(|s| l.at(s).map(|x| x.name.clone()).unwrap_or_default()).collect();
+    let slot = if mem.spectator { None } else { mem.slot };
+    let mut msg = json!({
+        "op": "start", "session": l.table, "slot": slot, "here": slot.map(|s| vec![s]).unwrap_or_default(),
+        "slots": names, "options": l.options,
+    });
+    if let Some(c) = &l.rt {
+        msg["rt"] = json!({ "input_hz": c.input_hz, "snap_hz": c.snap_hz });
+    }
+    msg
+}
+
 async fn send_start(state: &Shared, l: &Lobby, uid: &str) {
     let Some(mem) = l.member(uid) else { return };
     let m = manifest(state, l).await;
     let max = slots_max(&m, &l.game);
-    let names: Vec<String> = (0..max).map(|s| l.at(s).map(|x| x.name.clone()).unwrap_or_default()).collect();
     let slot = if mem.spectator { None } else { mem.slot };
-    send(state, uid, &l.package, json!({
-        "op": "start", "session": l.table, "slot": slot, "here": slot.map(|s| vec![s]).unwrap_or_default(),
-        "slots": names, "options": l.options,
-    }));
+    send(state, uid, &l.package, start_msg(l, mem, max));
+    // a real-time game's state comes from its server (snaps), never views
+    if l.rt.is_some() {
+        return;
+    }
     // and where things stand now
     if let (Some(t), Ok(r)) = (&l.table, referee::get(state, &l.package, &l.version).await) {
         let fl = watch_modes(state, l).await;
@@ -896,6 +962,9 @@ async fn start_game(state: &Shared, l: &mut Lobby) -> CallResult {
     }
     if l.members.iter().any(|x| x.slot.is_some() && x.human() && !x.ready && x.user != l.host) {
         return Err(err("not_ready", "Not everyone is ready"));
+    }
+    if let Some(c) = l.rt.clone() {
+        return start_rt(state, l, &m, &c).await;
     }
     let r = referee::get(state, &l.package, &l.version).await.map_err(|e| err("referee", &e))?;
     if let Some(old) = l.table.take() {
@@ -932,6 +1001,178 @@ async fn start_game(state: &Shared, l: &mut Lobby) -> CallResult {
     }
     distribute(state, l, &resp).await;
     Ok(())
+}
+
+/// Who plays in which slot, for the game server: `[{slot, name, bot?, level?}]`.
+fn rt_slots(l: &Lobby, max: usize) -> Value {
+    let v: Vec<Value> = (0..max)
+        .filter_map(|s| l.at(s))
+        .map(|x| {
+            let mut o = json!({ "slot": x.slot, "name": x.name });
+            if let Some(lv) = x.bot {
+                o["bot"] = json!(true);
+                o["level"] = json!(lv);
+            }
+            o
+        })
+        .collect();
+    json!(v)
+}
+
+/// What the game server needs to know about watching.
+fn rt_settings(l: &Lobby) -> Value {
+    let g = |k: &str| l.settings.get(k).cloned().unwrap_or(Value::Null);
+    json!({ "spectators": g("spectators"), "free_look": g("free_look"), "delay_s": g("delay_s"), "spectate_modes": g("spectate_modes") })
+}
+
+/// Start (or rematch) a real-time game: a new match on the game server (`create` with the
+/// exact slots), or `begin` in the lobby's pre-game world.
+async fn start_rt(state: &Shared, l: &mut Lobby, m: &Value, c: &rt::Conf) -> CallResult {
+    let max = slots_max(m, &l.game);
+    let slots = rt_slots(l, max);
+    let world = c.lobby_world && l.table.as_deref().map(rt::exists).unwrap_or(false);
+    if world {
+        rt::begin(l.table.as_deref().unwrap(), slots).await?;
+    } else {
+        if let Some(old) = l.table.take() {
+            rt::close(&old);
+        }
+        let p = rt::proc_for(state, &l.package, &l.version, true).await?;
+        let mid = new_id();
+        let phase = if c.lobby_world { Some("lobby") } else { None };
+        rt::create(&p, &mid, c, &l.game, referee_options(&l.options), rt_settings(l), slots.clone(), phase).await?;
+        l.table = Some(mid.clone());
+        if c.lobby_world {
+            // (the world was gone) everyone joins it, then it begins
+            rt_sync(l);
+            rt::begin(&mid, slots).await?;
+        }
+    }
+    l.session_n += 1;
+    l.state = "playing".into();
+    l.round = l.members.iter().filter(|x| x.human() && !x.spectator).filter_map(|x| x.slot.map(|s| (s, x.user.clone()))).collect();
+    l.seated = l.round.iter().map(|(_, u)| u.clone()).collect();
+    l.match_due = None;
+    l.delayed.clear();
+    push_only(state, l).await;
+    for x in l.members.iter().filter(|x| x.human()) {
+        send(state, &x.user, &l.package, start_msg(l, x, max));
+    }
+    // the conns join after everyone knows the game started (their first snap follows)
+    rt_sync(l);
+    Ok(())
+}
+
+/// Something from a real-time game's server for its lobby.
+pub async fn rt_event(state: &Shared, ev: rt::Ev) {
+    let mid = match &ev {
+        rt::Ev::Ended { m, .. } | rt::Ev::Status { m, .. } | rt::Ev::Highlight { m, .. } | rt::Ev::Aborted { m } | rt::Ev::Kick { m, .. } => m.clone(),
+    };
+    let mut g = G.lock().await;
+    let Some(lid) = g.lobbies.values().find(|l| l.rt.is_some() && l.table.as_deref() == Some(mid.as_str())).map(|l| l.id.clone()) else { return };
+    match ev {
+        rt::Ev::Kick { user, .. } => {
+            remove_member(state, &mut g, &user, Some(("", "Removed for sending too much game data"))).await;
+        }
+        rt::Ev::Ended { outcome, .. } => {
+            let l = g.lobbies.get_mut(&lid).unwrap();
+            rt_ended(state, l, outcome).await;
+        }
+        rt::Ev::Aborted { .. } => {
+            let l = g.lobbies.get_mut(&lid).unwrap();
+            rt_ended(state, l, json!({ "aborted": "server_stopped" })).await;
+            // the next Start begins on a fresh server
+            l.table = None;
+        }
+        rt::Ev::Status { status, .. } => {
+            let l = g.lobbies.get_mut(&lid).unwrap();
+            if let Ok(st) = clean_status(&status) {
+                if l.status != st {
+                    l.status = st;
+                    push_lobby(state, l).await;
+                }
+            }
+        }
+        rt::Ev::Highlight { slot, kind, weight, .. } => {
+            let l = g.lobbies.get_mut(&lid).unwrap();
+            let h = json!({ "op": "highlight", "session": mid, "slot": slot, "kind": kind, "weight": weight, "at": now_ms() });
+            l.highlights.push(h.clone());
+            if l.highlights.len() > 50 {
+                l.highlights.remove(0);
+            }
+            // for the spectators (the feed follows these later), with their delay
+            let delay = l.settings.get("delay_s").and_then(|v| v.as_i64()).unwrap_or(0);
+            let now = now_ms();
+            let watchers: Vec<String> = l.members.iter().filter(|x| x.human() && (x.spectator || x.slot.is_none())).map(|x| x.user.clone()).collect();
+            for u in watchers {
+                if delay > 0 {
+                    l.delayed.push((now + delay * 1000, u, h.clone()));
+                } else {
+                    send(state, &u, &l.package, h.clone());
+                }
+            }
+        }
+    }
+}
+
+/// A real-time match ended (or its server stopped): the lobby goes to ended. A clean outcome
+/// counts (stats, the bracket, the rotation); an aborted one records nothing.
+async fn rt_ended(state: &Shared, l: &mut Lobby, outcome: Value) {
+    if l.state != "playing" {
+        return;
+    }
+    l.state = "ended".into();
+    for x in l.members.iter().filter(|x| x.human()) {
+        send(state, &x.user, &l.package, json!({ "op": "ended", "session": l.table, "outcome": outcome }));
+    }
+    if outcome.get("aborted").is_some() {
+        l.round.clear();
+        if l.tournament_on() {
+            // the same match again after the pause
+            l.match_due = Some(now_ms() + match_pause_ms());
+        }
+    } else {
+        // the players are the ones in a slot now (late joiners count, people who left don't)
+        l.round = l.members.iter().filter(|x| x.human() && !x.spectator).filter_map(|x| x.slot.map(|s| (s, x.user.clone()))).collect();
+        round_over(state, l, &outcome).await;
+    }
+    l.seated.clear();
+    push_lobby(state, l).await;
+}
+
+/// A lobby for a game with a pre-game world: its match starts as the lobby opens.
+async fn open_world(state: Shared, lid: String) {
+    let info = {
+        let g = G.lock().await;
+        g.lobbies.get(&lid).and_then(|l| l.rt.clone().map(|c| (l.package.clone(), l.version.clone(), l.game.clone(), referee_options(&l.options), rt_settings(l), c)))
+    };
+    let Some((package, version, game, options, settings, c)) = info else { return };
+    let p = match rt::proc_for(&state, &package, &version, true).await {
+        Ok(p) => p,
+        Err((_, e)) => {
+            tracing::warn!("pre-game world for {package} didn't open: {e}");
+            return;
+        }
+    };
+    let mid = new_id();
+    let slots = {
+        let g = G.lock().await;
+        let Some(l) = g.lobbies.get(&lid) else { return };
+        let m = manifest(&state, l).await;
+        rt_slots(l, slots_max(&m, &l.game))
+    };
+    if let Err((_, e)) = rt::create(&p, &mid, &c, &game, options, settings, slots, Some("lobby")).await {
+        tracing::warn!("pre-game world for {package} didn't open: {e}");
+        return;
+    }
+    let mut g = G.lock().await;
+    match g.lobbies.get_mut(&lid) {
+        Some(l) if l.table.is_none() => {
+            l.table = Some(mid);
+            push_lobby(&state, l).await;
+        }
+        _ => rt::close(&mid),
+    }
 }
 
 fn bot_pause_ms() -> u64 {
@@ -991,6 +1232,10 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
                 send(state, uid, package, json!({ "op": "lobby", "lobby": l.json(uid, max) }));
                 if l.state == "playing" {
                     send_start(state, l, uid).await;
+                }
+                // a (re)loaded real-time game starts from a full snap: join again
+                if let (Some(_), Some(t)) = (&l.rt, &l.table) {
+                    rt::rejoin(t, uid);
                 }
             }
             return Ok(());
@@ -1075,12 +1320,25 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
             }
             let id = new_id();
             let name = display_name(state, uid).await;
+            let rtc = rt::conf_for(&m, &game);
+            if rtc.is_some() && rt::disabled(package) {
+                return Err(err("server_off", "This game's server is stopped. An admin can turn it back on in Settings → Games."));
+            }
+            let held = rtc.as_ref().map(|c| c.warm_on_lobby).unwrap_or(false);
+            let world = rtc.as_ref().map(|c| c.lobby_world).unwrap_or(false);
             let l = Lobby {
                 id: id.clone(), package: package.to_string(), version: version.clone(), game: game.clone(), host: uid.to_string(), privacy, settings, options,
                 members: vec![Member { user: uid.to_string(), name: name.clone(), slot: Some(0), spectator: false, ready: true, bot: None, seat: Some(seat), waiting: false, offline_since: None, joined: now_ms(), watch: json!("public"), kick_votes: HashSet::new(), sit_out: false }],
                 invited: invited.clone(), state: "open".into(), table: None, session_n: 0, v: 0, origin, delayed: vec![], to_act: vec![], bot_due: None,
                 status: Value::Null, queue: vec![], rotation: "hold".into(), tournament: None, round: vec![], match_due: None,
+                rt: rtc, held, highlights: vec![], seated: HashSet::new(),
             };
+            if held {
+                rt::hold(state, package, &version);
+            }
+            if world {
+                tokio::spawn(open_world(state.clone(), id.clone()));
+            }
             g.lobbies.insert(id.clone(), l);
             g.by_user.insert(uid.to_string(), id.clone());
             let l = g.lobbies.get_mut(&id).unwrap();
@@ -1098,6 +1356,9 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
                 return Ok(());
             }
             let invited = l.invited.contains(uid);
+            if auth.is_kid && !game_of(&m, &l.game).map(|g| g["kids_ok"].as_bool().unwrap_or(false)).unwrap_or(false) {
+                return Err(err("not_for_kids", "This game isn't available"));
+            }
             if (l.privacy != "open" || auth.is_kid) && !invited {
                 return Err(err("invite_only", "This lobby is invite only"));
             }
@@ -1140,7 +1401,9 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
             let (taken, playing, spectating, has_seat) = {
                 let l = &g.lobbies[&id];
                 let me = l.member(uid).unwrap();
-                (l.at(s).is_some(), l.state == "playing", me.spectator, me.seat.is_some())
+                // join_in_progress: someone without a slot may take a free one mid-match
+                let late_ok = l.late_join() && (me.slot.is_none() || me.spectator);
+                (l.at(s).is_some(), l.state == "playing" && !late_ok, me.spectator, me.seat.is_some())
             };
             if g.lobbies[&id].tournament_on() {
                 return Err(err("tournament_on", "The tournament decides who plays"));
@@ -1240,6 +1503,9 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
             let l = g.lobbies.get_mut(&id).unwrap();
             if l.state != "playing" {
                 return Err(err("not_playing", "The game hasn't started"));
+            }
+            if l.rt.is_some() {
+                return Err(err("realtime", "This game sends rt_input and rt_send"));
             }
             let me = l.member(uid).cloned().unwrap();
             let slot = me.slot.filter(|_| !me.spectator).ok_or(err("watching", "You're watching this game"))?;
@@ -1596,6 +1862,12 @@ pub async fn close_package(state: &Shared, package: &str) {
     let ids: Vec<String> = g.lobbies.values().filter(|l| l.package == package).map(|l| l.id.clone()).collect();
     for id in ids {
         if let Some(l) = g.lobbies.remove(&id) {
+            if let (Some(t), true) = (&l.table, l.rt.is_some()) {
+                rt::close(t);
+            }
+            if l.held {
+                rt::unhold(&l.package, &l.version);
+            }
             for m in l.members.iter().filter(|m| m.human()) {
                 g.by_user.remove(&m.user);
                 send(state, &m.user, package, json!({ "op": "kicked", "by": "", "reason": "The game was removed from this instance" }));
@@ -1635,6 +1907,14 @@ pub async fn on_online(state: &Shared, uid: &str) {
 }
 
 pub fn start_ticker(state: Shared) {
+    if let Some(mut rx) = rt::EVENTS.1.lock().unwrap().take() {
+        let st = state.clone();
+        tokio::spawn(async move {
+            while let Some(ev) = rx.recv().await {
+                rt_event(&st, ev).await;
+            }
+        });
+    }
     if let Some(mut rx) = referee::EVENTS.1.lock().unwrap().take() {
         let st = state.clone();
         tokio::spawn(async move {

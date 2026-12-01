@@ -1009,6 +1009,7 @@ export function GamesAdmin() {
             </div>
           ))}
           <OfferedSeats />
+          <RunningServers />
           <h3>Installed games</h3>
           {packages.length === 0 && <p className="muted small">None yet. Add them from Home → Games → Get games.</p>}
           {packages.map((p) => (
@@ -1047,6 +1048,89 @@ export async function installFromStore(slug: string) {
     toast(e.message, "error");
     return false;
   }
+}
+
+const ago = (t: number) => {
+  const s = Math.max(0, Math.round((Date.now() - t) / 1000));
+  return s < 60 ? `${s} s ago` : s < 3600 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago`;
+};
+
+/** Running game servers: each game's server processes (real-time servers and referees), what
+ * they hold, memory, crashes and their recent log, with a switch to stop a game's servers. */
+function RunningServers() {
+  const [r, setR] = useState<any>(null);
+  const [open, setOpen] = useState<Record<string, boolean>>({});
+  const load = () => api("/api/games/servers").then(setR).catch(() => setR(null));
+  useEffect(() => {
+    load();
+    const t = setInterval(load, 3000);
+    return () => clearInterval(t);
+  }, []);
+  if (!r || !r.packages.length) return null;
+  const toggle = async (id: string, on: boolean) => {
+    try {
+      await api(`/api/games/servers/${encodeURIComponent(id)}`, { body: { on } });
+      load();
+    } catch (e: any) {
+      toast(e.message, "error");
+    }
+  };
+  return (
+    <>
+      <h3>Running game servers</h3>
+      <p className="muted small">Each game runs its own server here. Turning one off ends the games on it until you turn it back on.</p>
+      {r.packages.map((p: any) => {
+        const procs = r.servers.filter((s: any) => s.package === p.id);
+        return (
+          <div key={p.id} className="perm-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 6 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+              <span className="grow">
+                {p.name || p.id}{" "}
+                <span className="muted small">
+                  {p.version} · {p.kind === "dedicated" ? "real-time server" : "referee"}
+                  {!p.on && ` · stopped${p.off_reason ? `: ${p.off_reason}` : ""}`}
+                  {p.last_crash && ` · last crash ${ago(p.last_crash)}`}
+                </span>
+              </span>
+              <Toggle on={p.on} onChange={(on) => toggle(p.id, on)} />
+            </div>
+            {procs.length === 0 && <span className="muted small">Not running</span>}
+            {procs.map((s: any, i: number) => {
+              const k = `${p.id}:${s.process ?? s.pid ?? i}`;
+              const holds = s.kind === "dedicated" ? `${s.matches.length} of ${s.capacity} matches` : `${s.tables} tables`;
+              return (
+                <div key={k} className="muted small">
+                  {s.kind === "dedicated" ? `Process ${s.process}` : "Referee"}
+                  {s.pid ? ` (pid ${s.pid})` : ""} · {holds}
+                  {s.kind === "dedicated" && s.matches.length > 0 && ` · ${s.matches.reduce((n: number, m: any) => n + m.conns, 0)} connected`}
+                  {s.memory_kb != null && ` · ${Math.round(s.memory_kb / 1024)} MB`}
+                  {s.started && ` · started ${ago(s.started)}`}
+                  {s.stopping && " · stopping"}
+                  {s.stderr && s.stderr.length > 0 && (
+                    <>
+                      {" · "}
+                      <button className="link-btn small" onClick={() => setOpen({ ...open, [k]: !open[k] })}>
+                        {open[k] ? "Hide log" : "Log"}
+                      </button>
+                      {open[k] && <pre className="cmd">{s.stderr.slice(-60).join("\n")}</pre>}
+                    </>
+                  )}
+                </div>
+              );
+            })}
+            {p.crash_stderr?.length > 0 && (
+              <div className="muted small">
+                <button className="link-btn small" onClick={() => setOpen({ ...open, [p.id + ":crash"]: !open[p.id + ":crash"] })}>
+                  {open[p.id + ":crash"] ? "Hide the last crash's log" : "The last crash's log"}
+                </button>
+                {open[p.id + ":crash"] && <pre className="cmd">{p.crash_stderr.join("\n")}</pre>}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </>
+  );
 }
 
 /** Seat packs members offered to this Llamble: accept them (or not). */

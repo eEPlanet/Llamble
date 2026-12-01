@@ -357,7 +357,7 @@ export function onEvent(l: Listener) {
 // ---------- gateway events ----------
 
 export function handleEvent(t: string, d: any) {
-  if (t === "GAME" || t === "GAME_INVITE" || t === "GAMES_UPDATE" || t === "GAME_SUGGESTION") {
+  if (t === "GAME" || t === "GAME_RT" || t === "GAME_INVITE" || t === "GAMES_UPDATE" || t === "GAME_SUGGESTION") {
     import("./gamehub").then((m) => m.onGameEvent(t, d));
     return;
   }

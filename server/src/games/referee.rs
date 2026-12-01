@@ -25,6 +25,11 @@ pub struct Referee {
     next: AtomicU64,
     _child: Mutex<Child>,
     alive: Arc<std::sync::atomic::AtomicBool>,
+    pid: Option<u32>,
+    /// open tables (an idle referee with none stops)
+    tables: std::sync::Mutex<std::collections::HashSet<String>>,
+    last_used: std::sync::atomic::AtomicI64,
+    idle_s: i64,
 }
 
 /// package key ("id@version") -> running referee
@@ -49,6 +54,9 @@ pub async fn get(state: &Shared, id: &str, version: &str) -> Result<Arc<Referee>
         if r.alive.load(Ordering::Relaxed) {
             return Ok(r.clone());
         }
+    }
+    if super::rt::disabled(id) {
+        return Err("This game's server is stopped. An admin can turn it back on in Settings → Games.".into());
     }
     let _g = STARTING.lock().await;
     if let Some(r) = RUNNING.get(&k) {
@@ -75,7 +83,11 @@ pub async fn get(state: &Shared, id: &str, version: &str) -> Result<Arc<Referee>
     let stdout = child.stdout.take().ok_or("no stdout")?;
     let pending: Arc<std::sync::Mutex<HashMap<u64, oneshot::Sender<Value>>>> = Default::default();
     let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
-    let r = Arc::new(Referee { stdin: Mutex::new(stdin), pending: pending.clone(), next: AtomicU64::new(1), _child: Mutex::new(child), alive: alive.clone() });
+    let pid = child.id();
+    let r = Arc::new(Referee {
+        stdin: Mutex::new(stdin), pending: pending.clone(), next: AtomicU64::new(1), _child: Mutex::new(child), alive: alive.clone(), pid,
+        tables: Default::default(), last_used: std::sync::atomic::AtomicI64::new(crate::error::now_ms()), idle_s: super::rt::idle_s(&manifest),
+    });
     RUNNING.insert(k.clone(), r.clone());
     let pkg = (id.to_string(), version.to_string());
     tokio::spawn(async move {
@@ -105,7 +117,25 @@ pub async fn get(state: &Shared, id: &str, version: &str) -> Result<Arc<Referee>
 
 impl Referee {
     /// One request; the response (with "ok").
-    pub async fn call(&self, mut req: Value) -> Value {
+    pub async fn call(&self, req: Value) -> Value {
+        self.last_used.store(crate::error::now_ms(), Ordering::Relaxed);
+        let op = req["op"].as_str().unwrap_or("").to_string();
+        let table = req["table"].as_str().unwrap_or("").to_string();
+        let resp = self.call_raw(req).await;
+        match op.as_str() {
+            "create" | "load" if resp["ok"].as_bool() == Some(true) => {
+                self.tables.lock().unwrap().insert(table);
+            }
+            "close" => {
+                self.tables.lock().unwrap().remove(&table);
+            }
+            _ => {}
+        }
+        self.last_used.store(crate::error::now_ms(), Ordering::Relaxed);
+        resp
+    }
+
+    async fn call_raw(&self, mut req: Value) -> Value {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         req["id"] = json!(id);
         let (tx, rx) = oneshot::channel();
@@ -131,4 +161,34 @@ impl Referee {
 /// Stop a package's referee (uninstall).
 pub fn stop(id: &str, version: &str) {
     RUNNING.remove(&key(id, version));
+}
+
+/// Stop every version's referee of a package (an admin's switch).
+pub fn stop_package(id: &str) {
+    let prefix = format!("{id}@");
+    RUNNING.retain(|k, _| !k.starts_with(&prefix));
+}
+
+/// Running referees, for admins: (package, version, pid, open tables).
+pub fn running() -> Vec<(String, String, Option<u32>, usize)> {
+    RUNNING
+        .iter()
+        .filter(|r| r.alive.load(Ordering::Relaxed))
+        .map(|r| {
+            let (id, v) = r.key().rsplit_once('@').unwrap_or((r.key(), ""));
+            (id.to_string(), v.to_string(), r.pid, r.tables.lock().unwrap().len())
+        })
+        .collect()
+}
+
+/// Referees with no tables for their idle time stop (the next game starts them again).
+pub async fn idle_sweep(_state: &Shared) {
+    let now = crate::error::now_ms();
+    RUNNING.retain(|k, r| {
+        let idle = r.tables.lock().unwrap().is_empty() && now - r.last_used.load(Ordering::Relaxed) >= r.idle_s * 1000;
+        if idle {
+            tracing::info!("referee {k} idle: stopping");
+        }
+        !idle
+    });
 }

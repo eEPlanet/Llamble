@@ -8,6 +8,7 @@
 
 pub mod lobby;
 pub mod referee;
+pub mod rt;
 pub mod stats;
 pub mod store;
 pub mod tournament;
@@ -75,6 +76,7 @@ CREATE TABLE IF NOT EXISTS game_suggestions (
     .await;
     let _ = sqlx::query("ALTER TABLE game_licenses ADD COLUMN min_seats INTEGER NOT NULL DEFAULT 1").execute(&state.db).await;
     stats::init(state).await;
+    rt::init(state).await;
     lobby::start_ticker(state.clone());
 }
 
@@ -268,6 +270,7 @@ pub async fn uninstall(State(state): State<Shared>, auth: AuthUser, Path(id): Pa
     let versions: Vec<String> = sqlx::query_scalar("SELECT version FROM game_packages WHERE id = ?").bind(&id).fetch_all(&state.db).await?;
     sqlx::query("DELETE FROM game_packages WHERE id = ?").bind(&id).execute(&state.db).await?;
     lobby::close_package(&state, &id).await;
+    rt::stop_package(&id);
     for v in versions {
         referee::stop(&id, &v);
         MANIFESTS.remove(&referee::key(&id, &v));
@@ -535,4 +538,28 @@ pub async fn lend(State(state): State<Shared>, auth: AuthUser, Path(id): Path<St
     }
     lobby::seats_changed(&state, &package).await;
     Ok(Json(json!({ "ok": true, "lent": next })))
+}
+
+// ---------------------------------------------------------------- running game servers
+
+/// Settings → Games on this Llamble → Running game servers (staff who manage games).
+pub async fn servers(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json<Value>> {
+    if !manager(&state, &auth) {
+        return Err(AppError::forbidden());
+    }
+    Ok(Json(rt::servers(&state).await))
+}
+
+#[derive(Deserialize)]
+pub struct ServerOnReq {
+    pub on: bool,
+}
+
+/// The switch for a package's servers: off stops them (games in progress end) until it's on again.
+pub async fn server_switch(State(state): State<Shared>, auth: AuthUser, Path(id): Path<String>, Json(r): Json<ServerOnReq>) -> ApiResult<Json<Value>> {
+    if !manager(&state, &auth) {
+        return Err(AppError::forbidden());
+    }
+    rt::set_on(&state, &id, r.on).await;
+    Ok(Json(json!({ "ok": true, "on": r.on })))
 }
