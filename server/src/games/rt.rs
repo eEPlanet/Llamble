@@ -225,7 +225,10 @@ pub fn spawn_isolated(make: impl Fn() -> tokio::process::Command) -> std::io::Re
         }
     }
     let _ = (known, off);
-    Ok((make().spawn()?, false))
+    // (not Linux, or turned off): runs with the network; admins are told
+    let c = make().spawn()?;
+    *NETNS.lock().unwrap() = Some(false);
+    Ok((c, false))
 }
 
 pub fn key(id: &str, version: &str) -> String {
