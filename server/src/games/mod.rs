@@ -679,6 +679,34 @@ pub async fn server_switch(State(state): State<Shared>, auth: AuthUser, Path(id)
     Ok(Json(json!({ "ok": true, "on": r.on })))
 }
 
+/// The live readout of every running real-time match (round trips, rates in and out, drops),
+/// and this computer's CPUs and load.
+pub async fn server_readout(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json<Value>> {
+    if !manager(&state, &auth) {
+        return Err(AppError::forbidden());
+    }
+    Ok(Json(rt::readout()))
+}
+
+#[derive(Deserialize)]
+pub struct RatesReq {
+    pub game: String,
+    /// null: the game's recommended tick rate
+    #[serde(default)]
+    pub tick_hz: Option<u32>,
+    #[serde(default)]
+    pub auto: bool,
+}
+
+/// A real-time game's tick rate here (within the game's range) and auto (step down when the
+/// server keeps falling behind). New matches (and pre-game worlds at Start) use it.
+pub async fn server_rates(State(state): State<Shared>, auth: AuthUser, Path(id): Path<String>, Json(r): Json<RatesReq>) -> ApiResult<Json<Value>> {
+    if !manager(&state, &auth) {
+        return Err(AppError::forbidden());
+    }
+    rt::set_rates(&state, &id, &r.game, r.tick_hz, r.auto).await.map(Json).map_err(AppError::bad)
+}
+
 /// A package's game server log lines, for staff (kept 7 days).
 pub async fn server_logs(State(state): State<Shared>, auth: AuthUser, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     if !manager(&state, &auth) {

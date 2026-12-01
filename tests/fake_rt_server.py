@@ -18,7 +18,14 @@
 # the network: answers "net:open" or "net:blocked"), "ignore_stop" (the next stop gets no ended),
 # "big" (a binary snap over 16 KB), "full" (a binary full snap). Stop ends the match with
 # reason "stopped". Blobs are shared by their kind (all, team or none). {"info": true} also
-# shows create's teams and slots, each join's team and role, and the blobs heard about.
+# shows create's teams, slots and rates, each join's team and role, the blobs heard about and
+# the rates ops received.
+#
+# Rates and netcode (no pacing in Llamble): {"fast": {hz, n, stream}} sends n snaps to the
+# sender at hz; {"burst": {n, stream}} n snaps at once; {"flood": {n, streams, size, to?}}
+# binary snaps of `size` bytes on several streams at 100 rounds a second to a conn (default the
+# sender), then a reliable "flood-done"; {"perf": {...}} a perf event for the match;
+# {"ask": "events"} the one-shot events, the input count and the last d per stream.
 import base64, json, os, socket, sys, threading, time
 
 lock = threading.RLock()
@@ -38,7 +45,7 @@ def log(s):
 
 
 def h(conn):
-    return history.setdefault(conn, {"joins": [], "leaves": [], "inputs": [], "teams": [], "bin": {}, "last": {}})
+    return history.setdefault(conn, {"joins": [], "leaves": [], "inputs": [], "teams": [], "bin": {}, "last": {}, "events": {}, "count": {}, "lastd": {}, "bin_events": {}})
 
 
 def b64(b):
@@ -89,7 +96,8 @@ def handle(r):
         nm = {"game": r["game"], "options": r.get("options") or {}, "settings": r.get("settings") or {}, "conns": {}, "tick": 0,
               "phase": r.get("phase") or "play", "over": False, "steps": {}, "world": r.get("phase") == "lobby"}
         set_slots(nm, r.get("slots") or [])
-        nm["create"] = {"teams": r.get("teams"), "slots": r.get("slots")}
+        nm["create"] = {"teams": r.get("teams"), "slots": r.get("slots"), "tick_hz": r.get("tick_hz"), "snap_hz": r.get("snap_hz"), "input_hz": r.get("input_hz")}
+        nm["rates"] = []
         nm["blobs"] = []
         matches[mid] = nm
         log("create %s %s" % (mid, nm["phase"]))
@@ -100,6 +108,7 @@ def handle(r):
             out({"id": rid, "ok": False, "error": {"code": "no_match", "message": "no match"}}); return
         set_slots(m, r.get("slots") or [])
         m["phase"] = "play"; m["over"] = False; m["steps"] = {}
+        m["begin"] = {"tick_hz": r.get("tick_hz"), "snap_hz": r.get("snap_hz"), "input_hz": r.get("input_hz")}
         out({"id": rid, "ok": True})
         for c in m["conns"]:
             snap_to(mid, m, c, full=True)
@@ -127,8 +136,13 @@ def handle(r):
             st = str(r.get("stream", 0))
             h(c)["bin"].setdefault(st, []).append(r.get("seq"))
             h(c)["last"][st] = base64.b64decode(r["b"]).decode("latin-1")
+            if r.get("has_events"): h(c)["bin_events"].setdefault(st, []).append(r.get("seq"))
             return
         h(c)["inputs"].append(r.get("seq"))
+        st = str(r.get("stream", 0))
+        h(c)["events"].setdefault(st, []).extend(r.get("events") or [])
+        h(c)["count"][st] = h(c)["count"].get(st, 0) + 1
+        h(c)["lastd"][st] = r.get("d")
         if slot is None or m["phase"] != "play" or m["over"]: return
         dx = (r.get("d") or {}).get("dx", 0)
         if not dx: return
@@ -150,7 +164,7 @@ def handle(r):
         c = r["conn"]; slot = m["conns"].get(c); st = r.get("stream", 0)
         cmd = base64.b64decode(r["b"]).decode("latin-1")
         if cmd == "ask":
-            out({"event": "msg", "match": mid, "to": c, "stream": st, "b": b64(json.dumps({"bin": h(c)["bin"], "last": h(c)["last"]}).encode())})
+            out({"event": "msg", "match": mid, "to": c, "stream": st, "b": b64(json.dumps({"bin": h(c)["bin"], "last": h(c)["last"], "bin_events": h(c)["bin_events"]}).encode())})
         elif cmd == "snaps":
             m["bin"] = True
         elif cmd.startswith("echo:"):
@@ -183,11 +197,38 @@ def handle(r):
         c = r["conn"]; d = r.get("d") or {}; slot = m["conns"].get(c)
         if d.get("crash"):
             log("boom"); sys.stderr.flush(); os._exit(3)
-        if "ask" in d:
+        if d.get("ask") == "events":
+            out({"event": "msg", "match": mid, "to": c, "d": {"events": h(c)["events"], "count": h(c)["count"], "lastd": h(c)["lastd"],
+                                                                "bin": h(c)["bin"], "bin_events": h(c)["bin_events"]}})
+        elif "ask" in d:
             out({"event": "msg", "match": mid, "to": c, "d": {"inputs": h(c)["inputs"]}})
+        if "fast" in d:
+            f = d["fast"]
+            def fast(mid=mid, c=c, f=f):
+                for i in range(f["n"]):
+                    out({"event": "snap", "match": mid, "to": c, "tick": i, "stream": f.get("stream", 1), "d": {"fast": i}})
+                    time.sleep(1.0 / f["hz"])
+            threading.Thread(target=fast, daemon=True).start()
+        if "burst" in d:
+            f = d["burst"]
+            for i in range(f["n"]):
+                out({"event": "snap", "match": mid, "to": c, "tick": i, "stream": f.get("stream", 3), "d": {"burst": i}})
+        if "flood" in d:
+            f = d["flood"]
+            def flood(mid=mid, to=f.get("to") or c, f=f):
+                pad = b"z" * f["size"]
+                for i in range(f["n"]):
+                    for st in range(f["streams"]):
+                        out({"event": "snap", "match": mid, "to": to, "tick": i, "stream": st, "b": b64(b"F%d:%d:" % (st, i) + pad)})
+                    time.sleep(0.01)
+                out({"event": "msg", "match": mid, "to": to, "d": {"flood": "done"}})
+            threading.Thread(target=flood, daemon=True).start()
+        if "perf" in d:
+            out(dict({"event": "perf", "match": mid}, **d["perf"]))
         if d.get("info"):
             out({"event": "msg", "match": mid, "to": [c], "d": {"conn": c, "slot": slot, "joins": h(c)["joins"], "leaves": h(c)["leaves"], "phase": m["phase"],
-                                                                "teams": h(c)["teams"], "create": m.get("create"), "blobs": m.get("blobs")}})
+                                                                "teams": h(c)["teams"], "create": m.get("create"), "blobs": m.get("blobs"),
+                                                                "rates": m.get("rates"), "begin": m.get("begin")}})
         if "status" in d:
             out({"event": "status", "match": mid, "line": d["status"], "fields": d.get("fields", {"mode": "race"})})
         if "highlight" in d:
@@ -212,6 +253,11 @@ def handle(r):
             m["blobs"].append({"id": r["id"], "kind": r["kind"], "slot": r.get("slot"), "size": r["size"], "data": "data" in r})
             k = r["kind"]
             out({"event": "blob_share", "match": mid, "id": r["id"], "share": k if k in ("all", "team", "none") else "none"})
+    elif op == "rates":
+        # the instance lowered the rates (auto): run at them from now on
+        if m is not None:
+            m["rates"].append({"tick_hz": r.get("tick_hz"), "snap_hz": r.get("snap_hz"), "input_hz": r.get("input_hz")})
+        out({"id": rid, "ok": True})
     elif op == "close":
         matches.pop(mid, None)
         out({"id": rid, "ok": True})

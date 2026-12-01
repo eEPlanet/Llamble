@@ -206,8 +206,14 @@ export function onGameEvent(t: string, d: any) {
     return;
   }
   if (t === "GAME_RT") {
-    // a real-time game's snaps and messages: straight to its frame, nothing else keeps them
+    // a real-time game's snaps and messages (and rt_rates when the server's rates change):
+    // straight to its frame, nothing else keeps them
     if (frameOpenFor(d.package) && d.msg && typeof d.msg.op === "string") toFrame(d.msg);
+    return;
+  }
+  if (t === "GAME_SERVER_WARNING") {
+    // a game's server can't keep its tick rate here (for the people who manage games)
+    if (d?.text) toast(`${d.text} (Settings → Games on this Llamble)`, "error");
     return;
   }
   if (t !== "GAME") return;
@@ -423,29 +429,15 @@ document.addEventListener("fullscreenchange", () => {
 
 // ---------------------------------------------------------------- real-time games
 
-/** The newest unsent rt_input per session: inputs that arrive before it goes out replace it. */
-const rtPending = new Map<string, { package: string; msg: any }>();
-let rtFlushing = false;
-
+/** rt_input and rt_send go to the server the moment the game sends them: never held, paced or
+ *  replaced here (an input's one-shot `events` must never be lost; the game paces itself). */
 function rtOut(packageId: string, msg: any) {
-  if (msg.op === "rt_send") {
-    // reliable and in order
-    sendGateway("game_rt", { package: packageId, msg });
-    return;
-  }
-  rtPending.set(`${packageId}|${msg.session ?? ""}`, { package: packageId, msg });
-  if (rtFlushing) return;
-  rtFlushing = true;
-  setTimeout(() => {
-    rtFlushing = false;
-    for (const p of rtPending.values()) sendGateway("game_rt", p);
-    rtPending.clear();
-  }, 0);
+  sendGateway("game_rt", { package: packageId, msg });
 }
 
 // ---- binary frames (docs/REALTIME_PROTOCOL.md section 10)
-// App -> server: u8 version (1), u8 flags (bit 0 reliable), u8 stream (0-15), u8 reserved,
-//                u32 LE session hash, u32 LE seq, payload (up to 1200 bytes).
+// App -> server: u8 version (1), u8 flags (bit 0 reliable), u8 stream (0-15), u8 bit 0: has events
+//                (a one-shot action), u32 LE session hash, u32 LE seq, payload (up to 1200 bytes).
 // Server -> app: u8 version, u8 flags (bit 0 reliable, bit 1 full), u8 stream, u8 from (a slot,
 //                255 the server), u32 LE session hash, u32 LE tick, payload.
 
@@ -463,23 +455,20 @@ let rtSession: { id: string; hash: number } | null = null;
 function setRtSession(id: string) {
   if (rtSession?.id !== id) {
     rtSession = { id, hash: sessionHash(id) };
-    rtBinPending.clear();
   }
 }
 
-export type RtFrame = { rt: ArrayBuffer; stream?: number; reliable?: boolean; seq?: number };
+/** A frame from the game. `events`: it carries one-shot actions (a click, a jump), so it must
+ *  never be replaced by a newer one anywhere on the way. */
+export type RtFrame = { rt: ArrayBuffer; stream?: number; reliable?: boolean; seq?: number; events?: boolean };
 
-/** The newest unsent unreliable frame per stream (latest wins, like rt_input). */
-const rtBinPending = new Map<number, Uint8Array<ArrayBuffer>>();
-let rtBinFlushing = false;
-
-export function rtHeader(flags: number, stream: number, hash: number, seq: number, payload: Uint8Array): Uint8Array<ArrayBuffer> {
+export function rtHeader(flags: number, stream: number, hash: number, seq: number, payload: Uint8Array, events = false): Uint8Array<ArrayBuffer> {
   const b = new Uint8Array(12 + payload.byteLength);
   const dv = new DataView(b.buffer);
   b[0] = 1;
   b[1] = flags;
   b[2] = stream & 15;
-  b[3] = 0;
+  b[3] = events ? 1 : 0;
   dv.setUint32(4, hash >>> 0, true);
   dv.setUint32(8, seq >>> 0, true);
   b.set(payload, 12);
@@ -489,19 +478,8 @@ export function rtHeader(flags: number, stream: number, hash: number, seq: numbe
 function rtBinOut(f: RtFrame) {
   if (!rtSession) return;
   const stream = Math.max(0, Math.min(15, Number(f.stream) || 0));
-  const frame = rtHeader(f.reliable ? 1 : 0, stream, rtSession.hash, Number(f.seq) || 0, new Uint8Array(f.rt));
-  if (f.reliable) {
-    sendGatewayBinary(frame);
-    return;
-  }
-  rtBinPending.set(stream, frame);
-  if (rtBinFlushing) return;
-  rtBinFlushing = true;
-  setTimeout(() => {
-    rtBinFlushing = false;
-    for (const b of rtBinPending.values()) sendGatewayBinary(b);
-    rtBinPending.clear();
-  }, 0);
+  // straight on, like rt_input: never held or replaced here
+  sendGatewayBinary(rtHeader(f.reliable ? 1 : 0, stream, rtSession.hash, Number(f.seq) || 0, new Uint8Array(f.rt), !!f.events));
 }
 
 /** A binary frame from the server: to the open game, if it's for its session. */

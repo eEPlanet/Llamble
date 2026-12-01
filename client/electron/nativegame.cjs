@@ -106,7 +106,8 @@ function stdinLine(msg) {
 }
 
 // Binary real-time frames (llamble-rt/1, docs/REALTIME_PROTOCOL.md section 10) share the pipes
-// as "LLRT:<base64>" lines. The frame: u8 version (1), u8 flags (bit 0 reliable, bit 1 full),
+// as "LLRT:<base64>" lines. The frame: u8 version (1), u8 flags (bit 0 reliable, bit 1 full to
+// the game, bit 2 has events from the game: a one-shot action that's never replaced),
 // u8 stream (0-15), u8 from (a slot, 255 the server; the game sends 255), u32 LE seq (from the
 // game) or tick (to the game), then the payload.
 const RT_MAX = 1200;
@@ -117,7 +118,7 @@ function parseRtLine(line) {
   if (!s.startsWith("LLRT:")) return null;
   const b = Buffer.from(s.slice(5).trim(), "base64");
   if (b.length < 8 || b[0] !== 1 || b[2] > 15 || b.length - 8 > RT_MAX) return null;
-  return { reliable: !!(b[1] & 1), stream: b[2], seq: b.readUInt32LE(4), payload: b.subarray(8) };
+  return { reliable: !!(b[1] & 1), events: !!(b[1] & 4), stream: b[2], seq: b.readUInt32LE(4), payload: b.subarray(8) };
 }
 
 /** A binary frame for the game's stdin: one LLRT line. */
@@ -443,7 +444,7 @@ function init({ ipcMain, app, screen, getWin, send }) {
         if (rt) {
           // a real-time frame: to the app, which sends it to the game's server
           const ab = rt.payload.buffer.slice(rt.payload.byteOffset, rt.payload.byteOffset + rt.payload.length);
-          if (game === g) emit({ type: "rt", package: g.pkg, frame: { rt: ab, stream: rt.stream, reliable: rt.reliable, seq: rt.seq } });
+          if (game === g) emit({ type: "rt", package: g.pkg, frame: { rt: ab, stream: rt.stream, reliable: rt.reliable, seq: rt.seq, events: rt.events } });
           continue;
         }
         const msg = parseBridgeLine(line);

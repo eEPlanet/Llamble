@@ -253,6 +253,11 @@ test("binary real-time frames share the pipes as LLRT lines", () => {
   assert.equal(f.stream, 3);
   assert.equal(f.seq, 7);
   assert.equal(Buffer.from(f.payload).toString(), "hi");
+  assert.equal(f.events, false);
+  // flags bit 2: the input carries one-shot events (a click): never replaced on the way
+  const ev = ng.parseRtLine("LLRT:" + Buffer.concat([Buffer.from([1, 4, 0, 255, 9, 0, 0, 0]), Buffer.from("c")]).toString("base64"));
+  assert.equal(ev.events, true);
+  assert.equal(ev.reliable, false);
   // not frames: lobby lines, a wrong version, a stream past 15, too short, too big
   assert.equal(ng.parseRtLine('LLAMBLE:{"op":"hello"}'), null);
   assert.equal(ng.parseRtLine("LLRT:" + Buffer.from([2, 0, 0, 255, 0, 0, 0, 0]).toString("base64")), null);

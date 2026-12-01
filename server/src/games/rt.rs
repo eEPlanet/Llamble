@@ -8,9 +8,14 @@
 //!
 //! Players reach their match over the gateway (`game_rt`), never through the lobby calls.
 //! Every member of a lobby with a match is a connection ("conn": an opaque id, one per member
-//! per match, the same after a reconnect). The instance enforces the rates and sizes, slots
-//! (a conn only sends for its own slot; spectators can't send), the spectator delay, and gives
-//! away players nothing until they're back (then a full snap first).
+//! per match, the same after a reconnect). Snaps, messages and inputs are forwarded the moment
+//! they arrive: the manifest's rates are what the game recommends, never a pace the instance
+//! holds them to. The instance only protects: sizes, a generous abuse ceiling (3 x the game's
+//! rate or 128 a second, whichever is higher), slots (a conn only sends for its own slot;
+//! spectators can't send), the spectator delay, and away players get nothing until they're
+//! back (then a full snap first). A member whose socket is backed up gets only the newest
+//! unreliable snap per sender and stream (see state::RtOut); one-shot input events are never
+//! coalesced away.
 //!
 //! If a process dies, its matches end with `{"aborted": "server_stopped"}`. Three crashes in
 //! ten minutes stop the package's server until an admin turns it back on.
@@ -35,13 +40,22 @@ pub const PROTOCOL: &str = "llamble-rt/1";
 const HELLO_S: u64 = 15;
 const CALL_S: u64 = 10;
 const STDERR_LINES: usize = 200;
-/// input_hz and snap_hz may go up to this
-const HZ_MAX: u32 = 60;
+/// tick_hz, input_hz and snap_hz may go up to this, and it's the abuse ceiling's floor
+pub const HZ_MAX: u32 = 128;
+/// the abuse ceiling: this many times the game's rate (or HZ_MAX, whichever is higher)
+const CEIL_X: u32 = 3;
+/// one-shot input events held for a member over the ceiling, at most (the oldest go past this)
+const EVENTS_MAX: usize = 256;
+/// binary inputs with events held per stream over the ceiling, at most
+const EVENT_FRAMES_MAX: usize = 64;
+/// the round-trip ping for members in a match (the gateway sends it)
+pub const RTT_PING_MS: u64 = 2000;
+/// tick rates the instance steps down through (within a game's range)
+const TICK_STEPS: [u32; 20] = [5, 8, 10, 12, 15, 16, 20, 24, 25, 30, 32, 40, 48, 50, 60, 64, 90, 100, 120, 128];
 const INPUT_MAX: usize = 2 * 1024;
 const SEND_MAX: usize = 8 * 1024;
 const SNAP_MAX: usize = 16 * 1024;
 const MSG_MAX: usize = 16 * 1024;
-const MSG_HZ: f64 = 30.0;
 const OUTCOME_MAX: usize = 32 * 1024;
 const CRASH_WINDOW_MS: i64 = 10 * 60 * 1000;
 const CRASH_LIMIT: usize = 3;
@@ -52,11 +66,9 @@ const WARN_DROPS: u32 = 10;
 /// ... and this many more within WARN_MS after it a kick
 const KICK_DROPS: u32 = 30;
 const WARN_MS: i64 = 30_000;
-/// per member, every stream together: unreliable (rt_input) and reliable (rt_send) a second
-const UNREL_HZ: f64 = 60.0;
-/// (a short burst on top of that)
-const UNREL_BURST: f64 = 10.0;
-const REL_HZ: f64 = 10.0;
+/// per member: reliable messages (rt_send) a second, and the burst on top
+const REL_HZ: f64 = 128.0;
+const REL_BURST: f64 = 64.0;
 /// per member: bytes a second, everything they send
 const BYTES_S: f64 = 96.0 * 1024.0;
 /// a binary payload a member sends
@@ -76,6 +88,9 @@ const LOG_PER_MATCH: usize = 64 * 1024;
 pub const BIN_VER: u8 = 1;
 pub const F_RELIABLE: u8 = 1;
 pub const F_FULL: u8 = 2;
+/// app -> instance, byte 3: the input carries one-shot events (never replaced or dropped for
+/// being over the ceiling; held in order instead)
+pub const B_EVENTS: u8 = 1;
 /// from: the server itself
 pub const FROM_SERVER: u8 = 255;
 
@@ -96,8 +111,15 @@ pub fn session_hash(s: &str) -> u32 {
 /// A real-time game's settings, from its package's manifest.
 #[derive(Clone, Debug)]
 pub struct Conf {
+    /// the game's recommended rates (the admin's tick rate may lower them, see `rates`)
     pub input_hz: u32,
     pub snap_hz: u32,
+    pub tick_hz: u32,
+    /// the tick rates the game can run at
+    pub tick_min: u32,
+    pub tick_max: u32,
+    /// the game's name, for admins
+    pub name: String,
     pub max_conns: usize,
     pub warm_on_lobby: bool,
     pub lobby_world: bool,
@@ -152,9 +174,26 @@ pub fn conf_for(m: &Value, game: &str) -> Option<Conf> {
     let g = game_of(m, game).cloned().unwrap_or(Value::Null);
     let hz = |v: &Value| v.as_u64().map(|x| x as u32).unwrap_or(30).clamp(1, HZ_MAX);
     let warm_on_lobby = s["warm"].as_str() == Some("on_lobby");
+    let (input_hz, snap_hz) = (hz(&s["rt"]["input_hz"]), hz(&s["rt"]["snap_hz"]));
+    // tick_hz: recommended (default: the higher of the two rates); tick_range: [min, max]
+    let tick_hz = s["rt"]["tick_hz"].as_u64().map(|x| (x as u32).clamp(1, HZ_MAX)).unwrap_or(input_hz.max(snap_hz));
+    let range = s["rt"]["tick_range"].as_array();
+    let at = |i: usize| range.and_then(|r| r.get(i)).and_then(|v| v.as_u64()).map(|x| (x as u32).clamp(1, HZ_MAX));
+    let (lo, hi) = (at(0).unwrap_or(tick_hz), at(1).unwrap_or(tick_hz));
+    let (lo, hi) = (lo.min(hi), lo.max(hi));
+    let name = match (m["name"].as_str(), g["name"].as_str()) {
+        (Some(p), Some(n)) if m["games"].as_array().map(|a| a.len() > 1).unwrap_or(false) && p != n => format!("{p}: {n}"),
+        (Some(p), _) => p.to_string(),
+        (None, Some(n)) => n.to_string(),
+        _ => game.to_string(),
+    };
     Some(Conf {
-        input_hz: hz(&s["rt"]["input_hz"]),
-        snap_hz: hz(&s["rt"]["snap_hz"]),
+        input_hz,
+        snap_hz,
+        tick_hz: tick_hz.clamp(lo, hi),
+        tick_min: lo,
+        tick_max: hi,
+        name,
         max_conns: s["rt"]["max_conns_per_match"].as_u64().unwrap_or(64).clamp(1, 1000) as usize,
         warm_on_lobby,
         // a pre-game world needs the process running while the lobby is open
@@ -169,6 +208,76 @@ pub fn conf_for(m: &Value, game: &str) -> Option<Conf> {
 fn minute_ms() -> i64 {
     std::env::var("LLAMBLE_GAME_MINUTE_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(60_000)
 }
+
+// ---------------------------------------------------------------- tick rate settings
+
+/// The rates a match runs at.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rates {
+    pub tick_hz: u32,
+    pub snap_hz: u32,
+    pub input_hz: u32,
+}
+
+impl Rates {
+    fn json(&self) -> Value {
+        json!({ "tick_hz": self.tick_hz, "snap_hz": self.snap_hz, "input_hz": self.input_hz })
+    }
+}
+
+/// The instance admin's tick rate per game (Settings → Games on this Llamble): package|game ->
+/// (tick_hz, or None for the game's recommended one; auto: step down when it falls behind)
+static TICK_SET: Lazy<DashMap<String, (Option<u32>, bool)>> = Lazy::new(Default::default);
+
+fn set_key(package: &str, game: &str) -> String {
+    format!("{package}|{game}")
+}
+
+/// The rates for a game here: the admin's tick rate (within the game's range) or the game's
+/// recommended one; snaps and inputs never faster than the tick. Also whether auto is on.
+pub fn rates(package: &str, game: &str, c: &Conf) -> (Rates, bool) {
+    let (chosen, auto) = TICK_SET.get(&set_key(package, game)).map(|x| *x).unwrap_or((None, false));
+    let tick = chosen.unwrap_or(c.tick_hz).clamp(c.tick_min, c.tick_max);
+    (Rates { tick_hz: tick, snap_hz: c.snap_hz.min(tick), input_hz: c.input_hz.min(tick) }, auto)
+}
+
+fn rates_for(tick: u32, c_snap: u32, c_input: u32) -> Rates {
+    Rates { tick_hz: tick, snap_hz: c_snap.min(tick), input_hz: c_input.min(tick) }
+}
+
+/// The next tick rate down within [min, current), if any.
+fn step_down(cur: u32, min: u32) -> Option<u32> {
+    TICK_STEPS.iter().rev().copied().find(|t| *t < cur && *t >= min).or(if cur > min { Some(min) } else { None })
+}
+
+/// An admin sets a game's tick rate (None: the game's recommended one) and auto.
+pub async fn set_tick(state: &Shared, package: &str, game: &str, c: &Conf, tick: Option<u32>, auto: bool) -> Result<Rates, String> {
+    if let Some(t) = tick {
+        if t < c.tick_min || t > c.tick_max {
+            return Err(format!("This game runs at {} to {} ticks a second", c.tick_min, c.tick_max));
+        }
+    }
+    let tick = tick.filter(|t| *t != c.tick_hz);
+    TICK_SET.insert(set_key(package, game), (tick, auto));
+    WARNINGS.remove(&set_key(package, game));
+    let _ = sqlx::query("INSERT OR REPLACE INTO game_rt_rates (package_id, game, tick_hz, auto) VALUES (?, ?, ?, ?)")
+        .bind(package)
+        .bind(game)
+        .bind(tick.map(|t| t as i64))
+        .bind(auto)
+        .execute(&state.db)
+        .await;
+    Ok(rates(package, game, c).0)
+}
+
+/// What the admin has chosen for a game: (tick_hz or None, auto).
+pub fn tick_setting(package: &str, game: &str) -> (Option<u32>, bool) {
+    TICK_SET.get(&set_key(package, game)).map(|x| *x).unwrap_or((None, false))
+}
+
+/// The newest "can't keep up" warning per package|game: (when, text, the tick it was at,
+/// the suggested tick)
+static WARNINGS: Lazy<DashMap<String, (i64, String, u32, Option<u32>)>> = Lazy::new(Default::default);
 
 fn per_process(s: &Value) -> usize {
     s["matches_per_process"].as_u64().or(s["max_sessions_per_process"].as_u64()).unwrap_or(8).clamp(1, 1000) as usize
@@ -394,6 +503,13 @@ CREATE TABLE IF NOT EXISTS game_server_logs (
     text TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_game_server_logs ON game_server_logs(package_id, at);
+CREATE TABLE IF NOT EXISTS game_rt_rates (
+    package_id TEXT NOT NULL,
+    game TEXT NOT NULL,
+    tick_hz INTEGER,
+    auto INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (package_id, game)
+);
 "#,
     )
     .execute(&state.db)
@@ -401,6 +517,10 @@ CREATE INDEX IF NOT EXISTS idx_game_server_logs ON game_server_logs(package_id, 
     let rows: Vec<(String, i64, String)> = sqlx::query_as("SELECT package_id, at, reason FROM game_server_off").fetch_all(&state.db).await.unwrap_or_default();
     for (p, at, why) in rows {
         DISABLED.insert(p, (at, why));
+    }
+    let rows: Vec<(String, String, Option<i64>, bool)> = sqlx::query_as("SELECT package_id, game, tick_hz, auto FROM game_rt_rates").fetch_all(&state.db).await.unwrap_or_default();
+    for (p, g, t, auto) in rows {
+        TICK_SET.insert(set_key(&p, &g), (t.map(|t| t.clamp(1, HZ_MAX as i64) as u32), auto));
     }
     let st = state.clone();
     tokio::spawn(async move { ticker(st).await });
@@ -654,12 +774,78 @@ impl Bucket {
     }
 }
 
-/// One input stream of a conn: when the last input went to the server, and the newest one
-/// waiting for its turn (latest wins).
-#[derive(Default)]
+/// The abuse ceiling for a rate: 3 x the game's rate, or HZ_MAX, whichever is higher.
+fn ceiling(hz: u32) -> f64 {
+    (CEIL_X * hz).max(HZ_MAX) as f64
+}
+
+/// One input stream of a conn. Inputs go straight on; only over the abuse ceiling do they wait
+/// here: the newest continuous input (latest wins, carrying every one-shot event of the ones it
+/// replaced) and binary inputs flagged "has events" (kept in order, never replaced).
 struct InStream {
-    last: i64,
+    ceil: Bucket,
+    /// (the input line, its size, its events)
     pending: Option<(Value, usize)>,
+    event_frames: VecDeque<(Value, usize)>,
+}
+
+impl InStream {
+    fn new(input_hz: u32) -> Self {
+        let r = ceiling(input_hz);
+        // a burst of two seconds' worth: a stalled connection catching up isn't abuse
+        InStream { ceil: Bucket::new(r, 2.0 * r), pending: None, event_frames: VecDeque::new() }
+    }
+    fn waiting(&self) -> bool {
+        self.pending.is_some() || !self.event_frames.is_empty()
+    }
+}
+
+/// Counters for the live readout (totals; `rate` holds the last second's).
+#[derive(Default, Clone, Copy)]
+struct Count {
+    snaps: u64,
+    msgs: u64,
+    inputs: u64,
+    sends: u64,
+    bytes_in: u64,
+    bytes_out: u64,
+    drop_backed: u64,
+    drop_abuse: u64,
+    drop_size: u64,
+}
+
+impl Count {
+    fn minus(&self, o: &Count) -> Count {
+        Count {
+            snaps: self.snaps.saturating_sub(o.snaps),
+            msgs: self.msgs.saturating_sub(o.msgs),
+            inputs: self.inputs.saturating_sub(o.inputs),
+            sends: self.sends.saturating_sub(o.sends),
+            bytes_in: self.bytes_in.saturating_sub(o.bytes_in),
+            bytes_out: self.bytes_out.saturating_sub(o.bytes_out),
+            drop_backed: self.drop_backed.saturating_sub(o.drop_backed),
+            drop_abuse: self.drop_abuse.saturating_sub(o.drop_abuse),
+            drop_size: self.drop_size.saturating_sub(o.drop_size),
+        }
+    }
+    fn dropped(&self) -> Value {
+        json!({ "backed_up": self.drop_backed, "abuse": self.drop_abuse, "size": self.drop_size })
+    }
+}
+
+/// Live counters: totals, the totals a second ago, and the last second's.
+#[derive(Default)]
+struct Meter {
+    total: Count,
+    prev: Count,
+    rate: Count,
+}
+
+impl Meter {
+    fn roll(&mut self) {
+        self.rate = self.total.minus(&self.prev);
+        self.prev = self.total;
+    }
 }
 
 struct Conn {
@@ -672,7 +858,7 @@ struct Conn {
     live: bool,
     /// non-full snaps wait for a full one after every join
     needs_full: bool,
-    /// snaps to this conn, per stream
+    /// snaps to this conn per stream: only the abuse ceiling
     snaps: HashMap<u8, Bucket>,
     /// inputs from this conn, per stream
     streams: HashMap<u8, InStream>,
@@ -680,67 +866,123 @@ struct Conn {
     rel: Bucket,
     bytes: Bucket,
     win_start: i64,
-    win_inputs: u32,
-    win_streams: HashSet<u8>,
     win_drops: u32,
     warned_at: Option<i64>,
     drops_since_warn: u32,
     told_watching: bool,
     told_rate: i64,
+    meter: Meter,
+    /// the person's backed-up-socket drops when this conn started (the hub counts per person;
+    /// set on the first readout tick)
+    backed_base: Option<u64>,
 }
 
 impl Conn {
-    fn new(user: &str, name: &str, slot: Option<usize>) -> Self {
+    fn new(user: &str, name: &str, slot: Option<usize>, input_hz: u32) -> Self {
         let now = now_ms();
+        // every stream together: 4 streams' worth of the ceiling
+        let all = 4.0 * ceiling(input_hz);
         Conn {
             user: user.to_string(), name: name.to_string(), slot, team: None, role: None, live: false, needs_full: true,
-            snaps: HashMap::new(), streams: HashMap::new(), unrel: Bucket::new(UNREL_HZ, UNREL_BURST), rel: Bucket::new(REL_HZ, REL_HZ),
-            bytes: Bucket::new(BYTES_S, BYTES_S), win_start: now, win_inputs: 0, win_streams: HashSet::new(), win_drops: 0,
-            warned_at: None, drops_since_warn: 0, told_watching: false, told_rate: 0,
+            snaps: HashMap::new(), streams: HashMap::new(), unrel: Bucket::new(all, all), rel: Bucket::new(REL_HZ, REL_BURST),
+            bytes: Bucket::new(BYTES_S, BYTES_S), win_start: now, win_drops: 0,
+            warned_at: None, drops_since_warn: 0, told_watching: false, told_rate: 0, meter: Meter::default(), backed_base: None,
         }
     }
     fn clear_pending(&mut self) {
         for s in self.streams.values_mut() {
             s.pending = None;
+            s.event_frames.clear();
         }
     }
-    /// Send each stream's waiting input whose turn came (its stream's rate, and the member's
-    /// limits for every stream together).
-    fn flush(&mut self, p: &Proc, every: i64, now: i64) {
-        let Conn { streams, unrel, bytes, .. } = self;
-        let mut keys: Vec<u8> = streams.iter().filter(|(_, s)| s.pending.is_some()).map(|(k, _)| *k).collect();
+    /// Can one more input of `size` go now (the stream's and the member's ceilings, bytes)?
+    fn room(st: &mut InStream, unrel: &mut Bucket, bytes: &mut Bucket, now: i64, size: usize) -> bool {
+        if !st.ceil.has(now, 1.0) || !unrel.has(now, 1.0) || !bytes.has(now, size as f64) {
+            return false;
+        }
+        st.ceil.take(now);
+        unrel.take(now);
+        bytes.take_n(now, size as f64);
+        true
+    }
+    /// Send what waited over the ceiling, as room comes: event frames in order, then the newest
+    /// continuous input.
+    fn flush(&mut self, p: &Proc, now: i64) {
+        let Conn { streams, unrel, bytes, meter, .. } = self;
+        let mut keys: Vec<u8> = streams.iter().filter(|(_, s)| s.waiting()).map(|(k, _)| *k).collect();
         keys.sort();
         for k in keys {
             let st = streams.get_mut(&k).unwrap();
-            let size = st.pending.as_ref().map(|x| x.1).unwrap_or(0) as f64;
-            if now - st.last < every || !unrel.has(now, 1.0) || !bytes.has(now, size) {
+            while let Some(size) = st.event_frames.front().map(|x| x.1) {
+                if !Conn::room(st, unrel, bytes, now, size) {
+                    break;
+                }
+                let (line, size) = st.event_frames.pop_front().unwrap();
+                meter.total.inputs += 1;
+                meter.total.bytes_in += size as u64;
+                p.oneway(&line);
+            }
+            if !st.event_frames.is_empty() {
                 continue;
             }
-            unrel.take(now);
-            bytes.take_n(now, size);
-            st.last = now;
-            if let Some((line, _)) = st.pending.take() {
-                p.oneway(&line);
+            if let Some(size) = st.pending.as_ref().map(|x| x.1) {
+                if Conn::room(st, unrel, bytes, now, size) {
+                    let (line, size) = st.pending.take().unwrap();
+                    meter.total.inputs += 1;
+                    meter.total.bytes_in += size as u64;
+                    p.oneway(&line);
+                }
             }
         }
     }
 }
 
+/// Merge the one-shot events of an input that's being replaced into its replacement (theirs
+/// first), so none is lost; past EVENTS_MAX the oldest go (and count as dropped).
+fn merge_events(older: &Value, newer: &mut Value) -> u64 {
+    let Some(old) = older["events"].as_array().filter(|a| !a.is_empty()) else { return 0 };
+    let mut all = old.clone();
+    if let Some(n) = newer["events"].as_array() {
+        all.extend(n.iter().cloned());
+    }
+    let over = all.len().saturating_sub(EVENTS_MAX);
+    all.drain(..over);
+    newer["events"] = Value::Array(all);
+    over as u64
+}
+
 /// What a member gets: a JSON message (GAME_RT) or a binary frame (on the gateway socket).
+/// Both go through the member's real-time queue, in order; `key` (sender and stream; JSON
+/// above 0xffff) is what a backed-up socket keeps only the newest unreliable one of.
 #[derive(Clone)]
 pub enum Out {
-    Json(Value),
+    Json { msg: Value, key: u32, reliable: bool },
     /// key: from << 8 | stream (the newest unreliable frame per key wins in a backed-up socket)
     Bin { key: u16, reliable: bool, bytes: axum::body::Bytes },
 }
 
 struct Match {
     package: String,
+    game: String,
+    /// the game's name, for admins
+    name: String,
     proc: u64,
     conns: HashMap<String, Conn>,
     by_user: HashMap<String, String>,
-    input_hz: u32,
-    snap_hz: u32,
+    /// what it runs at now, and the game's own recommendations and range
+    rates: Rates,
+    conf: Conf,
+    auto: bool,
+    /// the game server's last perf report: (when, the report)
+    perf: Option<(i64, Value)>,
+    /// perf reports in a row that fell behind
+    behind_n: u32,
+    /// the tick it was warned about (once per tick rate)
+    warned_tick: Option<u32>,
+    /// from the game server: snaps and messages in, and what was dropped
+    meter: Meter,
+    /// the last note for admins about the abuse ceiling (at most one every 5 s)
+    noted_at: i64,
     max_conns: usize,
     delay_ms: i64,
     delayed: VecDeque<(i64, String, Out)>,
@@ -771,19 +1013,29 @@ fn conn_id() -> String {
 /// with teams): `[{index, slots}]`; the slots carry their team and role.
 #[allow(clippy::too_many_arguments)]
 pub async fn create(p: &Arc<Proc>, mid: &str, conf: &Conf, game: &str, options: Value, settings: Value, slots: Value, phase: Option<&str>, teams: Option<Value>) -> Result<(), (String, String)> {
+    let (rates, auto) = rates(&p.package, game, conf);
+    let msg_ceil = ceiling(rates.snap_hz);
     MATCHES.insert(
         mid.to_string(),
         Match {
             package: p.package.clone(),
+            game: game.to_string(),
+            name: conf.name.clone(),
             proc: p.n,
             conns: HashMap::new(),
             by_user: HashMap::new(),
-            input_hz: conf.input_hz,
-            snap_hz: conf.snap_hz,
+            rates,
+            conf: conf.clone(),
+            auto,
+            perf: None,
+            behind_n: 0,
+            warned_tick: None,
+            meter: Meter::default(),
+            noted_at: 0,
             max_conns: conf.max_conns,
             delay_ms: settings["delay_s"].as_i64().unwrap_or(0) * 1000,
             delayed: VecDeque::new(),
-            msgs: Bucket::new(MSG_HZ, MSG_HZ),
+            msgs: Bucket::new(msg_ceil, msg_ceil),
             hash: session_hash(mid),
             max_ms: conf.max_minutes * minute_ms(),
             play_from: if phase == Some("lobby") { None } else { Some(now_ms()) },
@@ -796,7 +1048,11 @@ pub async fn create(p: &Arc<Proc>, mid: &str, conf: &Conf, game: &str, options: 
     );
     p.matches.lock().unwrap().insert(mid.to_string());
     let seed: u32 = rand::random();
-    let mut req = json!({ "op": "create", "match": mid, "game": game, "options": options, "settings": settings, "seed": seed, "slots": slots });
+    // the rates to run at (the admin's tick rate here, or the game's recommended ones)
+    let mut req = json!({
+        "op": "create", "match": mid, "game": game, "options": options, "settings": settings, "seed": seed, "slots": slots,
+        "tick_hz": rates.tick_hz, "snap_hz": rates.snap_hz, "input_hz": rates.input_hz,
+    });
     if let Some(ph) = phase {
         req["phase"] = json!(ph);
     }
@@ -814,7 +1070,16 @@ pub async fn create(p: &Arc<Proc>, mid: &str, conf: &Conf, game: &str, options: 
 /// The pre-game world's match starts playing (Start and Rematch).
 pub async fn begin(mid: &str, slots: Value, teams: Option<Value>) -> Result<(), (String, String)> {
     let p = MATCHES.get(mid).and_then(|m| PROCS.get(&m.proc).map(|p| p.clone())).ok_or(("server_stopped".to_string(), "The game's server stopped".to_string()))?;
-    let mut req = json!({ "op": "begin", "match": mid, "slots": slots });
+    // the admin may have changed the tick rate since the world opened
+    let r = {
+        let Some(mut m) = MATCHES.get_mut(mid) else { return Err(("server_stopped".to_string(), "The game's server stopped".to_string())) };
+        let (r, auto) = rates(&m.package, &m.game.clone(), &m.conf.clone());
+        m.rates = r;
+        m.auto = auto;
+        m.behind_n = 0;
+        r
+    };
+    let mut req = json!({ "op": "begin", "match": mid, "slots": slots, "tick_hz": r.tick_hz, "snap_hz": r.snap_hz, "input_hz": r.input_hz });
     if let Some(t) = teams {
         req["teams"] = t;
     }
@@ -914,7 +1179,8 @@ pub fn sync(mid: &str, delay_s: i64, want: &[Want], freeze: bool) {
                 }
                 let c = conn_id();
                 m.by_user.insert(w.user.clone(), c.clone());
-                m.conns.insert(c.clone(), Conn::new(&w.user, &w.name, if freeze { None } else { w.slot }));
+                let conn = Conn::new(&w.user, &w.name, if freeze { None } else { w.slot }, m.rates.input_hz);
+                m.conns.insert(c.clone(), conn);
                 c
             }
         };
@@ -1007,7 +1273,7 @@ fn send_rt(state: &Shared, uid: &str, package: &str, msg: &Value) {
 
 pub fn deliver(state: &Shared, uid: &str, package: &str, out: &Out) {
     match out {
-        Out::Json(v) => send_rt(state, uid, package, v),
+        Out::Json { msg, key, reliable } => state.hub.send_rt_text(uid, *key, *reliable, "GAME_RT", &json!({ "package": package, "msg": msg })),
         Out::Bin { key, reliable, bytes } => state.hub.send_bin(uid, *key, *reliable, bytes.clone()),
     }
 }
@@ -1045,6 +1311,14 @@ fn on_event(state: &Shared, p: &Arc<Proc>, v: &Value) {
     let mine = MATCHES.get(&mid).map(|m| m.proc == p.n).unwrap_or(false);
     if ev == "log" {
         log_line(state, p, if mine { Some(&mid) } else { None }, v);
+        return;
+    }
+    if ev == "perf" {
+        // how the server keeps up: one match's, or (no match) the whole process's
+        let mids: Vec<String> = if mine { vec![mid.clone()] } else if v["match"].is_null() { p.matches.lock().unwrap().iter().cloned().collect() } else { vec![] };
+        for m in mids {
+            on_perf(state, p, &m, v);
+        }
         return;
     }
     if !mine && ev != "error" {
@@ -1151,6 +1425,96 @@ fn on_event(state: &Shared, p: &Arc<Proc>, v: &Value) {
     }
 }
 
+/// A perf report `{match?, tick_hz, frame_ms_avg, frame_ms_max, late_ticks}` (late ticks since
+/// the last report). Falling behind twice in a row warns the admins once per tick rate
+/// ("... can't keep 64 ticks here; try 32"); with auto on, three in a row lower the match (and
+/// the game's setting here) to the next step in its range, and the admins are told.
+fn on_perf(state: &Shared, p: &Arc<Proc>, mid: &str, v: &Value) {
+    let Some(mut m) = MATCHES.get_mut(mid) else { return };
+    let now = now_ms();
+    let num = |k: &str| v[k].as_f64().filter(|x| x.is_finite() && *x >= 0.0);
+    let cur = m.rates.tick_hz;
+    let tick = num("tick_hz").filter(|t| *t >= 1.0).unwrap_or(cur as f64).min(1000.0);
+    let avg = num("frame_ms_avg").unwrap_or(0.0).min(1e6);
+    let max = num("frame_ms_max").unwrap_or(avg).min(1e6);
+    let late = num("late_ticks").unwrap_or(0.0).min(1e9);
+    let window_s = m.perf.as_ref().map(|(at, _)| ((now - at) as f64 / 1000.0).clamp(1.0, 30.0)).unwrap_or(5.0);
+    let budget = 1000.0 / tick;
+    let behind = avg > 0.9 * budget || late > 0.1 * tick * window_s;
+    m.perf = Some((now, json!({ "tick_hz": tick, "frame_ms_avg": avg, "frame_ms_max": max, "late_ticks": late, "budget_ms": budget, "behind": behind })));
+    m.behind_n = if behind { m.behind_n + 1 } else { 0 };
+    let key = set_key(&m.package, &m.game);
+    let suggest = step_down(cur, m.conf.tick_min);
+    let mut tell: Option<String> = None;
+    if m.behind_n >= 2 && m.warned_tick != Some(cur) {
+        m.warned_tick = Some(cur);
+        let text = match suggest {
+            Some(t) => format!("{} can't keep {cur} ticks here; try {t}", m.name),
+            None => format!("{} can't keep {cur} ticks here, the lowest it runs at. This computer may be too busy for it.", m.name),
+        };
+        p.note(text.clone());
+        WARNINGS.insert(key.clone(), (now, text.clone(), cur, suggest));
+        tell = Some(text);
+    }
+    if m.auto && m.behind_n >= 3 {
+        if let Some(t) = suggest {
+            // lower it now: the server and the players hear the new rates
+            let r = rates_for(t, m.conf.snap_hz, m.conf.input_hz);
+            m.rates = r;
+            m.behind_n = 0;
+            m.warned_tick = None;
+            p.fire(json!({ "op": "rates", "match": mid, "tick_hz": r.tick_hz, "snap_hz": r.snap_hz, "input_hz": r.input_hz }));
+            let mut msg = r.json();
+            msg["op"] = json!("rt_rates");
+            msg["session"] = json!(mid);
+            let out = Out::Json { msg, key: 0, reliable: true };
+            for c in m.conns.values().filter(|c| c.live) {
+                deliver(state, &c.user, &m.package, &out);
+            }
+            let text = format!("{} couldn't keep {cur} ticks here, so it was lowered to {t} (auto)", m.name);
+            p.note(text.clone());
+            WARNINGS.insert(key.clone(), (now, text.clone(), cur, None));
+            let tick = if t == m.conf.tick_hz { None } else { Some(t) };
+            TICK_SET.insert(key.clone(), (tick, true));
+            let (st, pkg, game) = (state.clone(), m.package.clone(), m.game.clone());
+            tokio::spawn(async move {
+                let _ = sqlx::query("INSERT OR REPLACE INTO game_rt_rates (package_id, game, tick_hz, auto) VALUES (?, ?, ?, 1)").bind(pkg).bind(game).bind(tick.map(|t| t as i64)).execute(&st.db).await;
+            });
+            tell = Some(text);
+        }
+    }
+    if let Some(text) = tell {
+        let note = json!({ "package": m.package, "game": m.game, "match": mid, "text": text, "tick_hz": m.rates.tick_hz, "suggest": suggest });
+        let st = state.clone();
+        tokio::spawn(async move {
+            let ids = super::store::manager_ids(&st).await;
+            st.hub.send_users(&ids, "GAME_SERVER_WARNING", &note);
+        });
+    }
+}
+
+/// Round trips for members in a match (the gateway's ping): user -> (when, ms)
+static RTT: Lazy<DashMap<String, (i64, i64)>> = Lazy::new(Default::default);
+
+pub fn in_match(uid: &str) -> bool {
+    USER_MATCH.contains_key(uid)
+}
+
+pub fn set_rtt(uid: &str, ms: i64) {
+    if (0..60_000).contains(&ms) {
+        RTT.insert(uid.to_string(), (now_ms(), ms));
+    }
+}
+
+fn rtt_of(uid: &str) -> Option<i64> {
+    RTT.get(uid).filter(|x| now_ms() - x.0 < 3 * RTT_PING_MS as i64 + 1000).map(|x| x.1)
+}
+
+/// The rates a match runs at (for the players' `start`).
+pub fn rates_of(mid: &str) -> Option<Rates> {
+    MATCHES.get(mid).map(|m| m.rates)
+}
+
 /// Standings rows: up to 64 objects of up to 12 short scalar fields, 8 KB in all.
 pub fn clean_rows(v: &Value) -> Option<Value> {
     let a = v.as_array()?;
@@ -1211,6 +1575,15 @@ fn log_line(state: &Shared, p: &Arc<Proc>, mid: Option<&str>, v: &Value) {
     });
 }
 
+fn out_size(o: &Out) -> u64 {
+    match o {
+        Out::Json { msg, .. } => msg["d"].to_string().len() as u64,
+        Out::Bin { bytes, .. } => bytes.len().saturating_sub(12) as u64,
+    }
+}
+
+/// A snap or message from the game server to its members: forwarded at once. Only sizes and the
+/// abuse ceiling (per member and stream for snaps, per match for messages) stop one.
 fn route(state: &Shared, p: &Arc<Proc>, mid: &str, v: &Value, snap: bool) {
     let Some(mut m) = MATCHES.get_mut(mid) else { return };
     let cap = if snap { SNAP_MAX } else { MSG_MAX };
@@ -1232,13 +1605,24 @@ fn route(state: &Shared, p: &Arc<Proc>, mid: &str, v: &Value, snap: bool) {
         None => None,
     };
     let size = bin.as_ref().map(|b| b.len()).unwrap_or_else(|| v["d"].to_string().len());
+    if snap {
+        m.meter.total.snaps += 1;
+    } else {
+        m.meter.total.msgs += 1;
+    }
+    m.meter.total.bytes_in += size as u64;
     if size > cap {
+        m.meter.total.drop_size += 1;
         p.note(format!("{what} for match {mid} dropped: {size} bytes is over the {} KB cap", cap / 1024));
         return;
     }
     let now = now_ms();
     if !snap && !m.msgs.take(now) {
-        p.note(format!("a message for match {mid} dropped: over 30 a second"));
+        m.meter.total.drop_abuse += 1;
+        if now - m.noted_at >= 5000 {
+            m.noted_at = now;
+            p.note(format!("messages for match {mid} dropped: over {} a second", ceiling(m.rates.snap_hz)));
+        }
         return;
     }
     let full = snap && v["full"].as_bool() == Some(true);
@@ -1260,13 +1644,15 @@ fn route(state: &Shared, p: &Arc<Proc>, mid: &str, v: &Value, snap: bool) {
             if let Some(s) = stream {
                 msg["stream"] = json!(s);
             }
-            Out::Json(msg)
+            Out::Json { msg, key: 0x1_0000 | (FROM_SERVER as u32) << 8 | st as u32, reliable: !snap || full }
         }
     };
+    let osize = out_size(&out);
     let package = m.package.clone();
     let delay = m.delay_ms;
-    let snap_hz = m.snap_hz as f64;
+    let snap_ceil = ceiling(m.rates.snap_hz);
     let mut late = vec![];
+    let mut over = false;
     for c in targets(&m, &v["to"]) {
         let Some(conn) = m.conns.get_mut(&c) else { continue };
         if !conn.live {
@@ -1275,14 +1661,30 @@ fn route(state: &Shared, p: &Arc<Proc>, mid: &str, v: &Value, snap: bool) {
         if snap {
             if full {
                 conn.needs_full = false;
-            } else if conn.needs_full || !conn.snaps.entry(st).or_insert_with(|| Bucket::new(snap_hz, (snap_hz / 2.0).max(2.0))).take(now) {
+            } else if conn.needs_full {
+                continue;
+            } else if !conn.snaps.entry(st).or_insert_with(|| Bucket::new(snap_ceil, snap_ceil)).take(now) {
+                // past the abuse ceiling (a full snap always goes)
+                conn.meter.total.drop_abuse += 1;
+                over = true;
                 continue;
             }
+            conn.meter.total.snaps += 1;
+        } else {
+            conn.meter.total.msgs += 1;
         }
+        conn.meter.total.bytes_out += osize;
         if conn.slot.is_none() && delay > 0 {
             late.push((now + delay, conn.user.clone(), out.clone()));
         } else {
             deliver(state, &conn.user, &package, &out);
+        }
+    }
+    if over {
+        m.meter.total.drop_abuse += 1;
+        if now - m.noted_at >= 5000 {
+            m.noted_at = now;
+            p.note(format!("snaps for match {mid} dropped: over {snap_ceil} a second to one player on one stream"));
         }
     }
     for x in late {
@@ -1301,7 +1703,8 @@ enum Payload {
     Bin(Vec<u8>),
 }
 
-/// The gateway's `game_rt {package, msg}`: rt_input (latest wins) or rt_send (reliable).
+/// The gateway's `game_rt {package, msg}`: rt_input (continuous state plus one-shot `events`)
+/// or rt_send (reliable).
 pub async fn from_app(state: &Shared, auth: &AuthUser, v: &Value) {
     if !super::enabled(state) {
         return;
@@ -1327,11 +1730,14 @@ pub async fn from_app(state: &Shared, auth: &AuthUser, v: &Value) {
         },
     };
     let slot_claim = msg.get("slot").filter(|s| !s.is_null()).map(|s| s.as_u64());
-    accept(state, &auth.id, &mid, Some(package), op == "rt_send", stream, msg["seq"].clone(), slot_claim, Payload::Json(msg["d"].clone()));
+    // one-shot actions ride along as an events array; never coalesced away
+    let events = msg["events"].as_array().filter(|a| !a.is_empty()).map(|a| Value::Array(a.clone()));
+    accept(state, &auth.id, &mid, Some(package), op == "rt_send", stream, msg["seq"].clone(), slot_claim, Payload::Json(msg["d"].clone()), events, false);
 }
 
 /// A binary frame on the gateway socket (docs/REALTIME_PROTOCOL.md section 10):
-/// version 1, flags (bit 0 reliable), stream, reserved, u32 session hash, u32 seq, payload.
+/// version 1, flags (bit 0 reliable), stream, byte 3 (bit 0: has events, a one-shot action
+/// that must never be replaced), u32 session hash, u32 seq, payload.
 pub async fn from_app_bin(state: &Shared, auth: &AuthUser, b: &[u8]) {
     if !super::enabled(state) || b.len() < 12 || b[0] != BIN_VER || b[2] as u64 >= STREAMS {
         return;
@@ -1343,11 +1749,11 @@ pub async fn from_app_bin(state: &Shared, auth: &AuthUser, b: &[u8]) {
         return;
     }
     let seq = u32::from_le_bytes([b[8], b[9], b[10], b[11]]);
-    accept(state, &auth.id, &mid, None, b[1] & F_RELIABLE != 0, Some(b[2]), json!(seq), None, Payload::Bin(b[12..].to_vec()));
+    accept(state, &auth.id, &mid, None, b[1] & F_RELIABLE != 0, Some(b[2]), json!(seq), None, Payload::Bin(b[12..].to_vec()), None, b[3] & B_EVENTS != 0);
 }
 
 #[allow(clippy::too_many_arguments)]
-fn accept(state: &Shared, uid: &str, mid: &str, package: Option<&str>, reliable: bool, stream: Option<u8>, seq: Value, slot_claim: Option<Option<u64>>, payload: Payload) {
+fn accept(state: &Shared, uid: &str, mid: &str, package: Option<&str>, reliable: bool, stream: Option<u8>, seq: Value, slot_claim: Option<Option<u64>>, payload: Payload, events: Option<Value>, bin_events: bool) {
     let mut kick = None;
     {
         let Some(mut guard) = MATCHES.get_mut(mid) else { return };
@@ -1357,7 +1763,7 @@ fn accept(state: &Shared, uid: &str, mid: &str, package: Option<&str>, reliable:
         }
         let Some(p) = PROCS.get(&m.proc).map(|p| p.clone()) else { return };
         let Some(cid) = m.by_user.get(uid).cloned() else { return };
-        let (input_hz, pkg) = (m.input_hz, m.package.clone());
+        let (input_hz, pkg) = (m.rates.input_hz, m.package.clone());
         let Some(conn) = m.conns.get_mut(&cid) else { return };
         if !conn.live {
             return;
@@ -1379,57 +1785,87 @@ fn accept(state: &Shared, uid: &str, mid: &str, package: Option<&str>, reliable:
         let now = now_ms();
         if now - conn.win_start >= 1000 {
             conn.win_start = now;
-            conn.win_inputs = 0;
             conn.win_drops = 0;
-            conn.win_streams.clear();
         }
         let is_bin = matches!(payload, Payload::Bin(_));
-        let (size, data) = match payload {
+        let (mut size, data) = match payload {
             Payload::Json(d) => (d.to_string().len(), ("d", d)),
             Payload::Bin(b) => (b.len(), ("b", json!(B64S.encode(&b)))),
         };
-        let dropped = if !reliable {
-            conn.win_inputs += 1;
-            conn.win_streams.insert(stream.unwrap_or(0));
-            let allowed = 2 * input_hz * (conn.win_streams.len().clamp(1, 4) as u32);
-            if size > (if is_bin { BIN_MAX } else { INPUT_MAX }) || conn.win_inputs > allowed {
-                true
+        if let Some(e) = &events {
+            size += e.to_string().len();
+        }
+        // abuse: one count per input over the ceiling (or too big)
+        let mut abuse = 0u32;
+        if !reliable {
+            if size > (if is_bin { BIN_MAX } else { INPUT_MAX }) {
+                conn.meter.total.drop_size += 1;
+                abuse += 1;
             } else {
                 let mut line = json!({ "op": "input", "match": mid, "conn": cid, "seq": seq });
                 line[data.0] = data.1;
                 if let Some(s) = stream {
                     line["stream"] = json!(s);
                 }
-                // latest wins: it waits for its turn (its stream's rate and the member's limits),
-                // replacing anything older still waiting on the same stream
-                conn.streams.entry(stream.unwrap_or(0)).or_default().pending = Some((line, size));
-                conn.flush(&p, 1000 / input_hz.max(1) as i64, now);
-                false
+                if let Some(e) = events {
+                    line["events"] = e;
+                }
+                if bin_events {
+                    line["has_events"] = json!(true);
+                }
+                let Conn { streams, unrel, bytes, meter, .. } = conn;
+                let st = streams.entry(stream.unwrap_or(0)).or_insert_with(|| InStream::new(input_hz));
+                if !st.waiting() && Conn::room(st, unrel, bytes, now, size) {
+                    // the normal case: straight on
+                    meter.total.inputs += 1;
+                    meter.total.bytes_in += size as u64;
+                    p.oneway(&line);
+                } else {
+                    // over the ceiling: it waits; continuous state is latest-wins, events never go
+                    abuse += 1;
+                    if bin_events {
+                        st.event_frames.push_back((line, size));
+                        if st.event_frames.len() > EVENT_FRAMES_MAX {
+                            st.event_frames.pop_front();
+                            meter.total.drop_abuse += 1;
+                        }
+                    } else {
+                        if let Some((old, _)) = st.pending.take() {
+                            meter.total.drop_abuse += 1 + merge_events(&old, &mut line);
+                        }
+                        let size = line.to_string().len().min(size + EVENTS_MAX * 64);
+                        st.pending = Some((line, size));
+                    }
+                    conn.flush(&p, now);
+                }
             }
         } else if size > (if is_bin { BIN_MAX } else { SEND_MAX }) {
+            conn.meter.total.drop_size += 1;
             if is_bin {
                 err("too_big", "That message is too big");
             }
-            true
+            abuse += 1;
         } else if !conn.rel.has(now, 1.0) || !conn.bytes.has(now, size as f64) {
+            conn.meter.total.drop_abuse += 1;
             if now - conn.told_rate >= 1000 {
                 conn.told_rate = now;
                 err("rt_rate", "Too many messages: that one wasn't sent");
             }
-            true
+            abuse += 1;
         } else {
             conn.rel.take(now);
             conn.bytes.take_n(now, size as f64);
+            conn.meter.total.sends += 1;
+            conn.meter.total.bytes_in += size as u64;
             let mut line = json!({ "op": "msg", "match": mid, "conn": cid });
             line[data.0] = data.1;
             if let Some(s) = stream {
                 line["stream"] = json!(s);
             }
             p.oneway(&line);
-            false
-        };
-        if dropped {
-            conn.win_drops += 1;
+        }
+        if abuse > 0 {
+            conn.win_drops += abuse;
             let warned = conn.warned_at.map(|t| now - t < WARN_MS).unwrap_or(false);
             if !warned {
                 if conn.win_drops >= WARN_DROPS {
@@ -1438,7 +1874,7 @@ fn accept(state: &Shared, uid: &str, mid: &str, package: Option<&str>, reliable:
                     err("rate_limited", "The game is sending too much. Slow down or you'll be removed.");
                 }
             } else {
-                conn.drops_since_warn += 1;
+                conn.drops_since_warn += abuse;
                 if conn.drops_since_warn >= KICK_DROPS {
                     kick = Some(p);
                 }
@@ -1464,15 +1900,27 @@ async fn ticker(state: Shared) {
         let now = now_ms();
         let mut stopped = vec![];
         let mut timed_out = vec![];
-        // coalesced inputs whose turn came, and delayed spectator messages
+        // every second: the live readout's rates
+        let second = n % 100 == 0;
+        // inputs that waited over the abuse ceiling, and delayed spectator messages
         for mut e in MATCHES.iter_mut() {
             let key = e.key().clone();
             let m = e.value_mut();
-            let every = 1000 / m.input_hz.max(1) as i64;
             let p = PROCS.get(&m.proc).map(|p| p.clone());
             if let Some(p) = &p {
                 for c in m.conns.values_mut() {
-                    c.flush(p, every, now);
+                    if c.streams.values().any(|s| s.waiting()) {
+                        c.flush(p, now);
+                    }
+                }
+            }
+            if second {
+                m.meter.roll();
+                for c in m.conns.values_mut() {
+                    let d = state.hub.rt_dropped(&c.user);
+                    let base = *c.backed_base.get_or_insert(d);
+                    c.meter.total.drop_backed = d.saturating_sub(base);
+                    c.meter.roll();
                 }
             }
             while m.delayed.front().map(|x| x.0 <= now).unwrap_or(false) {
@@ -1544,6 +1992,108 @@ async fn rss_kb(pid: Option<u32>) -> Option<i64> {
     line.split_whitespace().nth(1)?.parse().ok()
 }
 
+/// This computer: how many CPUs, and the load (1, 5 and 15 minutes; Linux).
+fn host_info() -> Value {
+    let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+    let load: Option<Vec<f64>> = std::fs::read_to_string("/proc/loadavg").ok().map(|s| s.split_whitespace().take(3).filter_map(|x| x.parse().ok()).collect());
+    json!({ "cpus": cpus, "load": load })
+}
+
+/// A process's CPU use since the last look, in percent of one CPU (Linux): pid -> (when, ticks)
+static CPU: Lazy<DashMap<u32, (i64, u64)>> = Lazy::new(Default::default);
+
+fn cpu_pct(pid: Option<u32>) -> Option<f64> {
+    let pid = pid?;
+    let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let rest = &s[s.rfind(')')? + 1..];
+    let f: Vec<&str> = rest.split_whitespace().collect();
+    let ticks: u64 = f.get(11)?.parse::<u64>().ok()? + f.get(12)?.parse::<u64>().ok()?;
+    #[cfg(target_os = "linux")]
+    let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as f64;
+    #[cfg(not(target_os = "linux"))]
+    let hz = 100.0;
+    let now = now_ms();
+    let prev = CPU.insert(pid, (now, ticks));
+    let (at, t0) = prev?;
+    let dt = (now - at) as f64 / 1000.0;
+    if dt < 0.2 {
+        return None;
+    }
+    Some(((ticks.saturating_sub(t0)) as f64 / hz / dt * 1000.0).round() / 10.0)
+}
+
+fn rate_json(c: &Count) -> Value {
+    json!({
+        "snaps": c.snaps, "msgs": c.msgs, "inputs": c.inputs, "sends": c.sends, "bytes_in": c.bytes_in, "bytes_out": c.bytes_out,
+        "dropped": c.dropped(),
+    })
+}
+
+/// The live readout of one match: its rates, the server's perf, what came from the server and,
+/// per member, round trip, what they got and sent each second, and what was dropped and why.
+fn match_readout(mid: &str, m: &Match) -> Value {
+    let mut members: Vec<Value> = m
+        .conns
+        .values()
+        .map(|c| {
+            json!({
+                "name": c.name, "slot": c.slot, "live": c.live, "rtt_ms": rtt_of(&c.user),
+                "per_s": rate_json(&c.meter.rate), "total": rate_json(&c.meter.total),
+            })
+        })
+        .collect();
+    members.sort_by_key(|x| x["slot"].as_u64().unwrap_or(u64::MAX));
+    let warning = WARNINGS.get(&set_key(&m.package, &m.game)).map(|w| json!({ "at": w.0, "text": w.1, "tick_hz": w.2, "suggest": w.3 }));
+    let fresh = m.perf.as_ref().filter(|(at, _)| now_ms() - at < 20_000);
+    json!({
+        "match": mid, "package": m.package, "game": m.game, "name": m.name, "process": m.proc,
+        "rates": m.rates.json(), "auto": m.auto,
+        "recommended": { "tick_hz": m.conf.tick_hz, "snap_hz": m.conf.snap_hz, "input_hz": m.conf.input_hz, "tick_range": [m.conf.tick_min, m.conf.tick_max] },
+        "perf": fresh.map(|x| x.1.clone()), "perf_at": fresh.map(|x| x.0),
+        "behind": fresh.map(|x| x.1["behind"].as_bool() == Some(true)).unwrap_or(false),
+        "warning": warning,
+        "server": { "per_s": rate_json(&m.meter.rate), "total": rate_json(&m.meter.total) },
+        "members": members,
+    })
+}
+
+/// The live readout for every running real-time match, and this computer's CPUs and load.
+pub fn readout() -> Value {
+    let mut ms: Vec<Value> = MATCHES.iter().map(|e| match_readout(e.key(), e.value())).collect();
+    ms.sort_by(|a, b| a["match"].as_str().cmp(&b["match"].as_str()));
+    json!({ "matches": ms, "host": host_info() })
+}
+
+/// A game's tick rate settings here, for the admin panel.
+fn game_rates(package: &str, m: &Value) -> Vec<Value> {
+    let games = m["games"].as_array().cloned().unwrap_or_default();
+    games
+        .iter()
+        .filter_map(|g| {
+            let id = g["id"].as_str()?;
+            let c = conf_for(m, id)?;
+            let (chosen, auto) = tick_setting(package, id);
+            let (r, _) = rates(package, id, &c);
+            let warning = WARNINGS.get(&set_key(package, id)).map(|w| json!({ "at": w.0, "text": w.1, "tick_hz": w.2, "suggest": w.3 }));
+            Some(json!({
+                "id": id, "name": g["name"].as_str().unwrap_or(id), "tick_hz": c.tick_hz, "tick_range": [c.tick_min, c.tick_max],
+                "snap_hz": c.snap_hz, "input_hz": c.input_hz, "chosen": chosen, "auto": auto, "rates": r.json(), "warning": warning,
+                "steps": TICK_STEPS.iter().copied().filter(|t| *t >= c.tick_min && *t <= c.tick_max).chain([c.tick_min, c.tick_max, c.tick_hz]).collect::<std::collections::BTreeSet<u32>>(),
+            }))
+        })
+        .collect()
+}
+
+/// The admin sets a game's tick rate (null: the recommended one) and auto.
+pub async fn set_rates(state: &Shared, package: &str, game: &str, tick: Option<u32>, auto: bool) -> Result<Value, String> {
+    let manifest: Option<String> = sqlx::query_scalar("SELECT manifest FROM game_packages WHERE id = ? AND active = 1").bind(package).fetch_optional(&state.db).await.ok().flatten();
+    let m: Value = manifest.and_then(|s| serde_json::from_str(&s).ok()).ok_or("That game isn't installed")?;
+    let c = conf_for(&m, game).ok_or("That game has no real-time server")?;
+    let r = set_tick(state, package, game, &c, tick, auto).await?;
+    // the pre-game worlds and the next matches pick it up; running matches keep theirs
+    Ok(json!({ "ok": true, "rates": r.json(), "chosen": tick_setting(package, game).0, "auto": auto }))
+}
+
 /// Settings → Games on this Llamble → Running game servers.
 pub async fn servers(state: &Shared) -> Value {
     let procs: Vec<Arc<Proc>> = PROCS.iter().map(|p| p.clone()).collect();
@@ -1556,19 +2106,22 @@ pub async fn servers(state: &Shared) -> Value {
         let matches: Vec<Value> = ms
             .iter()
             .map(|mid| {
+                let mut r = MATCHES.get(mid).map(|m| match_readout(mid, &m)).unwrap_or_else(|| json!({ "match": mid }));
                 let conns = MATCHES.get(mid).map(|m| m.conns.values().filter(|c| c.live).count()).unwrap_or(0);
-                json!({ "match": mid, "conns": conns, "tick": ticks.get(mid).cloned().unwrap_or(Value::Null) })
+                r["conns"] = json!(conns);
+                r["tick"] = ticks.get(mid).cloned().unwrap_or(Value::Null);
+                r
             })
             .collect();
         out.push(json!({
             "kind": "dedicated", "process": p.n, "pid": p.pid, "package": p.package, "version": p.version,
             "engine": p.engine.lock().unwrap().clone(), "started": p.started, "matches": matches, "capacity": p.cap,
             "memory_kb": rss_kb(p.pid).await, "stopping": p.stopping.load(Ordering::Relaxed), "stderr": p.tail(STDERR_LINES),
-            "network_blocked": p.netns,
+            "network_blocked": p.netns, "cpu_pct": cpu_pct(p.pid),
         }));
     }
     for (package, version, pid, tables, netns) in super::referee::running() {
-        out.push(json!({ "kind": "referee", "pid": pid, "package": package, "version": version, "tables": tables, "memory_kb": rss_kb(pid).await, "network_blocked": netns }));
+        out.push(json!({ "kind": "referee", "pid": pid, "package": package, "version": version, "tables": tables, "memory_kb": rss_kb(pid).await, "network_blocked": netns, "cpu_pct": cpu_pct(pid) }));
     }
     // every installed package with a server, and whether it's on
     let rows: Vec<(String, String, String)> = sqlx::query_as("SELECT id, version, manifest FROM game_packages WHERE active = 1 ORDER BY id").fetch_all(&state.db).await.unwrap_or_default();
@@ -1586,11 +2139,12 @@ pub async fn servers(state: &Shared) -> Value {
             "on": off.is_none(), "off_since": off.as_ref().map(|x| x.0), "off_reason": off.map(|x| x.1),
             "last_crash": crash.as_ref().map(|x| x.0), "crash_stderr": crash.map(|x| x.1).unwrap_or_default(),
             "crashes_recent": CRASHES.get(&id).map(|c| c.iter().filter(|t| now_ms() - **t < CRASH_WINDOW_MS).count()).unwrap_or(0),
+            "games": game_rates(&id, &m),
         }));
     }
     // has this system been able to block a game server's network (None: none started yet)
     let netns = *NETNS.lock().unwrap();
-    json!({ "servers": out, "packages": packages, "network_blocked": netns })
+    json!({ "servers": out, "packages": packages, "network_blocked": netns, "host": host_info() })
 }
 
 /// A package's game server log lines (the last 7 days, newest first), for staff.

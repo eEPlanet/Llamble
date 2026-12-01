@@ -1,16 +1,21 @@
 # Real-time games (protocol llamble-rt/1) with tests/fake_rt_server.py: the dedicated server
 # warming up when a lobby opens or at Start, matches and conns (join, leave, away and back with
-# the same conn and a full snap first), input coalescing and the caps (rate_limited, then a
-# kick), slot checks, spectators (delayed snaps, can't send), hidden information, results into
+# the same conn and a full snap first), inputs forwarded as they come and the abuse ceiling
+# (rate_limited, then a kick), slot checks, spectators (delayed snaps, can't send), hidden information, results into
 # leaderboards, status and highlights, a crash ending the game, three crashes stopping the
 # package's server (and an admin turning it back on), idle shutdown, a second process when the
 # first is full, the pre-game world (begin, rematch) and joining a match in progress.
 # Then (docs section 10): a package with a referee and a dedicated server (server.dedicated),
 # teams in a real-time game (create, join, start), binary frames and streams on the gateway
-# socket (latest wins per stream, the member's limits, rt_rate, too_big, binary snaps and
+# socket (every frame forwarded, the member's limits, rt_rate, too_big, binary snaps and
 # messages, a team target, a full snap), standings, log lines for staff, the server flagging a
 # player (warn the host, then remove), no network for the process, the host's stop (ended, or
 # closed after 10 s), max_minutes, blobs the server shares, and the spectator delay for binary.
+# Then rates and netcode: no pacing (snaps faster than declared and bursts all arrive), the
+# snap abuse ceiling, one-shot input events never lost (JSON events and the binary flag), a
+# backed-up socket keeping the newest snap per stream (and every reliable message), tick rate
+# settings reaching create and start, perf reports warning admins (and auto stepping down), and
+# the live readout (round trips, rates, drops).
 # Needs LLAMBLE_GAME_GRACE_MS=4000, LLAMBLE_GAME_IDLE_S=2, LLAMBLE_GAME_MINUTE_MS=4000 and LLAMBLE_STORE_URL=http://127.0.0.1:8188
 # (run_all.sh sets them).
 import base64, json, os, struct, sys, threading, time, requests
@@ -87,7 +92,7 @@ class Ear:
                 m = json.loads(raw)
             except Exception:
                 return
-            if m.get("t") in ("GAME", "GAME_RT"):
+            if m.get("t") in ("GAME", "GAME_RT", "GAME_SERVER_WARNING"):
                 m["at"] = time.time()
                 self.ev.append(m)
     def close(self):
@@ -145,7 +150,7 @@ time.sleep(1.2)
 assert servers(COLD) == [], "on_start: no process before Start"
 assert call(W, {"op": "start"}, COLD)["ok"]
 st = ew.wait(lambda m: m["op"] == "start", "start")
-assert st["slot"] == 0 and st["rt"] == {"input_hz": 10, "snap_hz": 15}, st
+assert st["slot"] == 0 and st["rt"] == {"input_hz": 10, "snap_hz": 15, "tick_hz": 15}, st
 first = snap(ew, what="first snap")
 assert first["full"] is True and first["session"] == st["session"], "a full snap comes first after joining"
 sv = servers(COLD)
@@ -195,14 +200,14 @@ assert ey.wait(lambda m: m["op"] == "error", "watching", rt=True)["code"] == "wa
 ex.send(RACE, {"op": "rt_input", "session": SID, "slot": 0, "seq": 1, "d": {"dx": 1}})
 assert ex.wait(lambda m: m["op"] == "error", "bad slot", rt=True)["code"] == "bad_slot"
 
-# ---- inputs: latest wins (10 a second here), too big is dropped
+# ---- inputs: every one goes straight on (10 a second is only the game's recommendation), too big is dropped
 for i in range(1, 9):
     ew.send(RACE, {"op": "rt_input", "session": SID, "seq": i, "d": {"dx": 0}})
 time.sleep(0.4)
 ew.send(RACE, {"op": "rt_input", "session": SID, "seq": 9, "d": {"pad": "x" * 3000}})
 time.sleep(0.3)
 got = ask(ew, RACE, SID, {"ask": "inputs"}, lambda d: "inputs" in d, "inputs")["inputs"]
-assert got == [1, 8], got
+assert got == list(range(1, 9)), got
 # a server snap over 16 KB is dropped (and noted for admins); messages still flow
 ew.clear()
 ask(ew, RACE, SID, {"big": True}, lambda d: d.get("after_big"), "after big")
@@ -280,7 +285,8 @@ assert call(W, {"op": "rematch"}, RACE)["ok"]
 SID2 = ex.wait(lambda m: m["op"] == "start", "rematch start")["session"]
 assert SID2 != SID
 snap(ex, lambda m: m["full"] and m["session"] == SID2, "x in the rematch")
-for i in range(200):
+# (the ceiling: 3 x input_hz or 128 a second, whichever is higher, with two seconds' burst)
+for i in range(900):
     ex.send(RACE, {"op": "rt_input", "session": SID2, "seq": i, "d": {"dx": 0}})
 assert ex.wait(lambda m: m["op"] == "error", "rate limited", rt=True)["code"] == "rate_limited"
 ex.wait(lambda m: m["op"] == "kicked", "kicked")
@@ -321,7 +327,7 @@ call(W, {"op": "leave"}, COLD)
 # ---- the pre-game world: a match as the lobby opens, Start sends begin, Rematch begins again
 for e in (ew, ex, ey, ez): e.clear()
 call(W, {"op": "host", "game": "race"}, WORLD)
-WL = ew.wait(lambda m: m["op"] == "lobby", "world lobby")["lobby"]["id"]
+WL = ew.wait(lambda m: m["op"] == "lobby" and m["lobby"].get("package") == WORLD, "world lobby")["lobby"]["id"]
 pre = snap(ew, lambda m: m["d"]["phase"] == "lobby", "world snap")
 WS = pre["session"]
 call(Z, {"op": "join", "id": WL}, WORLD)
@@ -399,7 +405,7 @@ assert call(W, {"op": "start"}, MUD)["ok"]
 st = ex.wait(lambda m: m["op"] == "start", "x race start")
 MS = st["session"]
 assert st["team"] == 0 and st["role"] == "codriver" and [(t["user"], t["role"]) for t in st["teammates"]] == [(WID, "driver")], st
-assert st["rt"] == {"input_hz": 60, "snap_hz": 60}
+assert st["rt"] == {"input_hz": 60, "snap_hz": 60, "tick_hz": 60}
 assert ey.wait(lambda m: m["op"] == "start", "y")["teammates"] == []
 snap(ew, lambda m: m["full"], "w race snap"); snap(ex, lambda m: m["full"], "x"); snap(ey, lambda m: m["full"], "y")
 info = ask(ex, MUD, MS, {"info": True}, lambda d: "create" in d, "x race info")
@@ -407,7 +413,7 @@ assert info["create"]["teams"] == [{"index": 0, "slots": [0, 1]}, {"index": 1, "
 assert [(x["slot"], x["team"], x["role"]) for x in info["create"]["slots"]] == [(0, 0, "driver"), (1, 0, "codriver"), (2, 1, "driver")]
 assert info["teams"][-1] == [0, "codriver"], info["teams"]
 
-# ---- binary frames: latest wins per stream, at most 60 a second (plus a short burst) in all
+# ---- binary frames: every one arrives, in order (two streams at about 120 a second each)
 t0 = time.time(); n = 0
 while time.time() - t0 < 1.0:
     for stream in (0, 1):
@@ -419,15 +425,15 @@ ex.send_bin(MS, b"ask", reliable=True)
 f = ex.wait_bin(lambda f: f["flags"] & 1 and f["p"].startswith(b"{"), "binary answer")
 got = json.loads(f["p"])
 total = sum(len(v) for v in got["bin"].values())
-assert 2 * n > 150 and total <= 75, (n, total)
+assert 2 * n > 150 and total == 2 * n, (n, total)
 for stream in ("0", "1"):
-    assert got["last"][stream] == "s%s:%d" % (stream, n - 1), ("latest wins", got["last"])
-    assert got["bin"][stream] == sorted(got["bin"][stream]), "in order"
+    assert got["last"][stream] == "s%s:%d" % (stream, n - 1), got["last"]
+    assert got["bin"][stream] == list(range(n)), "all of them, in order"
 assert f["hash"] == fnv(MS) and f["from"] == 255 and f["ver"] == 1
-assert not any(m["op"] == "error" and m["code"] == "rate_limited" for m in ex.rt()), "two streams at 60 a second isn't abuse"
-# reliable: 10 a second, then rt_rate; a binary payload over 1200 bytes is too_big
+assert not any(m["op"] == "error" and m["code"] == "rate_limited" for m in ex.rt()), "two streams at 120 a second isn't abuse"
+# reliable: 128 a second (a burst of 64), then rt_rate; a binary payload over 1200 bytes is too_big
 time.sleep(1.1)
-for i in range(15):
+for i in range(80):
     ex.send_bin(MS, b"noop", reliable=True)
 assert ex.wait(lambda m: m["op"] == "error" and m["code"] == "rt_rate", "rt_rate", rt=True)
 time.sleep(1.1)
@@ -551,4 +557,159 @@ if True:
     en = ew.wait(lambda m: m["op"] == "ended", "time's up", timeout=20)
     assert en["outcome"]["reason"] == "stopped" and en["outcome"]["by"] is None and time.time() - t0 < 15, en
     call(W, {"op": "leave"}, TIMED)
+
+# ==== rates and netcode: no pacing, abuse ceilings, one-shot events, tick rate settings, perf, the readout
+FAST = "rt.fast"
+fm = manifest(FAST, warm="on_start")
+fm["server"]["rt"] = {"input_hz": 20, "snap_hz": 15, "tick_hz": 30, "tick_range": [10, 64], "max_conns_per_match": 12}
+ok(requests.post(B + "/api/games/packages", headers=H(A), data=fake_store.signed_package(fm, FILES)))
+ea = Ear(A)
+fg = next(g for p in servers()["packages"] if p["id"] == FAST for g in p["games"])
+assert fg["tick_hz"] == 30 and fg["tick_range"] == [10, 64] and fg["chosen"] is None and fg["auto"] is False, fg
+assert fg["rates"] == {"tick_hz": 30, "snap_hz": 15, "input_hz": 20} and 64 in fg["steps"] and 10 in fg["steps"], fg
+assert "cpus" in servers()["host"]
+# the admin's tick rate: within the game's range, managers only
+rp = lambda t, body: requests.post(f"{B}/api/games/servers/{FAST}/rates", headers=H(t), json=body)
+assert rp(W, {"game": "race", "tick_hz": 64}).status_code == 403
+assert rp(A, {"game": "race", "tick_hz": 100}).status_code == 400
+assert ok(rp(A, {"game": "race", "tick_hz": 64}))["rates"] == {"tick_hz": 64, "snap_hz": 15, "input_hz": 20}
+for e in (ew, ex, ey, ez): e.clear()
+call(W, {"op": "host", "game": "race"}, FAST)
+FL = ew.wait(lambda m: m["op"] == "lobby" and m["lobby"]["package"] == FAST, "fast lobby")["lobby"]["id"]
+call(X, {"op": "join", "id": FL}, FAST); call(X, {"op": "ready", "on": True}, FAST)
+ex.wait(lambda m: m["op"] == "lobby" and m["lobby"]["package"] == FAST and len(m["lobby"]["members"]) == 2, "x in the fast lobby")
+assert call(W, {"op": "start"}, FAST)["ok"]
+st = ew.wait(lambda m: m["op"] == "start" and m.get("rt"), "fast start")
+FS = st["session"]
+assert st["rt"] == {"input_hz": 20, "snap_hz": 15, "tick_hz": 64}, st["rt"]
+snap(ew, lambda m: m["full"] and m["session"] == FS, "fast full"); snap(ex, lambda m: m["full"] and m["session"] == FS, "x fast full")
+info = ask(ew, FAST, FS, {"info": True}, lambda d: "create" in d, "fast info")
+assert (info["create"]["tick_hz"], info["create"]["snap_hz"], info["create"]["input_hz"]) == (64, 15, 20), info["create"]
+
+# ---- no pacing: snaps four times faster than the declared 15 a second all arrive, and so does a burst
+ew.send(FAST, {"op": "rt_send", "session": FS, "d": {"fast": {"hz": 60, "n": 60, "stream": 1}}})
+until(lambda: len([m for m in ew.rt() if m["op"] == "rt_snap" and "fast" in m["d"]]) == 60, "60 snaps at 60 a second", 6)
+fast = [m["d"]["fast"] for m in ew.rt() if m["op"] == "rt_snap" and "fast" in m["d"]]
+assert fast == list(range(60)), fast
+ew.send(FAST, {"op": "rt_send", "session": FS, "d": {"burst": {"n": 100, "stream": 3}}})
+until(lambda: len([m for m in ew.rt() if m["op"] == "rt_snap" and "burst" in m["d"]]) == 100, "a burst of 100", 6)
+# ---- the abuse ceiling for snaps: 3 x 15 or 128 a second (one second's burst) per player and stream
+time.sleep(1.1)
+ew.clear()
+ew.send(FAST, {"op": "rt_send", "session": FS, "d": {"burst": {"n": 600, "stream": 5}}})
+time.sleep(1.0)
+nb = len([m for m in ew.rt() if m["op"] == "rt_snap" and "burst" in m["d"]])
+assert 128 <= nb < 400, nb
+until(lambda: any("snaps for match" in l and "dropped" in l for x in servers(FAST) for l in x["stderr"]), "a note for admins")
+
+# ---- one-shot events are never lost, even when inputs over the ceiling are coalesced (latest wins)
+ew.clear()
+time.sleep(2.1)  # a full burst again
+sent_events = []
+# (two seconds' burst is 256 on a stream: a few dozen past it wait, a warning but no kick)
+for i in range(285):
+    msg = {"op": "rt_input", "session": FS, "seq": i, "stream": 2, "d": {"x": i}}
+    if i % 10 == 0 or i >= 270:
+        msg["events"] = [{"click": i}]
+        sent_events.append({"click": i})
+    ew.send(FAST, msg)
+time.sleep(1.0)
+got = ask(ew, FAST, FS, {"ask": "events"}, lambda d: "events" in d, "events")
+assert got["events"]["2"] == sent_events, (len(got["events"]["2"]), len(sent_events))
+assert got["lastd"]["2"] == {"x": 284}, got["lastd"]
+assert got["count"]["2"] < 285, ("some continuous inputs were coalesced over the ceiling", got["count"])
+assert not any(m["op"] == "kicked" for m in ew.game())
+# binary: inputs flagged "has events" (byte 3, bit 0) are held in order, never replaced
+time.sleep(2.1)
+for i in range(285):
+    ex.ws.send_binary(bytes([1, 0, 4, 1 if i % 15 == 0 else 0]) + struct.pack("<II", fnv(FS), i) + (b"e%d" % i if i % 15 == 0 else b"m%d" % i))
+time.sleep(1.0)
+got = ask(ex, FAST, FS, {"ask": "events"}, lambda d: "bin_events" in d, "binary events")
+assert got["bin_events"]["4"] == list(range(0, 285, 15)), got["bin_events"]
+assert got["bin"]["4"][-1] == 284 and len(got["bin"]["4"]) < 285, len(got["bin"]["4"])
+assert not any(m["op"] == "kicked" for m in ex.game())
+
+# ---- a backed-up socket gets only the newest snap per stream (and every reliable message)
+from websocket import create_connection as cc
+import socket as so
+slow = cc(B.replace("http", "ws") + "/api/gateway?access_token=" + X, sockopt=((so.SOL_SOCKET, so.SO_RCVBUF, 4096),))
+slow.recv()
+time.sleep(2.1)
+ex.send(FAST, {"op": "rt_send", "session": FS, "d": {"flood": {"n": 120, "streams": 8, "size": 12000}}})
+time.sleep(3.0)  # the slow socket reads nothing meanwhile
+slow.settimeout(5)
+last, n, done, got_any = {}, 0, False, False
+end = time.time() + 30
+while time.time() < end and not done:
+    raw = slow.recv()
+    if isinstance(raw, bytes):
+        if raw[12:13] == b"F":
+            st_, tk = raw[12:].split(b":")[0:2]
+            last[int(st_[1:])] = int(tk); n += 1
+    elif '"flood":"done"' in raw.replace(" ", ""):
+        done = True
+slow.close()
+assert done, "the reliable message after the flood arrives"
+assert all(last.get(s_) == 119 for s_ in range(8)), ("the newest snap per stream arrives", last)
+assert n < 8 * 120, ("older ones were dropped while the socket was backed up", n)
+# the quick socket of the same person got all of them
+until(lambda: sum(1 for f in ex.frames() if f["p"][:1] == b"F") == 8 * 120, "every flood frame on the quick socket", 10)
+rx_ = next(x for x in ok(requests.get(B + "/api/games/servers/readout", headers=H(A)))["matches"] if x["match"] == FS)
+mx = next(x for x in rx_["members"] if x["slot"] == 1)
+assert mx["total"]["dropped"]["backed_up"] > 0, mx
+
+# ---- the live readout: round trips, rates, drops; managers only
+assert requests.get(B + "/api/games/servers/readout", headers=H(W)).status_code == 403
+def ro():
+    r = ok(requests.get(B + "/api/games/servers/readout", headers=H(A)))
+    return next((x for x in r["matches"] if x["match"] == FS), None), r
+mr, r = until(lambda: (lambda x: x if x[0] and all(m["rtt_ms"] is not None for m in x[0]["members"]) else None)(ro()), "round trips", 8)
+assert r["host"]["cpus"] >= 1 and mr["rates"] == {"tick_hz": 64, "snap_hz": 15, "input_hz": 20} and mr["recommended"]["tick_range"] == [10, 64], mr
+mw = next(x for x in mr["members"] if x["slot"] == 0)
+assert 0 <= mw["rtt_ms"] < 1000 and mw["name"] == "wren", mw
+assert mw["total"]["dropped"]["abuse"] > 0 and mw["total"]["inputs"] > 0 and mw["total"]["snaps"] > 0, mw
+until(lambda: ro()[0]["server"]["per_s"]["snaps"] > 0, "snaps a second from the server")
+assert any(m["match"] == FS and "members" in m for x in servers(FAST) for m in x["matches"]), "Running game servers shows it too"
+
+# ---- perf reports: falling behind twice warns the admins once (with a step down to try)
+ea.clear()
+bad = {"tick_hz": 64, "frame_ms_avg": 25.0, "frame_ms_max": 41.0, "late_ticks": 120}
+for _ in range(2):
+    ew.send(FAST, {"op": "rt_send", "session": FS, "d": {"perf": bad}})
+    time.sleep(0.2)
+wn = until(lambda: next((e["d"] for e in list(ea.ev) if e["t"] == "GAME_SERVER_WARNING"), None), "a warning for admins")
+assert wn["text"] == "Dot Race rt.fast can't keep 64 ticks here; try 60" and wn["suggest"] == 60 and wn["package"] == FAST, wn
+mr = ro()[0]
+assert mr["behind"] and mr["perf"]["frame_ms_avg"] == 25.0 and mr["warning"]["text"] == wn["text"], mr
+assert next(g for p in servers()["packages"] if p["id"] == FAST for g in p["games"])["warning"]["suggest"] == 60
+ew.send(FAST, {"op": "rt_send", "session": FS, "d": {"perf": bad}})
+time.sleep(0.4)
+assert len([e for e in list(ea.ev) if e["t"] == "GAME_SERVER_WARNING"]) == 1, "once per tick rate"
+assert not any(m["op"] == "rt_rates" for m in ew.rt()), "auto is off: nothing changes by itself"
+ew.send(FAST, {"op": "rt_send", "session": FS, "d": {"perf": {"tick_hz": 64, "frame_ms_avg": 3.0, "frame_ms_max": 6.0, "late_ticks": 0}}})
+until(lambda: not ro()[0]["behind"], "keeping up again")
+for t in (W, X): call(t, {"op": "leave"}, FAST)
+
+# ---- auto: three behind in a row lower a running match to the next step, and the admins hear it
+assert ok(rp(A, {"game": "race", "tick_hz": 64, "auto": True}))["auto"] is True
+for e in (ew, ex, ea): e.clear()
+call(W, {"op": "host", "game": "race"}, FAST)
+ew.wait(lambda m: m["op"] == "lobby" and m["lobby"]["package"] == FAST, "auto lobby")
+assert call(W, {"op": "start"}, FAST)["ok"]
+FS2 = ew.wait(lambda m: m["op"] == "start" and m.get("rt"), "auto start")["session"]
+snap(ew, lambda m: m["full"] and m["session"] == FS2, "auto full")
+for _ in range(3):
+    ew.send(FAST, {"op": "rt_send", "session": FS2, "d": {"perf": bad}})
+    time.sleep(0.2)
+rr = ew.wait(lambda m: m["op"] == "rt_rates", "new rates for the players", rt=True)
+assert (rr["session"], rr["tick_hz"], rr["snap_hz"], rr["input_hz"]) == (FS2, 60, 15, 20), rr
+assert ask(ew, FAST, FS2, {"info": True}, lambda d: d.get("rates"), "server told")["rates"] == [{"tick_hz": 60, "snap_hz": 15, "input_hz": 20}]
+until(lambda: any("lowered to 60" in e["d"]["text"] for e in list(ea.ev) if e["t"] == "GAME_SERVER_WARNING"), "the admins hear it")
+fg = next(g for p in servers()["packages"] if p["id"] == FAST for g in p["games"])
+assert fg["chosen"] == 60 and fg["auto"] is True, fg
+assert next(x for x in ok(requests.get(B + "/api/games/servers/readout", headers=H(A)))["matches"] if x["match"] == FS2)["rates"]["tick_hz"] == 60
+# back to the recommended rate (null), auto off
+assert ok(rp(A, {"game": "race", "tick_hz": None, "auto": False}))["rates"]["tick_hz"] == 30
+call(W, {"op": "leave"}, FAST)
+ea.close()
 print("ok")

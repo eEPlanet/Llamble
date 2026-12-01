@@ -1461,12 +1461,20 @@ const ago = (t: number) => {
  * they hold, memory, crashes and their recent log, with a switch to stop a game's servers. */
 function RunningServers() {
   const [r, setR] = useState<any>(null);
+  const [live, setLive] = useState<any>(null);
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const load = () => api("/api/games/servers").then(setR).catch(() => setR(null));
   useEffect(() => {
     load();
     const t = setInterval(load, 3000);
-    return () => clearInterval(t);
+    // the live readout (round trips, rates, drops) every second
+    const readout = () => api("/api/games/servers/readout").then(setLive).catch(() => {});
+    readout();
+    const t2 = setInterval(readout, 1000);
+    return () => {
+      clearInterval(t);
+      clearInterval(t2);
+    };
   }, []);
   if (!r || !r.packages.length) return null;
   const toggle = async (id: string, on: boolean) => {
@@ -1481,6 +1489,7 @@ function RunningServers() {
     <>
       <h3>Running game servers</h3>
       <p className="muted small">Each game runs its own server here. Turning one off ends the games on it until you turn it back on.</p>
+      {(live?.host || r.host) && <HostLine h={live?.host || r.host} />}
       {r.network_blocked === false && (
         <p className="muted small network-note">Network not blocked on this system: game servers here could reach the network. (On Linux they're blocked when the system allows a network namespace.)</p>
       )}
@@ -1499,6 +1508,7 @@ function RunningServers() {
               </span>
               <Toggle on={p.on} onChange={(on) => toggle(p.id, on)} />
             </div>
+            {p.games?.map((g: any) => <TickRate key={g.id} pkg={p.id} g={g} reload={load} />)}
             {procs.length === 0 && <span className="muted small">Not running</span>}
             {procs.map((s: any, i: number) => {
               const k = `${p.id}:${s.process ?? s.pid ?? i}`;
@@ -1509,9 +1519,12 @@ function RunningServers() {
                   {s.pid ? ` (pid ${s.pid})` : ""} · {holds}
                   {s.kind === "dedicated" && s.matches.length > 0 && ` · ${s.matches.reduce((n: number, m: any) => n + m.conns, 0)} connected`}
                   {s.memory_kb != null && ` · ${Math.round(s.memory_kb / 1024)} MB`}
+                  {s.cpu_pct != null && ` · CPU ${s.cpu_pct}%`}
                   {s.started && ` · started ${ago(s.started)}`}
                   {s.stopping && " · stopping"}
                   {s.network_blocked === false && " · network not blocked on this system"}
+                  {s.kind === "dedicated" &&
+                    s.matches.map((m: any) => <MatchReadout key={m.match} m={live?.matches?.find((x: any) => x.match === m.match) || m} />)}
                   {s.stderr && s.stderr.length > 0 && (
                     <>
                       {" · "}
@@ -1537,6 +1550,94 @@ function RunningServers() {
         );
       })}
     </>
+  );
+}
+
+/** This computer: CPUs and load, to help pick tick rates. */
+function HostLine({ h }: { h: any }) {
+  const load = Array.isArray(h.load) && h.load.length ? h.load[0] : null;
+  return (
+    <p className="muted small">
+      This computer: {h.cpus} CPU{h.cpus === 1 ? "" : "s"}
+      {load != null && ` · load ${load.toFixed(2)} (${Math.round((load / Math.max(1, h.cpus)) * 100)}% busy)`}
+    </p>
+  );
+}
+
+/** A real-time game's tick rate here: the game's recommended one or another in its range, and
+ *  auto (step down when its server keeps falling behind). */
+function TickRate({ pkg, g, reload }: { pkg: string; g: any; reload: () => void }) {
+  const [lo, hi] = g.tick_range || [g.tick_hz, g.tick_hz];
+  const save = async (tick: number | null, auto: boolean) => {
+    try {
+      await api(`/api/games/servers/${encodeURIComponent(pkg)}/rates`, { body: { game: g.id, tick_hz: tick, auto } });
+      reload();
+    } catch (e: any) {
+      toast(e.message, "error");
+    }
+  };
+  const chosen = g.chosen ?? g.tick_hz;
+  return (
+    <div className="muted small" style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+      <span>
+        {g.name}: tick rate
+      </span>
+      {lo === hi ? (
+        <span>{g.tick_hz} a second (the game's only one)</span>
+      ) : (
+        <select value={chosen} onChange={(e) => save(Number(e.target.value) === g.tick_hz ? null : Number(e.target.value), !!g.auto)}>
+          {(g.steps || [g.tick_hz]).map((t: number) => (
+            <option key={t} value={t}>
+              {t} a second{t === g.tick_hz ? " (recommended)" : ""}
+            </option>
+          ))}
+        </select>
+      )}
+      <span>
+        · snaps {g.rates?.snap_hz}/s · input {g.rates?.input_hz}/s
+      </span>
+      {lo !== hi && (
+        <label style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+          <input type="checkbox" checked={!!g.auto} onChange={(e) => save(g.chosen ?? null, e.target.checked)} /> Lower it when the server can't keep up
+        </label>
+      )}
+      {g.warning && <span className="error-text">{g.warning.text} ({ago(g.warning.at)})</span>}
+    </div>
+  );
+}
+
+const kb = (b: number) => (b >= 1024 ? `${(b / 1024).toFixed(1)} KB` : `${b} B`);
+const dropText = (d: any) => {
+  if (!d) return "";
+  const parts = [d.backed_up ? `${d.backed_up} backed-up socket` : "", d.abuse ? `${d.abuse} over the limit` : "", d.size ? `${d.size} too big` : ""].filter(Boolean);
+  return parts.length ? `dropped ${parts.join(", ")}` : "";
+};
+
+/** One match's live readout: its rates, how its server keeps up, and per member the round
+ *  trip, snaps and inputs a second, bytes, and what was dropped and why. */
+function MatchReadout({ m }: { m: any }) {
+  if (!m.rates) return null;
+  const sv = m.server?.per_s;
+  return (
+    <div className="rt-readout" style={{ marginTop: 4 }}>
+      <div>
+        Match {String(m.match).slice(0, 8)} · {m.rates.tick_hz} ticks, {m.rates.snap_hz} snaps, {m.rates.input_hz} inputs a second
+        {m.perf && ` · frame ${m.perf.frame_ms_avg.toFixed(1)} ms (max ${m.perf.frame_ms_max.toFixed(1)}, budget ${m.perf.budget_ms.toFixed(1)}) · ${m.perf.late_ticks} late`}
+        {m.behind && <span className="error-text"> · falling behind</span>}
+        {sv && ` · from the server ${sv.snaps} snaps, ${sv.msgs} messages, ${kb(sv.bytes_in)} a second`}
+        {sv && dropText(sv.dropped) && ` · ${dropText(sv.dropped)}`}
+      </div>
+      {(m.members || []).map((x: any, i: number) => (
+        <div key={i} style={{ paddingLeft: 12 }}>
+          {x.name} ({x.slot == null ? "watching" : `slot ${x.slot}`}){!x.live && " · away"}
+          {x.rtt_ms != null && ` · ${x.rtt_ms} ms round trip`}
+          {` · gets ${x.per_s.snaps} snaps and ${x.per_s.msgs} messages, sends ${x.per_s.inputs} inputs and ${x.per_s.sends} messages a second`}
+          {` · ${kb(x.per_s.bytes_out)}/s down, ${kb(x.per_s.bytes_in)}/s up`}
+          {dropText(x.per_s.dropped) && <span className="error-text"> · {dropText(x.per_s.dropped)} this second</span>}
+          {dropText(x.total.dropped) && ` · in all ${dropText(x.total.dropped)}`}
+        </div>
+      ))}
+    </div>
   );
 }
 

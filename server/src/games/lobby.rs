@@ -1417,7 +1417,9 @@ fn start_msg(l: &Lobby, mem: &Member, max: usize) -> Value {
         "slots": names, "options": l.options,
     });
     if let Some(c) = &l.rt {
-        msg["rt"] = json!({ "input_hz": c.input_hz, "snap_hz": c.snap_hz });
+        // the rates the match runs at here (the admin's tick rate, or the game's recommended ones)
+        let r = l.table.as_deref().and_then(rt::rates_of).unwrap_or_else(|| rt::rates(&l.package, &l.game, c).0);
+        msg["rt"] = json!({ "input_hz": r.input_hz, "snap_hz": r.snap_hz, "tick_hz": r.tick_hz });
     }
     if l.teams.is_some() {
         let (team, role) = l.team_role(slot);

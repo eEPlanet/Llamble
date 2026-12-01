@@ -8,8 +8,9 @@
 # The "game" is a stand-in page that speaks the lobby protocol over postMessage; the referee
 # is tests/fake_referee.py. Then a real-time game with teams (tests/fake_rt_server.py): the
 # lobby page's team boxes (take an empty role, the host drags someone to another team), binary
-# frames through the web frame ({rt: ArrayBuffer}, both ways), the server's standings on the
-# lobby page, and the host's Stop. Lobby voice: "Join lobby voice" / "Leave voice" on the lobby
+# frames through the web frame ({rt: ArrayBuffer}, both ways; every input arrives, and the
+# "has events" flag), the live readout and tick rate in Running game servers, the server's
+# standings on the lobby page, and the host's Stop. Lobby voice: "Join lobby voice" / "Leave voice" on the lobby
 # page, the game's voice_join / voice_leave doing the same, and the host's pick for where
 # players who are out talk (dead_voice, a picker like the rotation's). Where a lobby starts
 # (needs the voice server settings, LIVEKIT_URL and its key and secret, for calls): a voice
@@ -42,6 +43,9 @@ window.send = function (m) { parent.postMessage(JSON.stringify(m), '*'); };
 window.sendRt = function (text, stream, reliable, seq) { var b = new Uint8Array(text.length);
   for (var i = 0; i < text.length; i++) b[i] = text.charCodeAt(i);
   parent.postMessage({rt: b.buffer, stream: stream || 0, reliable: !!reliable, seq: seq || 0}, '*', [b.buffer]); };
+window.sendRtEv = function (text, stream, seq) { var b = new Uint8Array(text.length);
+  for (var i = 0; i < text.length; i++) b[i] = text.charCodeAt(i);
+  parent.postMessage({rt: b.buffer, stream: stream || 0, reliable: false, seq: seq || 0, events: true}, '*', [b.buffer]); };
 var ctx = JSON.parse(new URLSearchParams(location.search).get('llamble') || '{}');
 send({op: 'hello', protocol: 'llamble-lobby/1', game: ctx.game, context: ctx});
 </script>"""
@@ -258,14 +262,28 @@ with sync_playwright() as p:
     fr.wait_for_function("window.bins.some(b => b.text === 'echo:hello')", timeout=8000)
     e = fr.evaluate("window.bins.find(b => b.text === 'echo:hello')")
     assert e["from"] == st["slot"] == 2 and e["stream"] == 5 and e["reliable"] is True, e
-    # unreliable inputs from the frame reach the server, newest kept
+    # unreliable inputs from the frame reach the server: every one, straight on (none held or
+    # replaced on the way), and one carrying a one-shot event keeps its "has events" flag
     for i in range(5):
         fr.evaluate(f"sendRt('in:{i}', 1, false, {i})")
+    fr.evaluate("sendRtEv('click', 1, 5)")
     pg.wait_for_timeout(300)
     fr.evaluate("sendRt('ask', 0, true)")
     fr.wait_for_function("window.bins.some(b => b.text[0] === '{')", timeout=8000)
     asked = json.loads(fr.evaluate("window.bins.filter(b => b.text[0] === '{').pop().text"))
-    assert asked["last"]["1"] == "in:4", asked
+    assert asked["last"]["1"] == "click" and asked["bin"]["1"] == [0, 1, 2, 3, 4, 5] and asked["bin_events"]["1"] == [5], asked
+    # Running game servers: the game's tick rate, and the live readout of the match
+    pg.locator("button[title='User Settings']").first.click()
+    pg.get_by_text("Games on this Llamble", exact=True).click()
+    ro = pg.locator(".rt-readout").first
+    ro.wait_for(timeout=8000)
+    pg.locator(".rt-readout", has_text="round trip").first.wait_for(timeout=10000)
+    assert "30 ticks, 30 snaps, 30 inputs a second" in ro.inner_text() and "Maya" in ro.inner_text(), ro.inner_text()
+    assert pg.get_by_text("Race: tick rate").count() == 1 and pg.get_by_text("30 a second (the game's only one)").count() == 1
+    assert pg.get_by_text("This computer:").count() == 1
+    ro.scroll_into_view_if_needed()
+    pg.screenshot(path="/tmp/shots/games-readout.png")
+    pg.keyboard.press("Escape"); pg.wait_for_timeout(500)
     # the server's standings show on the lobby page
     fr.evaluate("sendRt('standings', 0, true)")
     pg.locator(".lobby-head").get_by_role("button", name="Back to the game").click()
@@ -302,7 +320,7 @@ with sync_playwright() as p:
     call(S, {"op": "leave"})
     # maya hosts from the room: who can join, and moving the players to the lobby's voice
     assert call(M, {"op": "host", "game": "ttt", "origin": vroom["id"]})["ok"]
-    pg.locator(".game-hub-btn").first.click()
+    pg.locator(".game-hub-btn[title^='Test Games']").first.click()
     sel = pg.locator("select.lobby-join")
     sel.wait_for(timeout=8000)
     assert sel.input_value() == "call" and sel.locator("option").count() == 3

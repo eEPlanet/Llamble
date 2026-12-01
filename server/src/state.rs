@@ -134,49 +134,72 @@ pub struct Hub {
     bins: DashMap<String, Vec<(u64, std::sync::Arc<RtOut>)>>,
 }
 
-/// A connection's outgoing real-time game frames. Reliable ones queue in order; for unreliable
-/// ones only the newest per key (sender and stream) waits, so a slow socket never builds a
-/// backlog of stale frames: it gets the latest when it's ready again.
+/// A connection's outgoing real-time game frames and messages (binary frames, and the JSON
+/// `GAME_RT` snaps and messages), in the order they were sent. Nothing is paced or dropped while
+/// the socket keeps up. Only when it's backed up (an unreliable item has waited
+/// `RT_STALE_MS`, or too much is waiting) does the newest unreliable item per key (sender and
+/// stream) replace the older ones still waiting, so a slow socket never builds a backlog of
+/// stale snaps. Reliable items (messages, full snaps) are never replaced.
 #[derive(Default)]
 pub struct RtOut {
     q: std::sync::Mutex<RtQ>,
     pub notify: tokio::sync::Notify,
+    /// unreliable items replaced by newer ones (a backed-up socket), and reliable ones past
+    /// RT_RELIABLE_MAX
+    pub dropped: AtomicU64,
+}
+
+/// One thing for the socket: a binary frame or a text (JSON) message.
+#[derive(Clone)]
+pub enum RtItem {
+    Bin(axum::body::Bytes),
+    Text(String),
 }
 
 #[derive(Default)]
 struct RtQ {
-    reliable: std::collections::VecDeque<axum::body::Bytes>,
-    latest: Vec<(u16, axum::body::Bytes)>,
+    /// (key for unreliable items, when it was queued, the item)
+    items: std::collections::VecDeque<(Option<u32>, i64, RtItem)>,
 }
 
-/// reliable frames waiting for one connection, at most (the oldest go past this: that socket
+/// reliable items waiting for one connection, at most (the oldest go past this: that socket
 /// is hopelessly behind)
 const RT_RELIABLE_MAX: usize = 4096;
+/// an unreliable item that has waited this long means the socket isn't keeping up
+const RT_STALE_MS: i64 = 25;
+/// ... and so does this many items waiting (a burst at once is fine below this)
+const RT_BACKED_ITEMS: usize = 1024;
 
 impl RtOut {
-    pub fn push(&self, key: u16, reliable: bool, b: axum::body::Bytes) {
+    pub fn push(&self, key: u32, reliable: bool, item: RtItem) {
+        let now = crate::error::now_ms();
         {
             let mut q = self.q.lock().unwrap();
             if reliable {
-                q.reliable.push_back(b);
-                if q.reliable.len() > RT_RELIABLE_MAX {
-                    q.reliable.pop_front();
+                q.items.push_back((None, now, item));
+                if q.items.iter().filter(|x| x.0.is_none()).count() > RT_RELIABLE_MAX {
+                    if let Some(i) = q.items.iter().position(|x| x.0.is_none()) {
+                        q.items.remove(i);
+                        self.dropped.fetch_add(1, Ordering::Relaxed);
+                    }
                 }
-            } else if let Some(x) = q.latest.iter_mut().find(|x| x.0 == key) {
-                x.1 = b;
             } else {
-                q.latest.push((key, b));
+                let backed = q.items.len() >= RT_BACKED_ITEMS || q.items.iter().any(|x| x.0 == Some(key) && now - x.1 >= RT_STALE_MS);
+                if backed {
+                    let before = q.items.len();
+                    q.items.retain(|x| x.0 != Some(key));
+                    self.dropped.fetch_add((before - q.items.len()) as u64, Ordering::Relaxed);
+                }
+                q.items.push_back((Some(key), now, item));
             }
         }
         self.notify.notify_one();
     }
 
-    /// Everything waiting: reliable frames in order, then the newest of each unreliable stream.
-    pub fn take(&self) -> Vec<axum::body::Bytes> {
+    /// Everything waiting, in order.
+    pub fn take(&self) -> Vec<RtItem> {
         let mut q = self.q.lock().unwrap();
-        let mut out: Vec<axum::body::Bytes> = q.reliable.drain(..).collect();
-        out.extend(q.latest.drain(..).map(|x| x.1));
-        out
+        q.items.drain(..).map(|x| x.2).collect()
     }
 }
 
@@ -192,9 +215,25 @@ impl Hub {
     pub fn send_bin(&self, user_id: &str, key: u16, reliable: bool, b: axum::body::Bytes) {
         if let Some(e) = self.bins.get(user_id) {
             for (_, q) in e.iter() {
-                q.push(key, reliable, b.clone());
+                q.push(key as u32, reliable, RtItem::Bin(b.clone()));
             }
         }
+    }
+
+    /// A real-time game's JSON event (`GAME_RT`) to every connection of a person, in order with
+    /// its binary frames (`key` above 0xffff, so JSON and binary never replace each other).
+    pub fn send_rt_text(&self, user_id: &str, key: u32, reliable: bool, t: &str, d: &impl Serialize) {
+        let payload = json!({ "t": t, "d": d }).to_string();
+        if let Some(e) = self.bins.get(user_id) {
+            for (_, q) in e.iter() {
+                q.push(key, reliable, RtItem::Text(payload.clone()));
+            }
+        }
+    }
+
+    /// Real-time items dropped for a person so far because their socket was backed up.
+    pub fn rt_dropped(&self, user_id: &str) -> u64 {
+        self.bins.get(user_id).map(|e| e.iter().map(|(_, q)| q.dropped.load(Ordering::Relaxed)).sum()).unwrap_or(0)
     }
 
     /// Is this person shown online (any connection that isn't quiet)?

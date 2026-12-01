@@ -309,6 +309,8 @@ async fn session(state: Shared, auth: AuthUser, sock: WebSocket, quiet: bool) {
 
     let mut last_seen = Instant::now();
     let mut ping = tokio::time::interval(Duration::from_secs(25));
+    let mut rtt_ping = tokio::time::interval(Duration::from_millis(crate::games::rt::RTT_PING_MS));
+    rtt_ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut stopping = SHUTDOWN.subscribe();
     loop {
         tokio::select! {
@@ -325,11 +327,25 @@ async fn session(state: Shared, auth: AuthUser, sock: WebSocket, quiet: bool) {
                 None => break, // kicked
             },
             _ = rtq.notify.notified() => {
-                // a real-time game's frames: what's waiting now (newer frames replace older
-                // unreliable ones while this socket is busy)
+                // a real-time game's frames and messages: what's waiting now, in order (newer
+                // unreliable ones replace older ones only while this socket is backed up).
+                // Text events queued before them go first (a game's start before its snaps).
                 let mut failed = false;
-                for b in rtq.take() {
-                    if sink.send(WsMsg::Binary(b)).await.is_err() { failed = true; break; }
+                let mut gone = false;
+                loop {
+                    match rx.try_recv() {
+                        Ok(text) => if sink.send(WsMsg::Text(text.into())).await.is_err() { failed = true; break },
+                        Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
+                        Err(_) => { gone = true; break }
+                    }
+                }
+                if failed || gone { break; }
+                for item in rtq.take() {
+                    let r = match item {
+                        crate::state::RtItem::Bin(b) => sink.send(WsMsg::Binary(b)).await,
+                        crate::state::RtItem::Text(t) => sink.send(WsMsg::Text(t.into())).await,
+                    };
+                    if r.is_err() { failed = true; break; }
                 }
                 if failed { break; }
             },
@@ -443,9 +459,26 @@ async fn session(state: Shared, auth: AuthUser, sock: WebSocket, quiet: bool) {
                     last_seen = Instant::now();
                     crate::games::rt::from_app_bin(&state, &auth, &b).await;
                 }
-                Some(Ok(WsMsg::Pong(_))) | Some(Ok(WsMsg::Ping(_))) => last_seen = Instant::now(),
+                Some(Ok(WsMsg::Pong(p))) => {
+                    last_seen = Instant::now();
+                    // our round-trip ping for a member in a real-time game
+                    if p.len() == 12 && &p[..4] == b"llrt" {
+                        let sent = i64::from_le_bytes(p[4..12].try_into().unwrap_or([0; 8]));
+                        crate::games::rt::set_rtt(&auth.id, crate::error::now_ms() - sent);
+                    }
+                }
+                Some(Ok(WsMsg::Ping(_))) => last_seen = Instant::now(),
                 Some(Ok(WsMsg::Close(_))) | None | Some(Err(_)) => break,
             },
+            _ = rtt_ping.tick() => {
+                // members in a real-time match: a ping every couple of seconds for the round trip
+                // (browsers answer pings by themselves, so games need nothing for it)
+                if crate::games::rt::in_match(&auth.id) {
+                    let mut p = b"llrt".to_vec();
+                    p.extend_from_slice(&crate::error::now_ms().to_le_bytes());
+                    if sink.send(WsMsg::Ping(p.into())).await.is_err() { break; }
+                }
+            }
             _ = ping.tick() => {
                 if last_seen.elapsed() > Duration::from_secs(90) { break; }
                 if sink.send(WsMsg::Ping(Vec::new().into())).await.is_err() { break; }
