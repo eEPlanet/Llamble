@@ -193,6 +193,13 @@ All of this is done by the **client app and the instance**. The game itself neve
 - **Seat lease:** the instance gives out a seat lease of **5 minutes**. The client renews it every **2 minutes** (`game_heartbeat`). A crashed app or a lost connection frees the seat within 5 minutes.
 - **No seat free:** the person sees a "waiting for a seat" message and gets pinged when one frees up.
 - **Spectating** never needs a seat.
+- **Where licenses come from:** each member links their own Llamble account on the instance (My
+  Settings → Llamble account). The instance then gets that member's games and seat packs as
+  store-signed personal licenses: when they link, when they press Refresh, and every 6 hours.
+  Nothing paid belongs to the instance itself. A member lends a seat pack to the instance (an
+  approver accepts it) and can take it back any time, from Llamble or from their account on the
+  store; a pack is lent to one instance at a time. License files are no longer added by hand
+  (ones added before still count, shown as older license files).
 
 ## 9. Server changes (Rust)
 

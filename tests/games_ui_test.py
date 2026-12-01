@@ -1,5 +1,5 @@
-# Games in the app (browser): an admin turns games on by linking the store (tests/fake_store.py)
-# and adds a game from Home → Games → Get games, Host opens the game in its sandboxed frame, the
+# Games in the app (browser): an admin turns games on by linking the store (tests/fake_store.py),
+# links their own Llamble account (My Settings → Llamble account), and adds a game from Home → Games → Get games, Host opens the game in its sandboxed frame, the
 # game's hello gets its lobby, a guest joins, Start from Llamble's lobby space, the game's
 # moves are relayed, the game asks for Llamble's invite picker, the game hub in the server
 # list, closing the game keeps the lobby, Leave ends it. Llamble's lobby page is a staging area:
@@ -78,6 +78,19 @@ with sync_playwright() as p:
     assert "Linked" in pop.content(), pop.content()[:300]
     pop.close()
     pg.get_by_text("Linked to the Llamble account").wait_for(timeout=8000)
+    # every member links their own Llamble account: My Settings → Llamble account → Link
+    fake_store.next_account["email"] = "maya@example.com"
+    pg.get_by_text("Llamble account", exact=True).click()
+    with pg.context.expect_page() as popup:
+        pg.get_by_role("button", name="Link your Llamble account").click()
+    pop = popup.value
+    pop.wait_for_load_state()
+    assert "Linked" in pop.content(), pop.content()[:300]
+    pop.close()
+    pg.get_by_text("maya@example.com").wait_for(timeout=8000)
+    pg.get_by_role("button", name="Refresh").wait_for()
+    assert pg.get_by_text("Add a license file").count() == 0, "license files aren't added by hand"
+    pg.screenshot(path="/tmp/shots/games-account.png")
     pg.keyboard.press("Escape"); pg.wait_for_timeout(500)
     # Home → Games → Get games → Add
     pg.locator(".sidebar .channel", has_text="Games").click()

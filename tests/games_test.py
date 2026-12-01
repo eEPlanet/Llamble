@@ -2,8 +2,10 @@
 # llamble-lobby/1): host, list, join, ready, options, start, moves through the referee,
 # per-player views, spectators (player view, free look, delay, who they can talk to), the
 # end of a game, rematch, host handoff, leaving mid-game, the grace period and vote kick,
-# computer players, clocks (referee events), seats for paid games (instance licenses,
-# personal licenses and their guest seats, offering seats to the instance, the line), kids,
+# computer players, clocks (referee events), seats for paid games (members link their own
+# Llamble accounts: their copies synced as personal licenses with guest seats, seat packs lent
+# to the instance and accepted, taken back here or at the store, one Llamble at a time,
+# unlinking; no license files by hand; the line), kids,
 # linking to the store (tests/fake_store.py), one-click installs, suggestions, and removing
 # a package. Lobbies v2: the game's status, the next-up queue and its rotations (winner stays,
 # everyone rotates, just watch), tournaments (single elimination with and without a bye, round
@@ -11,7 +13,7 @@
 # Teams and roles for referee games (pick_team, move_member, team names, balance, computer
 # players by role, required roles, the referee's create gets teams and roles, per-slot views),
 # and session blobs (limits, the referee deciding who may read them, deleted with the session).
-# Needs LLAMBLE_GAME_GRACE_MS=1500, LLAMBLE_GAME_BOT_PAUSE_MS=200, LLAMBLE_GAME_MATCH_PAUSE_MS=300
+# Needs LLAMBLE_GAME_ACCOUNT_SYNC_S=2, LLAMBLE_GAME_GRACE_MS=1500, LLAMBLE_GAME_BOT_PAUSE_MS=200, LLAMBLE_GAME_MATCH_PAUSE_MS=300
 # and LLAMBLE_STORE_URL=http://127.0.0.1:8188 (run_all.sh sets them).
 import base64, hashlib, io, json, os, sys, threading, time, zipfile, requests
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -84,6 +86,8 @@ WID, XID, YID, ZID = me(W), me(X), me(Y), me(Z)
 assert ok(requests.get(B + "/api/games", headers=H(W)))["enabled"] is False
 assert requests.post(B + "/api/games/call", headers=H(W), json={"package": "x", "msg": {"op": "hello"}}).status_code == 403
 
+assert requests.post(B + "/api/games/account/link", headers=H(W), json={"server": B}).status_code == 400, "the Master Admin links this Llamble first"
+assert ok(requests.get(B + "/api/games/account", headers=H(W)))["games_on"] is False
 store = fake_store.start(8188)
 pub_key = store_key = fake_store.KEY
 other_key = Ed25519PrivateKey.generate()
@@ -558,20 +562,51 @@ assert call(X, {"op": "join", "id": LID2})["ok"]
 assert call(Y, {"op": "host", "game": "ttt", "origin": "nowhere"})["code"] == "not_in_call"
 call(X, {"op": "leave"}); call(W, {"op": "leave"})
 
-# ---- seats for a paid game
+# ---- seats for a paid game: licenses come from members' own linked Llamble accounts
 PP = "test.paid"
 ok(requests.post(B + "/api/games/packages", headers=H(A), data=package(pub_key, PP, paid=True)))
 assert call(W, {"op": "host", "game": "ttt"}, PP)["code"] == "no_seat", "no licenses: no seats"
 ew.wait(lambda m: m["op"] == "seat" and m["state"] == "waiting", "wren in line")
 call(W, {"op": "leave"}, PP)
-def lic(lid, seats, for_, min_seats=1):
-    return fake_store.license(lid, PP, seats, min_seats, for_)
-forged = lic("L1", 5, "instance"); forged["sig"] = base64.b64encode(other_key.sign(forged["payload"].encode())).decode()
-assert requests.post(B + "/api/games/licenses", headers=H(A), json=forged).status_code == 400
-assert requests.post(B + "/api/games/licenses", headers=H(W), json=lic("L1", 1, "instance")).status_code == 403
-ok(requests.post(B + "/api/games/licenses", headers=H(A), json=lic("L1", 1, "instance")))
+# license files aren't added by hand any more (the upload is gone)
+assert requests.post(B + "/api/games/licenses", headers=H(A), json=fake_store.license("L0", PP, 5, 1, "instance")).status_code == 405
+fake_store.products["test-paid"] = {"title": "Paid", "package": PP, "version": "1.0.0", "free": False, "min_seats": 1, "seats": 1, "bytes": package(pub_key, PP, paid=True)}
+fake_store.own("boss@example.com", "test-paid", "L1", seats=2)
+fake_store.own("yuri@example.com", "test-paid", "L2")
+fake_store.own("zane@example.com", "test-paid", "L3", seats=25, min_seats=2)
+r = requests.post(B + "/api/games/store/install", headers=H(A), json={"slug": "test-paid"})
+assert r.status_code == 400 and "isn't free" in r.text, "nobody here who owns it has linked yet"
+
+def link_account(t, email, expect="Linked"):
+    """My Settings → Llamble account → Link: the browser goes to the store and back."""
+    fake_store.next_account["email"] = email
+    url = ok(requests.post(B + "/api/games/account/link", headers=H(t), json={"server": B}))["url"]
+    assert url.startswith("http://127.0.0.1:8188/link/member?") and "member=" in url and "sig=" in url
+    r = requests.get(url)
+    assert expect in r.text, r.text[:300]
+    return url
+
+# the member's ID for the store is opaque (not their user ID); the request is signed by this
+# Llamble's key, so a changed member ID is refused
+url = link_account(Y, "yuri@example.com")
+q = dict(x.split("=", 1) for x in url.split("?", 1)[1].split("&"))
+assert q["member"] != YID and len(q["member"]) == 32
+assert requests.get(url.replace(q["member"], "0" * 32), allow_redirects=False).status_code == 400, "the store checks the signature"
+st = ok(requests.get(B + "/api/games/account", headers=H(Y)))
+assert st["linked"] and st["account"] == "yuri@example.com" and st["synced_at"], st
+mine = ok(requests.get(B + "/api/games/licenses", headers=H(Y)))["licenses"]
+assert [(l["id"], l["source"], l["legacy"]) for l in mine] == [("L2", "account", False)], mine
+# the boss lends a 2-seat pack to this Llamble (the store records it); accepted, it's 2 seats for everyone
+link_account(A, "boss@example.com")
+ok(requests.post(B + "/api/games/licenses/L1", headers=H(A), json={"action": "offer"}))
+assert fake_store.lends[("boss@example.com", "test-paid")] == fake_store.seen_link["id"]
+ok(requests.post(B + "/api/games/licenses/L1", headers=H(A), json={"action": "accept"}))
 pk = next(p for p in ok(requests.get(B + "/api/games", headers=H(W)))["packages"] if p["id"] == PP)
-assert pk["seats"]["total"] == 1 and pk["seats"]["open"] == 1
+assert pk["seats"]["total"] == 2 and pk["seats"]["open"] == 2, pk["seats"]
+# the boss plays elsewhere on one of them
+ea = Ear(A)
+call(A, {"op": "host", "game": "ttt"}, PP)
+ea.wait(lambda m: m["op"] == "lobby", "boss's own lobby")
 ew.clear()
 call(W, {"op": "host", "game": "ttt"}, PP)
 PL = ew.wait(lambda m: m["op"] == "lobby", "paid lobby")["lobby"]["id"]
@@ -585,9 +620,7 @@ lob = ex.wait(lambda m: m["op"] == "lobby", "waiting member")["lobby"]
 xm = next(m for m in lob["members"] if m["user"] == XID)
 assert xm["waiting"] and xm["slot"] is None
 assert call(X, {"op": "pick_slot", "slot": 1}, PP)["code"] == "no_seat"
-# yuri has his own license: he gets in on it
-ok(requests.post(B + "/api/games/licenses", headers=H(Y), json=lic("L2", 1, "personal")))
-assert requests.post(B + "/api/games/licenses", headers=H(Z), json=lic("L2", 1, "personal")).status_code == 400, "someone else's license"
+# yuri has his own copy (from his linked account): he gets in on it, without a seat
 ey.clear()
 call(Y, {"op": "join", "id": PL}, PP)
 lob = ey.wait(lambda m: m["op"] == "lobby" and any(x["user"] == YID for x in m["lobby"]["members"]), "yuri in")["lobby"]
@@ -606,26 +639,39 @@ call(W, {"op": "join", "id": PL}, PP)
 lob = ew.wait(lambda m: m["op"] == "lobby" and any(x["user"] == WID for x in m["lobby"]["members"]), "wren back")["lobby"]
 assert not next(m for m in lob["members"] if m["user"] == WID)["waiting"]
 
-# ---- a personal license sold with 2 seats: you and one guest; a pack offered to the instance
+# ---- a personal copy sold with 2 seats: you and one guest; a pack lent to the instance
 for e in (ew, ex, ey, ez): e.clear()
 for t in (W, X, Y): call(t, {"op": "leave"}, PP)
-ok(requests.post(B + "/api/games/licenses", headers=H(Z), json=lic("L3", 25, "personal", min_seats=2)))
+link_account(Z, "zane@example.com")
 call(Z, {"op": "host", "game": "ttt"}, PP)
-ZL = ez.wait(lambda m: m["op"] == "lobby" and m["lobby"]["host"] == ZID, "zane hosts on his own license")["lobby"]["id"]
+ZL = ez.wait(lambda m: m["op"] == "lobby" and m["lobby"]["host"] == ZID, "zane hosts")["lobby"]["id"]
 call(W, {"op": "join", "id": ZL}, PP)
 lob = ew.wait(lambda m: m["op"] == "lobby" and m["lobby"]["id"] == ZL and any(x["user"] == WID for x in m["lobby"]["members"]), "wren in zane's lobby")["lobby"]
-# (the instance seat is free again, so wren may be on it; fill it so the guest seat is tested)
+# (the instance seat is free again, so zane may be on it; fill it so the guest seat is tested)
 call(Y, {"op": "join", "id": ZL}, PP)
 lob = ey.wait(lambda m: m["op"] == "lobby" and m["lobby"]["id"] == ZL and len(m["lobby"]["members"]) == 3, "yuri in")["lobby"]
 seated = [x for x in lob["members"] if not x["waiting"] and not x["spectator"]]
 assert len(seated) == 3, lob["members"]
 call(X, {"op": "join", "id": ZL}, PP)
 ex.wait(lambda m: m["op"] == "seat" and m["state"] == "waiting", "no seats left for xena")
-# zane offers his 25-pack to the instance; until staff accept it, it's still his (2 seats)
+# a copy for one person isn't a seat pack
+assert requests.post(B + "/api/games/licenses/L2", headers=H(Y), json={"action": "offer"}).status_code == 400
+# a pack is lent to one Llamble at a time: lent elsewhere, it can't be lent here
+fake_store.lends[("zane@example.com", "test-paid")] = "another-llamble"
+ok(requests.post(B + "/api/games/account/refresh", headers=H(Z)))
+zl = next(l for l in ok(requests.get(B + "/api/games/licenses", headers=H(Z)))["licenses"] if l["id"] == "L3")
+assert zl["lent_elsewhere"] and zl["lent"] is None
+r = requests.post(B + "/api/games/licenses/L3", headers=H(Z), json={"action": "offer"})
+assert r.status_code == 400 and "another Llamble" in r.text, r.text
+del fake_store.lends[("zane@example.com", "test-paid")]
+# zane offers his 25-pack; until it's accepted, it's still his (2 seats)
 ok(requests.post(B + "/api/games/licenses/L3", headers=H(Z), json={"action": "offer"}))
 assert requests.post(B + "/api/games/licenses/L3", headers=H(W), json={"action": "accept"}).status_code == 403
 mine = ok(requests.get(B + "/api/games/licenses", headers=H(A)))["licenses"]
 assert any(l["id"] == "L3" and l["lent"] == "offered" and l["owner_name"] == "zane" for l in mine)
+# a sync keeps the offer (the store says it's lent here)
+ok(requests.post(B + "/api/games/account/refresh", headers=H(Z)))
+assert next(l for l in ok(requests.get(B + "/api/games/licenses", headers=H(Z)))["licenses"] if l["id"] == "L3")["lent"] == "offered"
 ex.clear()
 # a named manager approves seat packs only if the Master Admin allows it
 ok(requests.put(B + "/api/games/admin", headers=H(A), json={"managers": ["yuri"]}))
@@ -635,9 +681,43 @@ ok(requests.post(B + "/api/games/licenses/L3", headers=H(Y), json={"action": "ac
 ok(requests.put(B + "/api/games/admin", headers=H(A), json={"managers": [], "managers_approve": False}))
 ex.wait(lambda m: m["op"] == "seat" and m["state"] == "held", "accepted pack: seats for everyone")
 pk = next(p for p in ok(requests.get(B + "/api/games", headers=H(W)))["packages"] if p["id"] == PP)
-assert pk["seats"]["total"] == 26, pk["seats"]
+assert pk["seats"]["total"] == 27, pk["seats"]
+# zane takes it back from Llamble: the store forgets the lend, the seats go for new games
 ok(requests.post(B + "/api/games/licenses/L3", headers=H(Z), json={"action": "take_back"}))
-for t in (W, X, Y, Z): call(t, {"op": "leave"}, PP)
+assert ("zane@example.com", "test-paid") not in fake_store.lends
+pk = next(p for p in ok(requests.get(B + "/api/games", headers=H(W)))["packages"] if p["id"] == PP)
+assert pk["seats"]["total"] == 2, pk["seats"]
+# lent again, accepted, then taken back on the store's side: the next sync (here: every 2 s) drops the seats
+ok(requests.post(B + "/api/games/licenses/L3", headers=H(Z), json={"action": "offer"}))
+ok(requests.post(B + "/api/games/licenses/L3", headers=H(A), json={"action": "accept"}))
+assert next(p for p in ok(requests.get(B + "/api/games", headers=H(W)))["packages"] if p["id"] == PP)["seats"]["total"] == 27
+del fake_store.lends[("zane@example.com", "test-paid")]
+end = time.time() + 8
+while next(p for p in ok(requests.get(B + "/api/games", headers=H(W)))["packages"] if p["id"] == PP)["seats"]["total"] != 2:
+    assert time.time() < end, "the periodic sync didn't notice the take back"
+    time.sleep(0.3)
+# declining an offer gives it back at the store too
+ok(requests.post(B + "/api/games/licenses/L3", headers=H(Z), json={"action": "offer"}))
+ok(requests.post(B + "/api/games/licenses/L3", headers=H(A), json={"action": "decline"}))
+assert ("zane@example.com", "test-paid") not in fake_store.lends
+# unlinking: the boss's licenses go (and his lent pack goes back to him)
+for t in (W, X, Y, Z, A): call(t, {"op": "leave"}, PP)
+assert fake_store.lends.get(("boss@example.com", "test-paid"))
+ok(requests.post(B + "/api/games/account/unlink", headers=H(A)))
+assert ("boss@example.com", "test-paid") not in fake_store.lends
+assert not ok(requests.get(B + "/api/games/account", headers=H(A)))["linked"]
+assert not [l for l in ok(requests.get(B + "/api/games/licenses", headers=H(A)))["licenses"] if l["mine"]]
+pk = next(p for p in ok(requests.get(B + "/api/games", headers=H(W)))["packages"] if p["id"] == PP)
+assert pk["seats"]["total"] == 0, pk["seats"]
+# unlinked on the store's side (under My account there): the next refresh drops it here too
+zt = next(t for t, m in fake_store.members.items() if m["account"] == "zane@example.com")
+del fake_store.members[zt]
+assert requests.post(B + "/api/games/account/refresh", headers=H(Z)).status_code == 400
+assert not ok(requests.get(B + "/api/games/account", headers=H(Z)))["linked"]
+assert not [l for l in ok(requests.get(B + "/api/games/licenses", headers=H(Z)))["licenses"] if l["mine"]]
+# a paid game: staff can add it once someone here who owns it has linked (yuri still is)
+ok(requests.post(B + "/api/games/store/install", headers=H(A), json={"slug": "test-paid"}))
+ea.close()
 
 # ---- teams and roles (referee games): two-person teams, slot = team * 2 + role
 TM = "test.teams"
@@ -754,15 +834,19 @@ assert call(W, {"op": "rematch"}, TM)["ok"]
 assert call(W, {"op": "blob_get", "id": ba["id"]}, TM)["code"] == "not_found"
 for t in (W, X, Y, Z): call(t, {"op": "leave"}, TM)
 
-# ---- removing a package closes its lobbies
-call(W, {"op": "host", "game": "ttt"}, PP)
-ew.clear()
+# ---- removing a package closes its lobbies (yuri hosts on his own copy)
+call(Y, {"op": "host", "game": "ttt"}, PP)
+ey.wait(lambda m: m["op"] == "lobby", "yuri's lobby")
+ey.clear()
 time.sleep(0.3)
 ok(requests.delete(f"{B}/api/games/packages/{PP}", headers=H(A)))
-assert ew.wait(lambda m: m["op"] == "kicked", "removed")["reason"].startswith("The game was removed")
-assert call(W, {"op": "hello"}, PP)["code"] == "not_installed"
+assert ey.wait(lambda m: m["op"] == "kicked", "removed")["reason"].startswith("The game was removed")
+assert call(Y, {"op": "hello"}, PP)["code"] == "not_installed"
 # ---- unlinking turns games off
 ok(requests.post(B + "/api/games/admin/unlink", headers=H(A)))
+# members' own links end with it (their lent packs go back)
+assert not ok(requests.get(B + "/api/games/account", headers=H(Y)))["linked"]
+assert not any(m["account"] == "yuri@example.com" for m in fake_store.members.values())
 assert ok(requests.get(B + "/api/games", headers=H(W)))["enabled"] is False
 for e in (ew, ex, ey, ez):
     e.close()

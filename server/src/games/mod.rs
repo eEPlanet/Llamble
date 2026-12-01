@@ -2,10 +2,12 @@
 //! apps load, and lobbies (lobby.rs) whose games run in the package's referee (referee.rs).
 //!
 //! Off by default. Instance staff turn it on by linking a Llamble Store account (store.rs),
-//! then add games from the store with one click. The store signs every package it lists, and
+//! then add games from the store with one click. Members link their own accounts (account.rs)
+//! to bring the games and seat packs they own. The store signs every package it lists, and
 //! this server checks that signature (the store's key, learned when linking) before anything
 //! is unpacked. Nobody here ever handles a publisher's key.
 
+pub mod account;
 pub mod blobs;
 pub mod lobby;
 pub mod referee;
@@ -77,6 +79,7 @@ CREATE TABLE IF NOT EXISTS game_suggestions (
     .execute(&state.db)
     .await;
     let _ = sqlx::query("ALTER TABLE game_licenses ADD COLUMN min_seats INTEGER NOT NULL DEFAULT 1").execute(&state.db).await;
+    account::init(state).await;
     stats::init(state).await;
     rt::init(state).await;
     blobs::init(state).await;
@@ -526,17 +529,6 @@ pub async fn get_lobby(State(state): State<Shared>, auth: AuthUser, Path(id): Pa
 
 // ---------------------------------------------------------------- licenses
 
-/// Add a license file from the store: an instance license (staff) or your own.
-pub async fn add_license(State(state): State<Shared>, auth: AuthUser, Json(lic): Json<Value>) -> ApiResult<Json<Value>> {
-    require_enabled(&state)?;
-    let p = verify_license(&state, &lic).await?;
-    let instance = p["for"].as_str() == Some("instance");
-    if instance && !manager(&state, &auth) {
-        return Err(AppError::forbidden_msg("Only instance staff can add an instance license"));
-    }
-    Ok(Json(save_license(&state, &lic, &p, if instance { None } else { Some(&auth.id) }).await?))
-}
-
 /// A license's payload, if the store signed it.
 pub async fn verify_license(state: &Shared, lic: &Value) -> ApiResult<Value> {
     let (Some(payload), Some(sig)) = (lic["payload"].as_str(), lic["sig"].as_str()) else {
@@ -549,7 +541,7 @@ pub async fn verify_license(state: &Shared, lic: &Value) -> ApiResult<Value> {
     serde_json::from_str(payload).map_err(|_| AppError::bad("bad license"))
 }
 
-/// owner None: the instance's own license.
+/// owner None: the instance's own license (from the store, when adding a game).
 pub async fn save_license(state: &Shared, lic: &Value, p: &Value, owner: Option<&str>) -> ApiResult<Value> {
     let lid = p["license"].as_str().unwrap_or("").to_string();
     let package = p["package"].as_str().or(p["product"].as_str()).unwrap_or("").to_string();
@@ -565,7 +557,7 @@ pub async fn save_license(state: &Shared, lic: &Value, p: &Value, owner: Option<
             return Err(AppError::bad("That license is already added here by someone else"));
         }
     }
-    sqlx::query("INSERT OR REPLACE INTO game_licenses (id, package_id, owner_kind, owner_id, seats, min_seats, lent_to, data, added_at) VALUES (?, ?, ?, ?, ?, ?, (SELECT lent_to FROM game_licenses WHERE id = ?), ?, ?)")
+    sqlx::query("INSERT OR REPLACE INTO game_licenses (id, package_id, owner_kind, owner_id, seats, min_seats, lent_to, data, added_at, source) VALUES (?, ?, ?, ?, ?, ?, (SELECT lent_to FROM game_licenses WHERE id = ?), ?, ?, 'store')")
         .bind(&lid)
         .bind(&package)
         .bind(kind)
@@ -581,22 +573,27 @@ pub async fn save_license(state: &Shared, lic: &Value, p: &Value, owner: Option<
     Ok(json!({ "id": lid, "package": package, "seats": seats, "min_seats": min_seats, "kind": kind }))
 }
 
-/// Your licenses, and (for staff) seats offered to the instance.
+/// Your licenses, and (for staff) seats offered to the instance. "source": "account" (synced
+/// from your linked Llamble account), "store" (this Llamble's own) or "file" (added by hand
+/// before accounts could be linked: "legacy").
 pub async fn licenses(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json<Value>> {
     require_enabled(&state)?;
-    let rows: Vec<(String, String, String, Option<String>, i64, i64, Option<String>)> =
-        sqlx::query_as("SELECT id, package_id, owner_kind, owner_id, seats, min_seats, lent_to FROM game_licenses WHERE owner_id = ? OR (? AND (owner_kind = 'instance' OR lent_to IS NOT NULL)) ORDER BY added_at DESC")
+    let rows: Vec<(String, String, String, Option<String>, i64, i64, Option<String>, String, i64)> =
+        sqlx::query_as("SELECT id, package_id, owner_kind, owner_id, seats, min_seats, lent_to, source, elsewhere FROM game_licenses WHERE owner_id = ? OR (? AND (owner_kind = 'instance' OR lent_to IS NOT NULL)) ORDER BY added_at DESC")
             .bind(&auth.id)
             .bind(approver(&state, &auth))
             .fetch_all(&state.db)
             .await?;
     let mut out = vec![];
-    for (id, package, kind, owner, seats, min_seats, lent) in rows {
+    for (id, package, kind, owner, seats, min_seats, lent, source, elsewhere) in rows {
         let name = match &owner {
             Some(o) => sqlx::query_scalar::<_, String>("SELECT COALESCE(NULLIF(display_name, ''), username) FROM users WHERE id = ?").bind(o).fetch_optional(&state.db).await?.unwrap_or_default(),
             None => String::new(),
         };
-        out.push(json!({ "id": id, "package": package, "kind": kind, "mine": owner.as_deref() == Some(auth.id.as_str()), "owner_name": name, "seats": seats, "min_seats": min_seats, "lent": lent }));
+        out.push(json!({
+            "id": id, "package": package, "kind": kind, "mine": owner.as_deref() == Some(auth.id.as_str()), "owner_name": name, "seats": seats, "min_seats": min_seats,
+            "lent": lent, "source": source, "legacy": source == "file", "lent_elsewhere": elsewhere != 0,
+        }));
     }
     Ok(Json(json!({ "licenses": out })))
 }
@@ -607,21 +604,37 @@ pub struct LendReq {
     pub action: String,
 }
 
-/// Seat packs you own: offer them to this Llamble (staff accept), or take them back. Until
-/// they're accepted they work as your own license at the game's minimum seats.
+/// Seat packs you own: offer them to this Llamble (approvers accept), or take them back. Until
+/// they're accepted they work as your own license at the game's minimum seats. For packs from
+/// a linked account the store records the lend when it's offered (one Llamble at a time) and
+/// forgets it when it's taken back or declined. Taking back removes the seats for new games at
+/// once; people already seated on them keep their seat until they leave the lobby.
 pub async fn lend(State(state): State<Shared>, auth: AuthUser, Path(id): Path<String>, Json(r): Json<LendReq>) -> ApiResult<Json<Value>> {
     require_enabled(&state)?;
-    let row: Option<(String, Option<String>, String)> = sqlx::query_as("SELECT package_id, owner_id, owner_kind FROM game_licenses WHERE id = ?").bind(&id).fetch_optional(&state.db).await?;
-    let (package, owner, kind) = row.ok_or_else(AppError::not_found)?;
+    let row: Option<(String, Option<String>, String, Option<String>, String, String, i64)> =
+        sqlx::query_as("SELECT package_id, owner_id, owner_kind, lent_to, source, data, seats FROM game_licenses WHERE id = ?").bind(&id).fetch_optional(&state.db).await?;
+    let (package, owner, kind, lent, source, data, seats) = row.ok_or_else(AppError::not_found)?;
     let mine = owner.as_deref() == Some(auth.id.as_str());
     let next = match r.action.as_str() {
         "offer" if mine && kind == "user" => Some("offered"),
         "take_back" if mine => None,
-        "accept" if approver(&state, &auth) && kind == "user" => Some("instance"),
+        "accept" if approver(&state, &auth) && kind == "user" && lent.is_some() => Some("instance"),
         "decline" if approver(&state, &auth) => None,
         _ => return Err(AppError::forbidden()),
     };
-    sqlx::query("UPDATE game_licenses SET lent_to = ? WHERE id = ?").bind(next).bind(&id).execute(&state.db).await?;
+    if source == "account" {
+        if r.action == "offer" && seats <= 1 {
+            return Err(AppError::bad("That's a copy for one person, not a seat pack"));
+        }
+        let slug = serde_json::from_str::<Value>(&data).ok().and_then(|l| l["payload"].as_str().and_then(|p| serde_json::from_str::<Value>(p).ok())).and_then(|p| p["product"].as_str().map(str::to_string)).unwrap_or_default();
+        let owner = owner.clone().unwrap_or_default();
+        match r.action.as_str() {
+            "offer" => account::store_lend(&state, &owner, &slug, "lend").await?,
+            "take_back" | "decline" => account::store_lend(&state, &owner, &slug, "take-back").await?,
+            _ => {}
+        }
+    }
+    sqlx::query("UPDATE game_licenses SET lent_to = ?, elsewhere = 0 WHERE id = ?").bind(next).bind(&id).execute(&state.db).await?;
     if r.action == "offer" {
         let approvers = store::approver_ids(&state).await;
         state.hub.send_users(&approvers, "GAMES_UPDATE", &json!({ "offer": id }));

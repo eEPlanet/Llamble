@@ -1,7 +1,10 @@
 //! The link to your Llamble account (llamble.com; the store is part of it). Turning games on
 //! means linking: this Llamble registers its identity (see crate::identity), and the store
-//! gives it a token and the store's public key (the only key games are checked against). Then staff add games from the store with one click, and members can suggest
-//! games to them.
+//! gives it a token and the store's public key (the only key games are checked against). Then
+//! staff add games from the store with one click, and members can suggest games to them.
+//! Only free games belong to this Llamble. A paid game can be added once someone here who owns
+//! it has linked their own account (account.rs): their copies and the seat packs they lend are
+//! what let people play it.
 
 use super::{manager, require_enabled};
 use crate::error::{new_id, now_ms, random_token, ApiResult, AppError};
@@ -73,11 +76,11 @@ pub async fn approver_ids(state: &Shared) -> Vec<String> {
     ids
 }
 
-async fn token(state: &Shared) -> ApiResult<String> {
+pub(crate) async fn token(state: &Shared) -> ApiResult<String> {
     linked(state).await.and_then(|l| l["token"].as_str().map(str::to_string)).ok_or_else(|| AppError::bad("Link this Llamble to your Llamble account first"))
 }
 
-fn http() -> reqwest::Client {
+pub(crate) fn http() -> reqwest::Client {
     reqwest::Client::builder().timeout(std::time::Duration::from_secs(120)).build().unwrap_or_default()
 }
 
@@ -207,7 +210,7 @@ pub async fn link_start(State(state): State<Shared>, auth: AuthUser, Json(r): Js
     })))
 }
 
-fn percent_encode(s: &str) -> String {
+pub(crate) fn percent_encode(s: &str) -> String {
     s.bytes()
         .map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
         .collect()
@@ -219,7 +222,7 @@ pub struct LinkedQ {
     pub state: String,
 }
 
-fn done_page(title: &str, text: &str) -> Html<String> {
+pub(crate) fn done_page(title: &str, text: &str) -> Html<String> {
     let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     Html(format!(
         r#"<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width"><title>{t}</title><body style="font:17px system-ui;background:#192233;color:#eef1f7;display:grid;place-items:center;min-height:90vh"><div style="max-width:440px;text-align:center"><h1>{t}</h1><p>{x}</p></div>"#,
@@ -260,6 +263,8 @@ pub async fn unlink(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Js
     if !auth.is_master {
         return Err(AppError::forbidden_msg("Only the Master Admin unlinks this Llamble"));
     }
+    // members' own links end too (seat packs they lent here go back to them)
+    super::account::unlink_everyone(&state).await;
     if let Ok(t) = token(&state).await {
         let _ = http().post(format!("{}/api/instance/unlink", store_url())).bearer_auth(t).send().await;
     }
@@ -321,10 +326,11 @@ pub async fn install(State(state): State<Shared>, auth: AuthUser, Json(r): Json<
     }
     let bytes = pkg.bytes().await.map_err(|_| AppError::bad("The download didn't finish"))?;
     let info = super::install_bytes(&state, &auth.id, &bytes).await?;
-    // the instance's license (seats, for paid games)
+    // an instance license only comes with a beta it's in without anyone here owning the game;
+    // free games need none, and paid ones are licensed to the people here who own them
     if got["license"].is_object() {
         if let Ok(p) = super::verify_license(&state, &got["license"]).await {
-            if !p["free"].as_bool().unwrap_or(false) {
+            if !p["free"].as_bool().unwrap_or(false) && p["for"].as_str() == Some("instance") {
                 let _ = super::save_license(&state, &got["license"], &p, None).await;
             }
         }

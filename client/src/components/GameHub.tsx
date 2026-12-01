@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api, session } from "../api";
 import { useStore } from "../store";
-import { toast } from "../ui";
+import { openModal, toast } from "../ui";
 import {
   call, canPlay, closeGame, gameName, hostLobby, hubPackage, joinLobby, leaveLobby, loadGames, openGame, openGameHub, pkg, reportGameArea, setFrameWindow, setGameFullscreen,
   showFrame, shownHubs, useGames, type GameInfo, type GamePackage, type GameStatus, type Lobby, type LobbyListing, type LobbyMember, type Tournament,
@@ -1482,64 +1482,131 @@ export function GetGames() {
   );
 }
 
-/** Your licenses from the store: add one, offer a seat pack to this Llamble, take it back. */
+/** Your games here: the ones from your linked Llamble account (and older license files), offer a seat pack to this Llamble, take it back. */
 export function MyLicenses() {
   const [list, setList] = useState<any[]>([]);
-  const load = () => api("/api/games/licenses").then((r) => setList(r.licenses.filter((l: any) => l.mine))).catch(() => {});
+  const [acct, setAcct] = useState<any>(null);
+  const load = () => {
+    api("/api/games/licenses").then((r) => setList(r.licenses.filter((l: any) => l.mine))).catch(() => {});
+    api("/api/games/account").then(setAcct).catch(() => {});
+  };
   useEffect(() => {
     load();
   }, []);
+  const act = (id: string, action: string) =>
+    api(`/api/games/licenses/${id}`, { body: { action } })
+      .then(load)
+      .then(loadGames)
+      .catch((e: any) => toast(e.message, "error"));
   return (
     <div className="game-list">
+      {acct && !acct.linked && !acct.kid && (
+        <div className="perm-row">
+          <span className="grow muted small">Games you own come from your Llamble account. Link it here to play them and lend your seat packs.</span>
+          <button className="btn small" onClick={() => openModal({ kind: "userSettings", tab: "llamble" })}>
+            Llamble account
+          </button>
+        </div>
+      )}
+      {list.length === 0 && <p className="muted small">Nothing here yet.</p>}
       {list.map((l) => (
         <div key={l.id} className="game-row">
           <div className="grow">
             {pkg(l.package)?.name ?? l.package}
+            {l.legacy && <span className="muted small"> · older license file</span>}
             <div className="muted small">
               {l.lent === "instance"
                 ? `${l.seats} seats lent to everyone here`
-                : `${l.min_seats > 1 ? `You and ${l.min_seats - 1} other${l.min_seats > 2 ? "s" : ""}` : "Just you"}${l.lent === "offered" ? ` · ${l.seats} seats offered to this Llamble` : ""}`}
+                : `${l.min_seats > 1 ? `You and ${l.min_seats - 1} other${l.min_seats > 2 ? "s" : ""}` : "Just you"}${l.lent === "offered" ? ` · ${l.seats} seats offered to this Llamble` : ""}${l.lent_elsewhere ? ` · ${l.seats} seats lent to another Llamble` : ""}`}
             </div>
           </div>
-          {l.seats > 1 && !l.lent && (
-            <button className="btn small secondary" onClick={() => api(`/api/games/licenses/${l.id}`, { body: { action: "offer" } }).then(load)}>
-              Offer to this Llamble
+          {l.seats > 1 && !l.lent && !l.lent_elsewhere && (
+            <button className="btn small secondary" onClick={() => act(l.id, "offer")}>
+              Lend to this Llamble
             </button>
           )}
           {l.lent && (
-            <button className="btn small secondary" onClick={() => api(`/api/games/licenses/${l.id}`, { body: { action: "take_back" } }).then(load).then(loadGames)}>
+            <button className="btn small secondary" onClick={() => act(l.id, "take_back")}>
               Take back
             </button>
           )}
         </div>
       ))}
-      <LicenseAdd />
     </div>
   );
 }
 
-/** Add a license file from the store. */
-export function LicenseAdd() {
+/** My Settings → Llamble account: link your own llamble.com account here, refresh, unlink. */
+export function LlambleAccount() {
+  const [a, setA] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  const load = () => api("/api/games/account").then(setA).catch(() => setA({ error: true }));
+  useEffect(() => {
+    load();
+    const t = setInterval(load, 4000);
+    return () => clearInterval(t);
+  }, []);
+  if (!a) return <p className="muted">Loading…</p>;
+  const run = async (f: () => Promise<any>) => {
+    setBusy(true);
+    try {
+      const r = await f();
+      if (r && typeof r === "object" && "linked" in r) setA(r);
+      loadGames();
+    } catch (e: any) {
+      toast(e.message, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const link = () =>
+    run(async () => {
+      const r = await api("/api/games/account/link", { body: { server: session.server || location.origin } });
+      window.open(r.url, "_blank", "noopener");
+      toast("Finish in the browser window that opened");
+    });
+  const when = (t?: number) => (t ? new Date(t).toLocaleString() : "not yet");
   return (
-    <label className="btn secondary file-btn">
-      Add a license file
-      <input
-        type="file"
-        accept=".llamble-license,.json"
-        hidden
-        onChange={async (e) => {
-          const f = e.target.files?.[0];
-          if (!f) return;
-          try {
-            const r = await api("/api/games/licenses", { body: JSON.parse(await f.text()) });
-            toast(`License added: ${r.kind === "instance" ? `${r.seats} seats for everyone here` : "yours"}`);
-            loadGames();
-          } catch (err: any) {
-            toast(err.message || "That isn't a license file", "error");
-          }
-          e.target.value = "";
-        }}
-      />
-    </label>
+    <div>
+      <h2>Llamble account</h2>
+      <p className="muted small">
+        Games and seat packs you get from the Llamble Store are yours, not this Llamble's. Link your Llamble account (llamble.com) here to play your games on this Llamble and to lend your seat
+        packs to it. You can take a pack back, or unlink, any time.
+      </p>
+      {a.error ? (
+        <p className="muted">This isn't available right now.</p>
+      ) : a.kid ? (
+        <p className="muted">Llamble accounts are for grown-ups. Ask a parent.</p>
+      ) : !a.games_on ? (
+        <p className="muted">Games aren't on here yet. Once the Master Admin links this Llamble, you can link your own Llamble account.</p>
+      ) : !a.linked ? (
+        <div className="perm-row">
+          <span className="grow">Not linked.</span>
+          <button className="btn" disabled={busy} onClick={link}>
+            Link your Llamble account
+          </button>
+        </div>
+      ) : (
+        <>
+          <div className="perm-row">
+            <span className="grow">
+              Linked to <b>{a.account}</b>
+              <span className="muted small" style={{ display: "block" }}>
+                Last refreshed: {when(a.synced_at)}
+                {a.error ? ` · ${a.error}` : ""}
+              </span>
+            </span>
+            <button className="btn small secondary" disabled={busy} onClick={() => run(() => api("/api/games/account/refresh", { method: "POST" }))}>
+              Refresh
+            </button>
+            <button className="btn small secondary" disabled={busy} onClick={() => run(() => api("/api/games/account/unlink", { method: "POST" }))}>
+              Unlink
+            </button>
+          </div>
+          <h3>Your games here</h3>
+          <MyLicenses />
+        </>
+      )}
+    </div>
   );
 }

@@ -2,7 +2,7 @@ import { canReplay, setReplayPrefs, useReplay, type ReplayPrefs } from "../repla
 import { startTutorial, useTour } from "../tutorial";
 import type { RecQuality } from "../nativerec";
 import { GamesSettings } from "./Games";
-import { GamesAdmin } from "./GameHub";
+import { GamesAdmin, LlambleAccount } from "./GameHub";
 import { useGames } from "../gamehub";
 import { ScheduleSettings } from "./Alarms";
 import { MicSoundPanel } from "./MicSoundPanel";
@@ -611,6 +611,7 @@ export function UserSettings({ tab: initial }: { tab?: string }) {
         { id: "schedule", label: "Schedule & alarms" },
         { id: "overlay", label: "Overlay & replay" },
         { id: "games", label: "Games", hidden: !window.llambleNative?.games && !window.llambleNative?.nativeGame },
+        { id: "llamble", label: "Llamble account", hidden: !!me.is_kid },
         { id: "performance", label: "Performance", hidden: !window.llambleNative?.metrics },
         { id: "recordings", label: "Recordings" },
         { id: "sessions", label: "Devices" },
@@ -640,6 +641,7 @@ export function UserSettings({ tab: initial }: { tab?: string }) {
       {tab === "schedule" && <ScheduleSettings />}
       {tab === "overlay" && <OverlaySettings />}
       {tab === "games" && <GamesSettings />}
+      {tab === "llamble" && <LlambleAccount />}
       {tab === "gamesadmin" && <GamesAdmin />}
       {tab === "performance" && <PerformanceSettings />}
       {tab === "recordings" && <Recordings />}
