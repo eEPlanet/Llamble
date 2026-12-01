@@ -367,6 +367,8 @@ pub enum Ev {
     BlobShare { m: String, id: String, share: String },
     /// the host's stop (or max_minutes) ran out of time: the match is closed
     Stopped { m: String, why: String },
+    /// team voice: slots out of the match (true) or back in (false); no slot is everyone
+    VoiceState { m: String, changes: Vec<(Option<usize>, bool)> },
 }
 
 pub static EVENTS: Lazy<(mpsc::UnboundedSender<Ev>, StdMutex<Option<mpsc::UnboundedReceiver<Ev>>>)> = Lazy::new(|| {
@@ -1124,6 +1126,26 @@ fn on_event(state: &Shared, p: &Arc<Proc>, v: &Value) {
                 return;
             }
             let _ = EVENTS.0.send(Ev::BlobShare { m: mid, id: id.chars().take(40).collect(), share: share.to_string() });
+        }
+        "voice_state" => {
+            // a player is out (dead) or back in (alive); no slot: everyone (a new round)
+            let dead = match v["state"].as_str() {
+                Some("dead") => true,
+                Some("alive") => false,
+                _ => {
+                    p.note(format!("voice_state for {mid}: state is alive or dead"));
+                    return;
+                }
+            };
+            let slot = match (&v["slot"], v["conn"].as_str()) {
+                (Value::Number(n), _) => n.as_u64().map(|x| x as usize),
+                (_, Some(c)) => match slot_of(&mid, c) {
+                    Some(s) => Some(s),
+                    None => return,
+                },
+                _ => None,
+            };
+            let _ = EVENTS.0.send(Ev::VoiceState { m: mid, changes: vec![(slot, dead)] });
         }
         other => p.note(format!("unknown event {}", other.chars().take(40).collect::<String>())),
     }

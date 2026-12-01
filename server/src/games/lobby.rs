@@ -286,6 +286,9 @@ struct Lobby {
     flagged: HashMap<String, u32>,
     /// the game's voice rules (manifest `voice`)
     voice: voice::Conf,
+    /// slots the game says are out right now (team voice's dead rooms); everyone is alive
+    /// again at each match and when the game says a new round began
+    dead: HashSet<usize>,
 }
 
 struct Wait {
@@ -460,9 +463,8 @@ impl Lobby {
             out["team_size"] = json!({ "min": t.size_min, "max": t.size_max });
             out["team_names"] = json!(if t.names.as_str() == Some("custom") { "custom" } else { "fixed" });
         }
-        if self.voice.in_game != "unchanged" {
-            out["voice"] = json!({ "in_game": self.voice.in_game, "spectators": self.voice.spectators, "lobby": self.voice.lobby });
-        }
+        // every lobby has voice (its own room); team voice and dead rooms when the game has them
+        out["voice"] = json!({ "in_game": self.voice.in_game, "spectators": self.voice.spectators, "lobby": self.voice.lobby, "dead": self.voice.dead, "dead_options": self.voice.dead_options });
         out
     }
 
@@ -605,9 +607,10 @@ fn rt_sync(l: &Lobby) {
     rt::sync(t, delay, &want, l.state != "playing" && !c.lobby_world);
 }
 
-/// Who should hear whom (team voice): the voice module routes the calls and game rooms.
+/// Who should hear whom: every lobby has its own voice room (or the call it was started from),
+/// and team voice splits it during a game. The voice module routes the calls and game rooms.
 fn voice_sync(state: &Shared, l: &Lobby) {
-    if l.voice.in_game == "unchanged" {
+    if l.voice.in_game == "unchanged" && !crate::voice_server::enabled(state) {
         return;
     }
     let team_voice = l.settings.get("team_voice").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -615,8 +618,13 @@ fn voice_sync(state: &Shared, l: &Lobby) {
         .members
         .iter()
         .filter(|m| m.human())
-        .map(|m| voice::Who { user: m.user.clone(), name: m.name.clone(), team: l.team_of_member(m), player: !m.spectator && m.slot.is_some() })
+        .map(|m| {
+            let player = !m.spectator && m.slot.is_some();
+            let dead = l.state == "playing" && player && m.slot.map(|s| l.dead.contains(&s)).unwrap_or(false);
+            voice::Who { user: m.user.clone(), name: m.name.clone(), team: l.team_of_member(m), player, dead }
+        })
         .collect();
+    let dead_voice = l.settings.get("dead_voice").and_then(|v| v.as_str()).filter(|d| l.voice.dead_options.iter().any(|x| x == d)).unwrap_or(&l.voice.dead).to_string();
     voice::update(
         state,
         voice::View {
@@ -626,11 +634,56 @@ fn voice_sync(state: &Shared, l: &Lobby) {
             origin: l.origin.clone(),
             playing: l.state == "playing",
             team_voice,
+            dead_voice,
             talk_to_players: l.settings.get("talk_to_players").and_then(|v| v.as_bool()).unwrap_or(false),
             conf: l.voice.clone(),
             members,
         },
     );
+}
+
+/// `voice_state` from a referee: one `{slot, state}` or a list of them. A missing slot means
+/// everyone (a new round). States other than alive / dead are ignored.
+fn voice_changes(v: &Value) -> Vec<(Option<usize>, bool)> {
+    let one = |x: &Value| -> Option<(Option<usize>, bool)> {
+        let dead = match x["state"].as_str()? {
+            "dead" => true,
+            "alive" => false,
+            _ => return None,
+        };
+        Some((x["slot"].as_u64().map(|s| s as usize), dead))
+    };
+    match v {
+        Value::Array(a) => a.iter().take(64).filter_map(one).collect(),
+        Value::Object(_) => one(v).into_iter().collect(),
+        _ => vec![],
+    }
+}
+
+/// Players out of (or back in) the match: their voice moves per the host's `dead_voice`.
+/// Only during a match and only for slots someone plays.
+fn life_state(state: &Shared, l: &mut Lobby, changes: &[(Option<usize>, bool)]) {
+    if l.state != "playing" || changes.is_empty() {
+        return;
+    }
+    let played: HashSet<usize> = l.members.iter().filter(|m| !m.spectator).filter_map(|m| m.slot).collect();
+    let before = l.dead.clone();
+    for (slot, dead) in changes {
+        match (slot, dead) {
+            (None, false) => l.dead.clear(),
+            (None, true) => l.dead = played.clone(),
+            (Some(s), true) if played.contains(s) => {
+                l.dead.insert(*s);
+            }
+            (Some(s), false) => {
+                l.dead.remove(s);
+            }
+            _ => {}
+        }
+    }
+    if l.dead != before {
+        voice_sync(state, l);
+    }
 }
 
 // ---------------------------------------------------------------- seats
@@ -938,8 +991,10 @@ fn default_settings(m: &Value, game: &str) -> Map<String, Value> {
     s.insert("delay_s".into(), json!(0));
     s.insert("talk_to_players".into(), json!(false));
     // team voice: on when the game asks for it (the host can turn it off for a casual game)
-    if voice::conf_of(m, game).in_game == "team" {
+    let vc = voice::conf_of(m, game);
+    if vc.in_game == "team" {
         s.insert("team_voice".into(), json!(true));
+        s.insert("dead_voice".into(), json!(vc.dead));
     }
     s
 }
@@ -1037,6 +1092,11 @@ fn sync_free_look(s: &mut Map<String, Value>, game_modes: &[String], key: &str) 
 async fn distribute(state: &Shared, l: &mut Lobby, resp: &Value) {
     if let Some(t) = resp["to_act"].as_array() {
         l.to_act = t.iter().filter_map(|x| x.as_u64().map(|x| x as usize)).collect();
+    }
+    // the referee says who is out (or back in) for team voice
+    if !resp["voice_state"].is_null() {
+        let changes = voice_changes(&resp["voice_state"]);
+        life_state(state, l, &changes);
     }
     let views = &resp["views"];
     let fl = watch_modes(state, l).await;
@@ -1257,6 +1317,7 @@ async fn start_game(state: &Shared, l: &mut Lobby) -> CallResult {
     l.table = Some(table);
     l.session_n += 1;
     l.state = "playing".into();
+    l.dead.clear();
     l.round = l.members.iter().filter(|x| x.human() && !x.spectator).filter_map(|x| x.slot.map(|s| (s, x.user.clone()))).collect();
     l.match_due = None;
     l.delayed.clear();
@@ -1329,6 +1390,7 @@ async fn start_rt(state: &Shared, l: &mut Lobby, m: &Value, c: &rt::Conf) -> Cal
     l.standings = Value::Null;
     l.session_n += 1;
     l.state = "playing".into();
+    l.dead.clear();
     l.round = l.members.iter().filter(|x| x.human() && !x.spectator).filter_map(|x| x.slot.map(|s| (s, x.user.clone()))).collect();
     l.seated = l.round.iter().map(|(_, u)| u.clone()).collect();
     l.match_due = None;
@@ -1354,6 +1416,7 @@ pub async fn rt_event(state: &Shared, ev: rt::Ev) {
         | rt::Ev::Standings { m, .. }
         | rt::Ev::ServerKick { m, .. }
         | rt::Ev::BlobShare { m, .. }
+        | rt::Ev::VoiceState { m, .. }
         | rt::Ev::Stopped { m, .. } => m.clone(),
     };
     let mut g = G.lock().await;
@@ -1416,6 +1479,10 @@ pub async fn rt_event(state: &Shared, ev: rt::Ev) {
         rt::Ev::BlobShare { id, share, .. } => {
             let l = g.lobbies.get_mut(&lid).unwrap();
             blob_shared(state, l, &id, &share);
+        }
+        rt::Ev::VoiceState { changes, .. } => {
+            let l = g.lobbies.get_mut(&lid).unwrap();
+            life_state(state, l, &changes);
         }
         rt::Ev::Status { status, .. } => {
             let l = g.lobbies.get_mut(&lid).unwrap();
@@ -1536,6 +1603,12 @@ pub async fn referee_event(state: &Shared, package: &str, version: &str, ev: Val
     let Some(table) = ev["table"].as_str() else { return };
     let mut g = G.lock().await;
     let Some(l) = g.lobbies.values_mut().find(|l| l.package == package && l.version == version && l.table.as_deref() == Some(table)) else { return };
+    // team voice: a player is out (or everyone is back for a new round); nothing else changes
+    if ev["event"].as_str() == Some("voice_state") {
+        let changes = voice_changes(&ev);
+        life_state(state, l, &changes);
+        return;
+    }
     let Ok(r) = referee::get(state, package, version).await else { return };
     // fresh views for everyone
     let m = manifest(state, l).await;
@@ -1674,6 +1747,7 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
                 rt: rtc, held, highlights: vec![], seated: HashSet::new(),
                 teams: team_conf(&m, &game), team_names: HashMap::new(), blobs: vec![], standings: Value::Null, flagged: HashMap::new(),
                 voice: voice::conf_of(&m, &game),
+                dead: HashSet::new(),
             };
             if held {
                 rt::hold(state, package, &version);
@@ -2444,6 +2518,13 @@ fn check_setting(m: &Value, game: &str, key: &str, v: &Value) -> Result<Value, (
                 return Err(err("bad_setting", "This game has no team voice"));
             }
             v.as_bool().map(|b| json!(b)).ok_or(err("bad_setting", "On or off"))
+        }
+        "dead_voice" => {
+            let c = voice::conf_of(m, game);
+            if c.in_game != "team" {
+                return Err(err("bad_setting", "This game has no team voice"));
+            }
+            v.as_str().filter(|d| c.dead_options.iter().any(|x| x == d)).map(|d| json!(d)).ok_or(err("bad_setting", "Pick one of the game's voice setups for players who are out"))
         }
         "free_look" => {
             let has = game_of(m, game).map(|g| spectate_modes(g).iter().any(|x| x == "free")).unwrap_or(false);

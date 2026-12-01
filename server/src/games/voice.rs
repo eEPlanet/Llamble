@@ -1,22 +1,32 @@
-//! Team voice for games (manifest `voice`). During a game with team voice each player hears
-//! only their own team, spectators have their own room, and people in the call who aren't in
-//! the lobby hear none of the players. When the game ends everyone hears everyone again.
+//! Game voice. Every lobby has its own voice room (`game-<lobby>`; a lobby started from a call
+//! uses the call instead), joined with "Join lobby voice" or the game's `voice_join`. With team
+//! voice (manifest `voice.in_game: "team"`) each player hears only their own team during a
+//! game, spectators have their own room (or share the lobby's, per the host's setup), and
+//! players who are out of the match (the game says so: `voice_state`) go where the host's
+//! `dead_voice` setup says. People in the call who aren't in the lobby hear none of the players.
+//! When the game ends everyone hears everyone again.
 //!
 //! This is decided here, on the server, through the voice server (it can't be undone in an
 //! app):
-//! - Game voice rooms are voice server rooms of their own: `game-<lobby>` (the lobby, before
-//!   and after a game), `game-<lobby>-t<team>` (a team), `game-<lobby>-s` (spectators). A token
-//!   for one is only given to who belongs there right now, and it's short-lived. Every couple of
-//!   seconds each room is checked and anyone who no longer belongs is removed.
+//! - Game voice rooms are voice server rooms of their own: `game-<lobby>` (the lobby),
+//!   `game-<lobby>-t<team>` (a team), `game-<lobby>-s` (spectators), `game-<lobby>-t<team>-d`
+//!   (a team's players who are out) and `game-<lobby>-d` (everyone who is out). A token for one
+//!   is only given to who belongs there right now, and it's short-lived. Someone may be in two
+//!   rooms at once (talk in one, only listen to the other): the token for a listen-only room
+//!   can't send anything, and the voice server is told so too when someone's talk turns into
+//!   listening. Every couple of seconds each room is checked: anyone who no longer belongs is
+//!   removed, and anyone who could send into a room they may only listen to is made
+//!   listen-only again.
 //! - A lobby started from a call: during a team game its members' permissions in the call are
 //!   changed so they receive nothing and send nothing there (their app connects their team
 //!   room instead). Rejoining the call with an old token gives the full permissions back, so
 //!   the call is checked every couple of seconds too and they're turned off again. After the
 //!   game they get what they had when they joined the call.
-//! - Kids: a kid is only put in a game room where everyone may talk with them (the same rule as
-//!   messages); otherwise they get a room of their own and the host is told.
+//! - Kids: a kid is only put in a game room where everyone (talking or listening) may talk with
+//!   them (the same rule as messages); otherwise they talk in a room of their own, aren't given
+//!   rooms they'd only listen to, and the host is told.
 //! - Nobody is put in game voice who didn't ask: people who aren't in the lobby's call get a
-//!   "Join race voice" button; people in the call are moved with it.
+//!   "Join lobby voice" button; people in the call are moved with it.
 
 use crate::state::Shared;
 use dashmap::DashMap;
@@ -33,16 +43,40 @@ pub struct Conf {
     /// "separate" | "with_players"
     pub spectators: String,
     pub lobby: String,
+    /// where players who are out of a match talk (team voice): one of `DEAD`
+    pub dead: String,
+    /// the setups the host may pick from (`dead` is always one of them)
+    pub dead_options: Vec<String>,
 }
+
+/// Voice setups for players who are out (dead) during a match with team voice:
+/// - `with_spectators`: they join the spectators' room (talk and listen there)
+/// - `team_dead`: a room per team for its dead players, who also listen (only) to their team
+/// - `silent`: they only listen to their own team's room until the next round
+/// - `spectators_in_lobby`: spectators share the lobby room (or stay in the lobby's call);
+///   dead players from every team share one dead room
+pub const DEAD: &[&str] = &["with_spectators", "team_dead", "silent", "spectators_in_lobby"];
 
 /// A game's voice rules; `unchanged` (today's behavior) when the manifest has none.
 pub fn conf_of(m: &Value, game: &str) -> Conf {
     let v = super::game_of(m, game).map(|g| g["voice"].clone()).unwrap_or(Value::Null);
     let pick = |k: &str, ok: &[&str], d: &str| v[k].as_str().filter(|x| ok.contains(x)).unwrap_or(d).to_string();
+    let dead = pick("dead", DEAD, "with_spectators");
+    let mut dead_options: Vec<String> = vec![];
+    for d in v["dead_options"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>()).unwrap_or_default() {
+        if DEAD.contains(&d) && !dead_options.iter().any(|x| x == d) {
+            dead_options.push(d.to_string());
+        }
+    }
+    if !dead_options.contains(&dead) {
+        dead_options.insert(0, dead.clone());
+    }
     Conf {
         in_game: pick("in_game", &["team", "all", "unchanged"], "unchanged"),
         spectators: pick("spectators", &["separate", "with_players"], "separate"),
         lobby: pick("lobby", &["all"], "all"),
+        dead,
+        dead_options,
     }
 }
 
@@ -52,6 +86,8 @@ pub struct Who {
     pub name: String,
     pub team: Option<usize>,
     pub player: bool,
+    /// out of the match right now (the game said so)
+    pub dead: bool,
 }
 
 /// The lobby as voice sees it.
@@ -63,20 +99,64 @@ pub struct View {
     pub origin: Option<String>,
     pub playing: bool,
     pub team_voice: bool,
+    /// the host's pick from `conf.dead_options`
+    pub dead_voice: String,
     pub talk_to_players: bool,
     pub conf: Conf,
     pub members: Vec<Who>,
 }
 
+/// One game voice room someone may be in, and whether they may talk there (otherwise they
+/// only listen: the token can't publish, and the voice server is told so too).
+#[derive(Clone, Debug, PartialEq)]
+struct Grant {
+    /// "lobby" | "team" | "spectators" | "dead"
+    label: String,
+    /// the voice server room
+    room: String,
+    talk: bool,
+}
+
 /// Where someone's voice goes.
 #[derive(Clone, Debug, PartialEq)]
 struct Place {
-    /// "lobby" | "team" | "spectators" | "main"
+    /// the room they talk in (or only listen to): "lobby" | "team" | "spectators" | "dead" |
+    /// "main" (their call)
     label: String,
-    /// a game voice room (None: their call, "main")
-    room: Option<String>,
+    /// their game voice rooms, the one they talk in first (none: their call)
+    grants: Vec<Grant>,
     team: Option<usize>,
+    dead: bool,
+    /// a kid on their own (not everyone in the room may talk with them)
+    alone: bool,
     hear: Vec<String>,
+}
+
+impl Place {
+    fn main(team: Option<usize>, dead: bool) -> Place {
+        Place { label: "main".into(), grants: vec![], team, dead, alone: false, hear: vec![] }
+    }
+    fn new(grants: Vec<Grant>, team: Option<usize>, dead: bool) -> Place {
+        let label = grants.first().map(|g| g.label.clone()).unwrap_or_else(|| "main".into());
+        Place { label, grants, team, dead, alone: false, hear: vec![] }
+    }
+    fn grant(&self, room: &str) -> Option<&Grant> {
+        self.grants.iter().find(|g| g.room == room)
+    }
+    fn rooms_json(&self) -> Value {
+        json!(self.grants.iter().map(|g| json!({ "room": g.label, "talk": g.talk })).collect::<Vec<_>>())
+    }
+    fn state(&self) -> &'static str {
+        if self.dead {
+            "dead"
+        } else {
+            "alive"
+        }
+    }
+}
+
+fn g(label: &str, room: String, talk: bool) -> Grant {
+    Grant { label: label.into(), room, talk }
 }
 
 #[derive(Default)]
@@ -89,6 +169,8 @@ struct Plan {
     rooms: HashSet<String>,
     /// kids already noted to the host
     noted: HashSet<String>,
+    /// the last `voice_rooms` everyone got
+    summary: Value,
 }
 
 static PLANS: Lazy<DashMap<String, Plan>> = Lazy::new(Default::default);
@@ -124,6 +206,9 @@ pub fn init(state: &Shared) {
                         if let Some(p) = PLANS.get(&l) {
                             if let (Some(v), Some(pl)) = (&p.view, p.places.get(&u)) {
                                 tell(&st, v, &u, Some(pl));
+                                if !p.summary.is_null() {
+                                    super::lobby::send(&st, &u, &v.package, p.summary.clone());
+                                }
                             }
                         }
                     }
@@ -162,69 +247,112 @@ fn places(state: &Shared, v: &View) -> HashMap<String, Place> {
     let mut out = HashMap::new();
     for w in &v.members {
         let call = in_call(state, &w.user, &v.origin);
-        let (label, room, team) = if split(v) {
+        let p = if split(v) {
+            let spec_lobby = v.dead_voice == "spectators_in_lobby";
             match (w.player, w.team) {
-                (true, Some(t)) => ("team", format!("{base}-t{t}"), Some(t)),
-                _ => ("spectators", format!("{base}-s"), None),
+                (true, Some(t)) if !w.dead => Place::new(vec![g("team", format!("{base}-t{t}"), true)], Some(t), false),
+                (true, Some(t)) => {
+                    let grants = match v.dead_voice.as_str() {
+                        "team_dead" => vec![g("dead", format!("{base}-t{t}-d"), true), g("team", format!("{base}-t{t}"), false)],
+                        "silent" => vec![g("team", format!("{base}-t{t}"), false)],
+                        "spectators_in_lobby" => vec![g("dead", format!("{base}-d"), true)],
+                        _ => vec![g("spectators", format!("{base}-s"), true)],
+                    };
+                    Place::new(grants, Some(t), true)
+                }
+                // spectators: their own room, or the lobby (the lobby's call for people in it)
+                _ if spec_lobby && call => Place::main(None, false),
+                _ if spec_lobby => Place::new(vec![g("lobby", base.clone(), true)], None, false),
+                _ => Place::new(vec![g("spectators", format!("{base}-s"), true)], None, false),
             }
+        } else if call {
+            // people in the lobby's call stay in their call unless the teams split
+            Place::main(None, false)
         } else if v.playing && !w.player && (v.conf.spectators == "separate" || !v.talk_to_players) {
-            ("spectators", format!("{base}-s"), None)
+            Place::new(vec![g("spectators", format!("{base}-s"), true)], None, false)
         } else {
-            ("lobby", base.clone(), None)
-        };
-        // people in the lobby's call stay in their call unless the teams split
-        let p = if call && !split(v) {
-            Place { label: "main".into(), room: None, team: None, hear: vec![] }
-        } else {
-            Place { label: label.into(), room: Some(room), team, hear: vec![] }
+            Place::new(vec![g("lobby", base.clone(), true)], None, false)
         };
         out.insert(w.user.clone(), p);
     }
     out
 }
 
+/// Who is in a room (talking or listening), but `but`.
+fn in_room(places: &HashMap<String, Place>, room: &str, but: &str) -> Vec<String> {
+    places.iter().filter(|(o, p)| *o != but && p.grant(room).is_some()).map(|(o, _)| o.clone()).collect()
+}
+
+/// What everyone in the lobby sees of each other's game voice (Llamble's lobby page).
+fn summary(v: &View, places: &HashMap<String, Place>) -> Value {
+    let mut people = serde_json::Map::new();
+    for (u, p) in places {
+        people.insert(u.clone(), json!({ "room": p.label, "rooms": p.rooms_json(), "team": p.team, "state": p.state(), "alone": p.alone }));
+    }
+    json!({ "op": "voice_rooms", "lobby": v.lobby, "split": split(v), "dead_voice": v.dead_voice, "people": people })
+}
+
 async fn apply(state: &Shared, v: View) {
     let mut places = places(state, &v);
-    // kids: only in a room where everyone may talk with them
+    // kids: only in a room where everyone (talking or listening) may talk with them. The room
+    // they talk in becomes a room of their own; a room they'd only listen to is left out.
     let mut notes = vec![];
-    let users: Vec<String> = places.keys().cloned().collect();
+    let mut users: Vec<String> = places.keys().cloned().collect();
+    users.sort();
     for u in &users {
-        let Some(room) = places[u].room.clone() else { continue };
-        if !crate::kids::is_kid(state, u).await {
+        if places[u].grants.is_empty() || !crate::kids::is_kid(state, u).await {
             continue;
         }
-        let others: Vec<String> = places.iter().filter(|(o, p)| *o != u && p.room.as_deref() == Some(room.as_str())).map(|(o, _)| o.clone()).collect();
-        let mut ok = true;
-        for o in &others {
-            if crate::kids::dm_allowed(state, u, o).await.is_err() {
-                ok = false;
-                break;
+        let grants = places[u].grants.clone();
+        let mut keep = vec![];
+        let mut moved = false;
+        for gr in grants {
+            let mut ok = true;
+            for o in in_room(&places, &gr.room, u) {
+                if crate::kids::dm_allowed(state, u, &o).await.is_err() {
+                    ok = false;
+                    break;
+                }
+            }
+            if ok {
+                keep.push(gr);
+            } else if gr.talk {
+                keep.push(Grant { room: format!("game-{}-k{}", v.lobby, u), ..gr });
+                moved = true;
+            } else {
+                moved = true;
             }
         }
-        if !ok {
+        if moved {
             let p = places.get_mut(u).unwrap();
-            p.room = Some(format!("game-{}-k{}", v.lobby, u));
+            p.grants = keep;
+            p.alone = true;
+            if let Some(f) = p.grants.first() {
+                p.label = f.label.clone();
+            }
             notes.push(u.clone());
         }
     }
-    // who each person hears: the others in their room
-    let snapshot: Vec<(String, Option<String>)> = places.iter().map(|(u, p)| (u.clone(), p.room.clone())).collect();
+    // who each person hears: the others who talk in a room they're in
+    let snapshot: Vec<(String, Vec<Grant>)> = places.iter().map(|(u, p)| (u.clone(), p.grants.clone())).collect();
     for (u, p) in places.iter_mut() {
-        p.hear = match &p.room {
-            Some(r) => {
-                let mut h: Vec<String> = snapshot.iter().filter(|(o, rr)| o != u && rr.as_deref() == Some(r.as_str())).map(|(o, _)| o.clone()).collect();
-                h.sort();
-                h
-            }
-            None => vec![],
-        };
+        let mut h: Vec<String> = snapshot
+            .iter()
+            .filter(|(o, gs)| o != u && gs.iter().any(|x| x.talk && p.grant(&x.room).is_some()))
+            .map(|(o, _)| o.clone())
+            .collect();
+        h.sort();
+        p.hear = h;
     }
-    let (before, was_off, rooms) = {
+    let sum = summary(&v, &places);
+    let (before, was_off, rooms, sum_changed) = {
         let mut e = PLANS.entry(v.lobby.clone()).or_default();
         let before = std::mem::take(&mut e.places);
         e.places = places.clone();
         e.view = Some(v.clone());
-        (before, e.off.clone(), e.rooms.clone())
+        let changed = e.summary != sum;
+        e.summary = sum.clone();
+        (before, e.off.clone(), e.rooms.clone(), changed)
     };
     for (u, p) in &places {
         if before.get(u) != Some(p) {
@@ -234,6 +362,11 @@ async fn apply(state: &Shared, v: View) {
     for u in before.keys().filter(|u| !places.contains_key(*u)) {
         // out of the lobby: out of its voice
         tell(state, &v, u, None);
+    }
+    if sum_changed {
+        for u in places.keys() {
+            super::lobby::send(state, u, &v.package, sum.clone());
+        }
     }
     for k in notes {
         let first = PLANS.get_mut(&v.lobby).map(|mut p| p.noted.insert(k.clone())).unwrap_or(false);
@@ -245,16 +378,35 @@ async fn apply(state: &Shared, v: View) {
     if !crate::voice_server::enabled(state) {
         return;
     }
-    // people whose game room changed leave the old one now (not at the next check)
     for (u, p) in &before {
-        if let Some(r) = &p.room {
-            if places.get(u).and_then(|x| x.room.as_ref()) != Some(r) && rooms.contains(r) {
-                crate::api::voice::remove_participant(state, r, u).await;
+        for old in &p.grants {
+            if !rooms.contains(&old.room) {
+                continue;
+            }
+            match places.get(u).and_then(|x| x.grant(&old.room)) {
+                // out of a game room: they leave it now (not at the next check)
+                None => {
+                    crate::api::voice::remove_participant(state, &old.room, u).await;
+                }
+                // still there, but now only listening (out of the match): nothing more goes in
+                Some(n) if old.talk && !n.talk => {
+                    listen_only(state, &old.room, u).await;
+                }
+                // back in the match: they may talk again
+                Some(n) if !old.talk && n.talk => {
+                    crate::api::voice::set_sources(state, &old.room, u, &["microphone"]).await;
+                }
+                _ => {}
             }
         }
     }
-    // the call: off for everyone in the lobby while the teams are split, back on after
-    let want_off: HashSet<String> = if split(&v) { v.members.iter().filter(|w| in_call(state, &w.user, &v.origin)).map(|w| w.user.clone()).collect() } else { HashSet::new() };
+    // the call: off for everyone in the lobby who has game rooms while the teams are split,
+    // back on after
+    let want_off: HashSet<String> = if split(&v) {
+        v.members.iter().filter(|w| in_call(state, &w.user, &v.origin) && places.get(&w.user).map(|p| p.label != "main").unwrap_or(false)).map(|w| w.user.clone()).collect()
+    } else {
+        HashSet::new()
+    };
     if let Some(o) = &v.origin {
         for u in want_off.difference(&was_off) {
             call_off(state, o, u).await;
@@ -266,6 +418,11 @@ async fn apply(state: &Shared, v: View) {
     if let Some(mut e) = PLANS.get_mut(&v.lobby) {
         e.off = want_off;
     }
+}
+
+/// Someone may only listen in a room: nothing they send gets in (tracks or data).
+async fn listen_only(state: &Shared, room: &str, user: &str) -> bool {
+    crate::api::voice::update_permission(state, room, user, json!({ "canSubscribe": true, "canPublish": false, "canPublishData": false, "canPublishSources": [] })).await
 }
 
 async fn call_off(state: &Shared, room: &str, user: &str) -> bool {
@@ -283,10 +440,12 @@ fn tell(state: &Shared, v: &View, user: &str, p: Option<&Place>) {
     let msg = match p {
         Some(p) => json!({
             "op": "voice_route", "lobby": v.lobby, "room": p.label, "team": p.team, "hear": p.hear,
-            // join a game voice room (the app does on its own only for people in the lobby's call)
-            "game_room": p.room.is_some(), "call": v.origin, "split": split(v),
+            // join game voice rooms (the app does on its own only for people in the lobby's call)
+            "game_room": !p.grants.is_empty(), "call": v.origin, "split": split(v),
+            // out of the match or in it, and every room: where you talk and where you only listen
+            "state": p.state(), "rooms": p.rooms_json(), "alone": p.alone,
         }),
-        None => json!({ "op": "voice_route", "lobby": v.lobby, "room": Value::Null, "game_room": false }),
+        None => json!({ "op": "voice_route", "lobby": v.lobby, "room": Value::Null, "game_room": false, "rooms": [], "state": "alive" }),
     };
     super::lobby::send(state, user, &v.package, msg);
 }
@@ -326,28 +485,46 @@ fn can_publish(p: &Value) -> Option<bool> {
     perm["can_publish"].as_bool().or(perm["canPublish"].as_bool())
 }
 
-/// Every game room and every split call: whoever doesn't belong is removed (rooms) or turned
-/// off again (calls).
+/// Every game room and every split call: whoever doesn't belong is removed (rooms), anyone
+/// who may only listen but could send is made listen-only again, and players turned off in
+/// the call are turned off again.
 async fn sweep(state: &Shared) {
     if !crate::voice_server::enabled(state) {
         return;
     }
-    let work: Vec<(Option<String>, HashSet<String>, HashSet<String>, HashMap<String, Option<String>>)> = PLANS
+    // per plan: the call, who is off in it, rooms with tokens, and who may be in each room
+    type Allowed = HashMap<String, HashMap<String, bool>>;
+    let work: Vec<(Option<String>, HashSet<String>, HashSet<String>, Allowed)> = PLANS
         .iter()
         .filter_map(|p| {
             let v = p.view.as_ref()?;
-            let places = p.places.iter().map(|(u, x)| (u.clone(), x.room.clone())).collect();
-            Some((v.origin.clone(), p.off.clone(), p.rooms.clone(), places))
+            let mut allowed: Allowed = HashMap::new();
+            for (u, x) in &p.places {
+                for gr in &x.grants {
+                    allowed.entry(gr.room.clone()).or_default().insert(u.clone(), gr.talk);
+                }
+            }
+            Some((v.origin.clone(), p.off.clone(), p.rooms.clone(), allowed))
         })
         .collect();
-    for (origin, off, rooms, places) in work {
+    for (origin, off, rooms, allowed) in work {
         for r in rooms {
             let Some(ps) = crate::api::voice::room_participants(state, &r).await else { continue };
             for p in ps {
                 let Some(id) = p["identity"].as_str() else { continue };
-                if places.get(id).and_then(|x| x.as_deref()) != Some(r.as_str()) {
-                    tracing::info!("game voice: {id} isn't in {r} now: removed");
-                    crate::api::voice::remove_participant(state, &r, id).await;
+                match allowed.get(&r).and_then(|m| m.get(id)) {
+                    None => {
+                        tracing::info!("game voice: {id} isn't in {r} now: removed");
+                        crate::api::voice::remove_participant(state, &r, id).await;
+                    }
+                    Some(false) if can_publish(&p) != Some(false) => {
+                        tracing::info!("game voice: {id} may only listen in {r}: made listen-only");
+                        listen_only(state, &r, id).await;
+                    }
+                    Some(true) if can_publish(&p) == Some(false) => {
+                        crate::api::voice::set_sources(state, &r, id, &["microphone"]).await;
+                    }
+                    _ => {}
                 }
             }
         }
@@ -363,25 +540,38 @@ async fn sweep(state: &Shared) {
     }
 }
 
-/// A token for the game voice room this person belongs in now (POST /api/games/voice).
-pub async fn token(state: &Shared, auth: &crate::state::AuthUser, lobby: &str, headers: &axum::http::HeaderMap) -> Result<Value, (u16, String)> {
+/// A token for a game voice room this person belongs in now (POST /api/games/voice): `want`
+/// is one of their rooms by its label (none: the first, where they talk). A room they may only
+/// listen to gets a token that can't send anything.
+pub async fn token(state: &Shared, auth: &crate::state::AuthUser, lobby: &str, want: Option<&str>, headers: &axum::http::HeaderMap) -> Result<Value, (u16, String)> {
     if !crate::voice_server::enabled(state) {
         return Err((400, "Voice isn't available on this server".into()));
     }
     if crate::kids::check_quiet(state, &auth.id).await.is_err() {
         return Err((403, "It's quiet hours right now".into()));
     }
-    let (room, label, team) = {
+    let (gr, team, dead) = {
         let p = PLANS.get(lobby).ok_or((404, "No game voice in that lobby".to_string()))?;
         let pl = p.places.get(&auth.id).ok_or((403, "You're not in that lobby".to_string()))?;
-        let room = pl.room.clone().ok_or((400, "You're in the lobby's call".to_string()))?;
-        (room, pl.label.clone(), pl.team)
+        if pl.grants.is_empty() {
+            return Err((400, "You're in the lobby's call".to_string()));
+        }
+        let gr = match want {
+            Some(w) => pl.grants.iter().find(|x| x.label == w).cloned().ok_or((403, "That isn't one of your voice rooms right now".to_string()))?,
+            None => pl.grants[0].clone(),
+        };
+        (gr, pl.team, pl.dead)
     };
     let name = crate::models::get_user(&state.db, &auth.id).await.map(|u| u.display_name).unwrap_or_default();
-    let token = crate::api::voice::mint_token_ttl(state, &room, &auth.id, &name, &["microphone"], 120).await.map_err(|_| (500, "The voice token couldn't be made".to_string()))?;
+    let token = if gr.talk {
+        crate::api::voice::mint_token_ttl(state, &gr.room, &auth.id, &name, &["microphone"], 120).await
+    } else {
+        crate::api::voice::mint_listen_token(state, &gr.room, &auth.id, &name, 120).await
+    }
+    .map_err(|_| (500, "The voice token couldn't be made".to_string()))?;
     if let Some(mut p) = PLANS.get_mut(lobby) {
-        p.rooms.insert(room.clone());
+        p.rooms.insert(gr.room.clone());
     }
     let url = crate::voice_server::client_url(state, headers).await;
-    Ok(json!({ "url": url, "token": token, "room": room, "label": label, "team": team }))
+    Ok(json!({ "url": url, "token": token, "room": gr.room, "label": gr.label, "team": team, "talk": gr.talk, "state": if dead { "dead" } else { "alive" } }))
 }

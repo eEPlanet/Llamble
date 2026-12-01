@@ -6,6 +6,13 @@
 # the call with full permissions is turned off again, and after the game everyone gets back
 # what they had. People not in the call get game voice only when they ask (a token for the
 # lobby room, then the spectators' room during the game).
+# Players who are out (the game server's or the referee's voice_state) go where the host's
+# dead_voice setup says: with the spectators, a dead room per team plus listening (only) to
+# their team, only listening to their team, or one shared dead room with the spectators in the
+# lobby; tokens for a listen-only room can't send, the voice server is told, the sweep makes
+# anyone who could send there listen-only again, and a new round brings everyone back. Every
+# lobby has a voice room of its own, even for games without team voice. Kids are only put in
+# rooms where everyone (talking or listening) may talk with them.
 # Needs the external voice server settings (LIVEKIT_URL, key and secret),
 # LIVEKIT_INTERNAL_URL=http://127.0.0.1:8087, LLAMBLE_GAME_VOICE_MS=300 and
 # LLAMBLE_STORE_URL=http://127.0.0.1:8188 (run_all.sh sets them).
@@ -55,9 +62,11 @@ def until(pred, what, timeout=8):
         if v: return v
         time.sleep(0.05)
     raise AssertionError("timed out waiting for " + what)
-def jwt_room(tok):
+def claims(tok):
     p = tok.split(".")[1]; p += "=" * (-len(p) % 4)
-    return json.loads(base64.urlsafe_b64decode(p))["video"]["room"]
+    return json.loads(base64.urlsafe_b64decode(p))
+def jwt_room(tok):
+    return claims(tok)["video"]["room"]
 
 # ---- people, a voice room, the store, a dedicated racing game with team voice
 s = ok(requests.post(B + "/api/setup", json={"username": "boss", "password": "master-pass1", "server_name": "Town"}))
@@ -94,6 +103,8 @@ class Ear:
         return self.wait(lambda m: m["op"] == "voice_route" and pred(m), what)
     def clear(self):
         self.ev.clear()
+    def send(self, pkg, msg):
+        self.ws.send(json.dumps({"op": "game_rt", "package": pkg, "msg": msg}))
 
 ea, ew, ex, ey, ez = Ear(A), Ear(W), Ear(X), Ear(Y), Ear(Z)
 room = next(c["id"] for g in ea.ready["guilds"] for c in g["channels"] if c["kind"] == "voice")
@@ -106,14 +117,18 @@ m = {
     "games": [{"id": "race", "name": "Race", "slots": {"min": 1, "max": 4}, "kids_ok": True, "server": "dedicated",
                "spectate": {"allowed": True, "modes": ["feed", "follow"]}, "options": [],
                "teams": {"size": {"min": 1, "max": 2}, "count": {"min": 2, "max": 2}, "roles": [{"id": "driver", "required": True}, {"id": "codriver"}]},
-               "voice": {"in_game": "team", "spectators": "separate", "lobby": "all"}}],
+               "voice": {"in_game": "team", "spectators": "separate", "lobby": "all", "dead": "with_spectators",
+                         "dead_options": ["with_spectators", "team_dead", "silent", "spectators_in_lobby", "bogus"]}},
+              # no team voice: the lobby still has its own voice room
+              {"id": "plain", "name": "Plain", "slots": {"min": 1, "max": 4}, "kids_ok": True, "server": "dedicated",
+               "spectate": {"allowed": True, "modes": ["feed"]}, "options": []}],
     "client": {"web": "client/web/index.html"},
     "server": {"type": "dedicated", "protocol": "llamble-rt/1", "builds": {"linux-x64": "server/linux/dot-server"}, "rt": {"input_hz": 20, "snap_hz": 10}, "warm": "on_start"},
 }
 files = {"server/linux/dot-server": open(os.path.join(HERE, "fake_rt_server.py"), "rb").read(), "client/web/index.html": b"<!doctype html>"}
 ok(requests.post(B + "/api/games/packages", headers=H(A), data=fake_store.signed_package(m, files)))
 call = lambda t, msg: ok(requests.post(B + "/api/games/call", headers=H(t), json={"package": PK, "msg": msg}))
-token = lambda t, l: requests.post(B + "/api/games/voice", headers=H(t), json={"lobby": l})
+token = lambda t, l, room=None: requests.post(B + "/api/games/voice", headers=H(t), json=dict({"lobby": l}, **({"room": room} if room else {})))
 
 # ---- a call: the boss, wren, xena and yuri (zane isn't in it)
 joined = {}
@@ -126,6 +141,8 @@ ROOMS[room] = [{"identity": u, "permission": {"can_subscribe": True, "can_publis
 assert call(W, {"op": "host", "game": "race", "origin": room})["ok"]
 L = ew.wait(lambda m: m["op"] == "lobby", "lobby")["lobby"]
 assert L["origin"] == room and L["settings"]["team_voice"] is True
+assert L["settings"]["dead_voice"] == "with_spectators"
+assert L["voice"]["dead"] == "with_spectators" and L["voice"]["dead_options"] == ["with_spectators", "team_dead", "silent", "spectators_in_lobby"], L["voice"]
 LID = L["id"]
 call(X, {"op": "join", "id": LID}); call(X, {"op": "ready", "on": True})
 call(Y, {"op": "join", "id": LID})
@@ -148,6 +165,8 @@ assert not calls("UpdateParticipant"), "nothing changes before the game"
 
 # ---- the team host setting is the host's alone
 assert call(X, {"op": "set_setting", "key": "team_voice", "value": False})["code"] == "not_host"
+assert call(X, {"op": "set_setting", "key": "dead_voice", "value": "silent"})["code"] == "not_host"
+assert call(W, {"op": "set_setting", "key": "dead_voice", "value": "bogus"})["code"] == "bad_setting"
 
 # ---- Start: the call is split
 for e in (ew, ex, ey, ez, ea): e.clear()
@@ -166,8 +185,7 @@ assert jwt_room(ok(token(W, LID))["token"]) == f"game-{LID}-t0"
 assert jwt_room(ok(token(X, LID))["token"]) == f"game-{LID}-t0"
 assert jwt_room(ok(token(Y, LID))["token"]) == f"game-{LID}-t1", "only your own team's room"
 assert jwt_room(ok(token(Z, LID))["token"]) == f"game-{LID}-s"
-claims = ok(token(Y, LID))["token"].split(".")[1]; claims += "=" * (-len(claims) % 4)
-c = json.loads(base64.urlsafe_b64decode(claims))
+c = claims(ok(token(Y, LID))["token"])
 assert c["exp"] - time.time() <= 130, "game voice tokens are short-lived"
 
 # ---- the checks: someone in a team room who doesn't belong is removed; someone back in the
@@ -180,12 +198,98 @@ for p in ROOMS[room]:
     if p["identity"] == WID: p["permission"] = {"can_subscribe": True, "can_publish": True}
 until(lambda: calls("UpdateParticipant", room, WID, since=t1), "wren turned off again")
 
-# ---- the game ends: everyone gets their call back
+# ---- players who are out (the game server's voice_state)
+SID = ew.wait(lambda m: m["op"] == "start", "start")["session"]
+T0, T0D, T1, SP, DD, LB = f"game-{LID}-t0", f"game-{LID}-t0-d", f"game-{LID}-t1", f"game-{LID}-s", f"game-{LID}-d", f"game-{LID}"
+def rooms_of(r): return [(g["room"], g["talk"]) for g in r["rooms"]]
+def grant(tok):
+    v = claims(tok)["video"]; return (v["room"], v["canPublish"], v["canPublishData"], v["canPublishSources"])
+def dies(slot, state="dead"):
+    ew.send(PK, {"op": "rt_send", "session": SID, "d": {"voice": {"slot": slot, "state": state} if slot is not None else {"state": state}}})
+def setup(v):
+    assert call(W, {"op": "set_setting", "key": "dead_voice", "value": v})["ok"]
+# alive: everyone talks in their own room; the game hears state and rooms
+for e in (ew, ex, ey, ez): e.clear()
+ROOMS[T0] = [{"identity": WID, "permission": {"can_subscribe": True, "can_publish": True}}, {"identity": XID, "permission": {"can_subscribe": True, "can_publish": True}}]
+t4 = time.time()
+dies(1)  # xena (team 0, slot 1) is out: with the spectators by default
+rx = ex.route(lambda m: m["state"] == "dead", "x dead")
+assert rx["room"] == "spectators" and rooms_of(rx) == [("spectators", True)] and rx["hear"] == [ZID], rx
+assert ew.route(lambda m: True, "w")["hear"] == [], "wren's teammate is gone from her room"
+assert ez.route(lambda m: True, "z")["hear"] == [XID]
+assert grant(ok(token(X, LID))["token"]) == (SP, True, True, ["microphone"])
+assert token(X, LID, "team").status_code == 403, "not her team's room any more"
+until(lambda: calls("RemoveParticipant", T0, XID, since=t4), "xena out of team 0's room now")
+vr = ew.wait(lambda m: m["op"] == "voice_rooms" and m["people"][XID]["state"] == "dead", "who is where")
+assert vr["people"][XID]["room"] == "spectators" and vr["people"][WID]["rooms"] == [{"room": "team", "talk": True}] and vr["split"], vr
+# team_dead: her team's dead room to talk in, her team's room to listen to
+for e in (ew, ex): e.clear()
+setup("team_dead")
+rx = ex.route(lambda m: m["room"] == "dead", "x dead room")
+assert rooms_of(rx) == [("dead", True), ("team", False)] and rx["hear"] == [WID] and rx["state"] == "dead", rx
+assert grant(ok(token(X, LID))["token"])[0] == T0D
+assert grant(ok(token(X, LID, "dead"))["token"]) == (T0D, True, True, ["microphone"])
+lt = ok(token(X, LID, "team"))
+assert lt["talk"] is False and grant(lt["token"]) == (T0, False, False, []), "listen-only: the token can't send anything"
+assert token(X, LID, "spectators").status_code == 403
+vr = ew.wait(lambda m: m["op"] == "voice_rooms" and m["dead_voice"] == "team_dead", "who is where (team_dead)")
+assert vr["people"][XID]["rooms"] == [{"room": "dead", "talk": True}, {"room": "team", "talk": False}]
+assert not any(m["op"] == "voice_route" for m in ew.ev), "a listener isn't heard: nothing changes for wren"
+# the check: xena back in her team's room able to send is made listen-only; yuri in team 0's
+# dead room is removed
+t5 = time.time()
+ROOMS[T0] = [{"identity": WID, "permission": {"can_subscribe": True, "can_publish": True}}, {"identity": XID, "permission": {"can_subscribe": True, "can_publish": True}}]
+ROOMS[T0D] = [{"identity": XID}, {"identity": YID}]
+up = until(lambda: calls("UpdateParticipant", T0, XID, since=t5), "xena listen-only in team 0")
+assert up[0]["permission"]["canPublish"] is False and up[0]["permission"]["canPublishData"] is False and up[0]["permission"]["canPublishSources"] == [], up
+until(lambda: calls("RemoveParticipant", T0D, YID, since=t5), "yuri out of team 0's dead room")
+time.sleep(0.8)
+assert not calls("UpdateParticipant", T0, WID, since=t5) and not calls("RemoveParticipant", T0, XID, since=t5), "the living and listeners stay"
+assert len(calls("UpdateParticipant", T0, XID, since=t5)) == 1, "once listen-only, left alone"
+# silent: only listening to her team until the next round
+ex.clear(); t6 = time.time()
+setup("silent")
+rx = ex.route(lambda m: rooms_of(m) == [("team", False)], "x silent")
+assert rx["room"] == "team" and rx["hear"] == [WID]
+assert grant(ok(token(X, LID))["token"]) == (T0, False, False, [])
+until(lambda: calls("RemoveParticipant", T0D, XID, since=t6), "xena out of the dead room")
+# a new round: everyone is back; xena may talk in her team's room again (told live)
+for e in (ew, ex): e.clear(); t7 = time.time()
+dies(None, "alive")
+rx = ex.route(lambda m: m["state"] == "alive", "x alive")
+assert rooms_of(rx) == [("team", True)] and rx["hear"] == [WID]
+assert ew.route(lambda m: True, "w")["hear"] == [XID]
+up = until(lambda: calls("UpdateParticipant", T0, XID, since=t7), "xena may talk again")
+assert up[0]["permission"]["canPublish"] is True and up[0]["permission"]["canPublishSources"] == ["MICROPHONE"], up
+assert grant(ok(token(X, LID))["token"]) == (T0, True, True, ["microphone"])
+# spectators_in_lobby: spectators in the lobby's room (or their call); one dead room for all
+for e in (ew, ex, ey, ez): e.clear()
+setup("spectators_in_lobby")
+rz = ez.route(lambda m: m["room"] == "lobby", "z in the lobby room")
+assert rooms_of(rz) == [("lobby", True)]
+assert jwt_room(ok(token(Z, LID))["token"]) == LB
+dies(1); dies(2)
+rx = ex.route(lambda m: m["room"] == "dead" and m["hear"] == [YID], "x with yuri in the dead room")
+ry = ey.route(lambda m: m["room"] == "dead" and m["hear"] == [XID], "y with xena")
+assert rooms_of(rx) == rooms_of(ry) == [("dead", True)]
+assert jwt_room(ok(token(X, LID))["token"]) == jwt_room(ok(token(Y, LID))["token"]) == DD
+assert token(Y, LID, "team").status_code == 403
+# a dead player comes back mid-round (alive for one slot)
+ey.clear(); dies(2, "alive")
+assert rooms_of(ey.route(lambda m: m["state"] == "alive", "y back")) == [("team", True)]
+# a slot nobody plays, or a bad state, changes nothing
+ew.clear(); dies(3); ew.send(PK, {"op": "rt_send", "session": SID, "d": {"voice": {"slot": 0, "state": "zombie"}}})
+time.sleep(0.6)
+assert not any(m["op"] == "voice_route" for m in ew.ev), "nothing for wren"
+setup("with_spectators")
+
+# ---- the game ends: everyone gets their call back (and is alive again)
 for e in (ew, ex, ey, ez): e.clear()
 t2 = time.time()
 assert call(W, {"op": "stop"})["ok"]
 ew.wait(lambda m: m["op"] == "ended", "ended")
 assert ew.route(lambda m: m["room"] == "main", "w back in the call")["game_room"] is False
+assert ex.route(lambda m: m["room"] == "main", "x back in the call")["state"] == "alive"
 until(lambda: {b["identity"] for b in calls("UpdateParticipant", room, since=t2)} == {WID, XID, YID}, "players back on")
 for b in calls("UpdateParticipant", room, since=t2):
     assert b["permission"]["canSubscribe"] is True and "MICROPHONE" in b["permission"]["canPublishSources"], b
@@ -208,4 +312,88 @@ for e in (ew, ez): e.clear()
 for t in (W, X, Y, Z): call(t, {"op": "leave"})
 ez.route(lambda m: m["room"] is None, "out of game voice")
 assert token(Z, LID).status_code == 404
+# ---- lobby voice: every lobby has its own room, even without team voice
+for e in (ex, ey, ez): e.clear()
+assert call(X, {"op": "host", "game": "plain"})["ok"]
+L2 = ex.wait(lambda m: m["op"] == "lobby" and m["lobby"]["game"] == "plain", "plain lobby")["lobby"]
+assert L2["voice"]["in_game"] == "unchanged" and "team_voice" not in L2["settings"]
+P2 = L2["id"]
+rx = ex.route(lambda m: m["room"] == "lobby", "x lobby voice")
+assert rx["game_room"] is True and rooms_of(rx) == [("lobby", True)] and rx["state"] == "alive", rx
+assert grant(ok(token(X, P2))["token"]) == (f"game-{P2}", True, True, ["microphone"])
+call(Y, {"op": "join", "id": P2}); call(Y, {"op": "ready", "on": True})
+assert ex.route(lambda m: m["hear"] == [YID], "x hears yuri")
+ok(requests.post(B + "/api/games/invite", headers=H(X), json={"lobby": P2, "users": [ZID]}))
+call(Z, {"op": "join", "id": P2, "spectate": True})
+assert call(X, {"op": "set_setting", "key": "dead_voice", "value": "silent"})["code"] == "bad_setting", "no team voice: no dead rooms"
+assert call(X, {"op": "start"})["ok"]
+assert ez.route(lambda m: m["room"] == "spectators", "spectators apart during the game")
+time.sleep(0.5)
+assert ex.route(lambda m: True, "x")["room"] == "lobby", "players keep the lobby room"
+assert token(Z, P2, "lobby").status_code == 403, "the spectators' room only"
+for t in (X, Y, Z): call(t, {"op": "leave"})
+ex.route(lambda m: m["room"] is None, "out of lobby voice")
+
+# ---- a referee game with team voice: the referee says who is out (in a response or an
+# event); a kid only shares rooms with people who may talk with them
+kid = ok(requests.post(B + "/api/kids", headers=H(A), json={"username": "kiddo", "display_name": "Kiddo", "password": "kid-pass12"}))
+KID = kid["user"]["id"]
+requests.post(f"{B}/api/kids/{KID}/guilds", headers=H(A), json={"guild_id": gid})
+K = ok(requests.post(B + "/api/auth/login", json={"username": "kiddo", "password": "kid-pass12"}))["token"]
+ek = Ear(K)
+RV = "ref.voice"
+mr = {
+    "id": RV, "name": "Team Marks", "studio": "Test", "publisher": "Test", "version": "1.0.0", "protocol": 1,
+    "games": [{"id": "tv", "name": "Team Marks", "slots": {"min": 2, "max": 4}, "kids_ok": True, "server": "referee",
+               "spectate": {"allowed": True, "modes": ["feed"]}, "options": [],
+               "teams": {"size": {"min": 1, "max": 2}, "count": {"min": 2, "max": 2}, "roles": [{"id": "a", "required": True}, {"id": "b"}]},
+               "voice": {"in_game": "team", "dead": "with_spectators", "dead_options": ["with_spectators", "team_dead"]}}],
+    "client": {"web": "client/web/index.html"},
+    "server": {"type": "native", "protocol": "referee-jsonl/1", "builds": {"linux-x64": "server/linux/ref"}},
+}
+ok(requests.post(B + "/api/games/packages", headers=H(A), data=fake_store.signed_package(mr, {"server/linux/ref": open(os.path.join(HERE, "fake_referee.py"), "rb").read(), "client/web/index.html": b"<!doctype html>"})))
+rcall = lambda t, msg: ok(requests.post(B + "/api/games/call", headers=H(t), json={"package": RV, "msg": msg}))
+for e in (ea, ek, ey, ez): e.clear()
+assert rcall(A, {"op": "host", "game": "tv"})["ok"]
+R = ea.wait(lambda m: m["op"] == "lobby", "ref lobby")["lobby"]["id"]
+ok(requests.post(B + "/api/games/invite", headers=H(A), json={"lobby": R, "users": [KID, YID, ZID]}))
+assert rcall(K, {"op": "join", "id": R})["ok"]
+assert rcall(K, {"op": "pick_team", "team": 0, "role": "b"})["ok"]; rcall(K, {"op": "ready", "on": True})
+rcall(Y, {"op": "join", "id": R}); assert rcall(Y, {"op": "pick_team", "team": 1, "role": "a"})["ok"]; rcall(Y, {"op": "ready", "on": True})
+rcall(Z, {"op": "join", "id": R, "spectate": True})
+# before the game everyone shares the lobby room: yuri and zane may not talk with the kid, so
+# the kid is on their own there (the host is told once)
+assert ek.route(lambda m: m["room"] == "lobby" and m["alone"], "kid alone in the lobby room")["hear"] == []
+n = ea.wait(lambda m: m["op"] == "notice" and m.get("code") == "voice_kid", "the host hears about it")
+assert n["user"] == KID
+assert jwt_room(ok(token(K, R))["token"]) == f"game-{R}-k{KID}"
+for e in (ea, ek, ey, ez): e.clear()
+assert rcall(A, {"op": "start"})["ok"]
+rk = ek.route(lambda m: m["room"] == "team", "kid with their parent in team 0")
+assert rk["hear"] == [AID] and not rk["alone"], rk
+assert jwt_room(ok(token(K, R))["token"]) == f"game-{R}-t0"
+ok(token(Z, R))  # zane in the spectators' room
+# the referee's response: the kid is out, with the spectators: zane may not talk with them,
+# so they're on their own again
+ek.clear(); ez.clear()
+assert rcall(A, {"op": "action", "action": {"type": "voice", "voice": [{"slot": 1, "state": "dead"}]}})["ok"]
+rk = ek.route(lambda m: m["state"] == "dead", "kid out")
+assert rooms_of(rk) == [("spectators", True)] and rk["alone"] and rk["hear"] == [], rk
+assert jwt_room(ok(token(K, R))["token"]) == f"game-{R}-k{KID}", "a room of their own"
+time.sleep(0.4)
+assert not any(m["op"] == "voice_route" and KID in m.get("hear", []) for m in ez.ev), "zane doesn't hear the kid"
+# a dead room per team: only the kid; listening to their parent's room is fine
+ek.clear()
+assert rcall(A, {"op": "set_setting", "key": "dead_voice", "value": "team_dead"})["ok"]
+assert rcall(A, {"op": "set_setting", "key": "dead_voice", "value": "silent"})["code"] == "bad_setting", "not one this game offers"
+rk = ek.route(lambda m: m["room"] == "dead", "kid in team 0's dead room")
+assert rooms_of(rk) == [("dead", True), ("team", False)] and not rk["alone"] and rk["hear"] == [AID], rk
+assert grant(ok(token(K, R, "team"))["token"]) == (f"game-{R}-t0", False, False, [])
+# the referee's event: a new round, everyone back
+ek.clear()
+assert rcall(A, {"op": "action", "action": {"type": "voice_event", "voice": {"state": "alive"}}})["ok"]
+rk = ek.route(lambda m: m["state"] == "alive", "kid back")
+assert rooms_of(rk) == [("team", True)] and rk["hear"] == [AID]
+for t in (A, K, Y, Z): rcall(t, {"op": "leave"})
+
 print("games voice ok")

@@ -12,13 +12,14 @@
 import { create } from "zustand";
 import { api, session } from "./api";
 import { binaryHandler, sendGateway, sendGatewayBinary } from "./gateway";
-import { onVoiceRoute, useGameVoice, type VoiceRoute } from "./gamevoice";
+import { onVoiceRooms, onVoiceRoute, setGameVoiceWanted, useGameVoice, type VoicePeople, type VoiceRoute } from "./gamevoice";
 import { useStore } from "./store";
 import { toast } from "./ui";
 import { toggleDeafen, toggleMute, useVoice } from "./voice";
 
-/** Tell the game about Llamble's call (in one, mic, Silent) and, with team voice, which room
- *  your voice is in (room, team, hear: who you can hear there). */
+/** Tell the game about Llamble's call (in one, mic, Silent) and which game voice room your
+ *  voice is in (room, team, hear: who you can hear; state: alive or out of the match; rooms:
+ *  every game voice room you're in and whether you may talk there). */
 function sendVoice() {
   const v = useVoice.getState();
   const g = useGameVoice.getState();
@@ -31,6 +32,8 @@ function sendVoice() {
     msg.team = inRoom ? (r.team ?? null) : null;
     msg.hear = inRoom ? r.hear || [] : [];
     msg.game_room = r.game_room;
+    msg.state = r.state ?? "alive";
+    msg.rooms = inRoom ? g.joinedRooms : [];
   }
   toFrame(msg);
 }
@@ -38,7 +41,7 @@ useVoice.subscribe((v, p) => {
   if (v.channelId !== p.channelId || v.muted !== p.muted || v.deafened !== p.deafened) sendVoice();
 });
 useGameVoice.subscribe((v, p) => {
-  if (v.route !== p.route || v.joined !== p.joined) sendVoice();
+  if (v.route !== p.route || v.joined !== p.joined || v.joinedRooms !== p.joinedRooms) sendVoice();
 });
 
 export type GameOption = { key: string; label: string; type: string; choices?: { label: string; value: any }[] };
@@ -81,7 +84,7 @@ export type Lobby = {
   /** a real-time game (its own server): the host can stop it */
   realtime?: boolean;
   /** the game's voice rules (team voice) */
-  voice?: { in_game: string; spectators: string; lobby: string };
+  voice?: { in_game: string; spectators: string; lobby: string; dead?: string; dead_options?: string[] };
 };
 export type LobbyTeam = { index: number; name: string; slots: number[]; captain: string | null };
 export type TeamRole = { id: string; name: string; required: boolean; bot: boolean; help?: string };
@@ -191,6 +194,11 @@ export function onGameEvent(t: string, d: any) {
   if (msg?.op === "voice_route") {
     // where your voice goes (team voice): the game hears it as part of its voice event
     onVoiceRoute(msg as VoiceRoute);
+    return;
+  }
+  if (msg?.op === "voice_rooms") {
+    // who is in which game voice room: for Llamble's lobby page only
+    onVoiceRooms(msg as VoicePeople);
     return;
   }
   // the game in the frame gets everything for its package
@@ -315,6 +323,13 @@ function fromGame(msg: any) {
   }
   if (msg.op === "voice_silent") {
     toggleDeafen();
+    return;
+  }
+  // the lobby's voice room, from inside the game (like "Join lobby voice" on the lobby page)
+  if (msg.op === "voice_join" || msg.op === "voice_leave") {
+    const r = useGameVoice.getState().route;
+    const lobby = r?.lobby ?? useGames.getState().lobby?.id ?? null;
+    setGameVoiceWanted(msg.op === "voice_join" ? lobby : null);
     return;
   }
   // the game asks for full screen (or to leave it); the app decides and answers fullscreen {on}
