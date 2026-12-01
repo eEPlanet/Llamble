@@ -4,6 +4,10 @@
 //!   windows  -> [{"pid":1,"exe":"robloxplayerbeta","path":"C:\\...","title":"Roblox","hwnd":123}]
 //!   gpus     -> [{"name":"NVIDIA GeForce RTX 4090","vram_mb":24564,"vendor":4318}]
 //!   mem 1234 5678 -> [{"pid":1234,"mb":52}]   (memory in use by those programs, for Settings → About)
+//!   place <pid> <hwnd> <x> <y> <w> <h> <shown 0|1> -> true | false
+//!            moves a Llamble game's window over the app's game area (screen pixels) and shows or
+//!            hides it. The game was started with --wid, so its window belongs to the Llamble
+//!            window and can't move itself; only a window of that game's own process is moved.
 //!   exit
 //!
 //! Push-to-talk mode: `llamble-helper ptt <virtual-key>` watches that ONE key (or mouse
@@ -107,6 +111,14 @@ fn main() {
         let Ok(line) = line else { break };
         let t = line.trim();
         let answer = match t {
+            _ if t.starts_with("place ") => {
+                let v: Vec<i64> = t[6..].split_whitespace().filter_map(|p| p.parse().ok()).collect();
+                if v.len() == 7 {
+                    sys::place(v[0] as u32, v[1] as isize, v[2] as i32, v[3] as i32, v[4] as i32, v[5] as i32, v[6] != 0).to_string()
+                } else {
+                    "false".to_string()
+                }
+            }
             _ if t.starts_with("mem ") => sys::mem(&t[4..].split_whitespace().filter_map(|p| p.parse().ok()).take(32).collect::<Vec<u32>>()),
             "windows" => sys::windows(),
             "gpus" => sys::gpus(),
@@ -207,6 +219,27 @@ mod sys {
         format!("[{}]", items.join(","))
     }
 
+    /// Place a game's window (only one that belongs to process `pid`), like Godot's own editor
+    /// does for the game it runs inside itself.
+    pub fn place(pid: u32, hwnd: isize, x: i32, y: i32, w: i32, h: i32, shown: bool) -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, ShowWindow, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOWNA};
+        let hwnd = HWND(hwnd as _);
+        let mut owner = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut owner)) };
+        if owner == 0 || owner != pid {
+            return false;
+        }
+        unsafe {
+            if shown {
+                let _ = SetWindowPos(hwnd, None, x, y, w.max(1), h.max(1), SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+                let _ = ShowWindow(hwnd, SW_SHOWNA);
+            } else {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+            }
+        }
+        true
+    }
+
     pub fn key_down(vk: i32) -> bool {
         // high bit = held right now; only this one key is checked
         unsafe { (windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(vk) as u16) & 0x8000 != 0 }
@@ -257,6 +290,9 @@ mod sys {
 #[cfg(not(windows))]
 mod sys {
     pub fn key_down(_vk: i32) -> bool {
+        false
+    }
+    pub fn place(_pid: u32, _hwnd: isize, _x: i32, _y: i32, _w: i32, _h: i32, _shown: bool) -> bool {
         false
     }
     pub fn mem(_pids: &[u32]) -> String {

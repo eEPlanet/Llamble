@@ -8,6 +8,9 @@ const {
 // window capture can't see windows drawn with Vulkan or DirectX 12 (games, Godot): they come out
 // gray or black. Must be set before the app is ready.
 if (process.platform === "win32") app.commandLine.appendSwitch("enable-features", "AllowWgcWindowCapturer,AllowWgcScreenCapturer,AllowWgcZeroHz");
+// Linux: run under X11 (XWayland on Wayland desktops), so a native game can be placed in the
+// Llamble window (its --wid is an X11 window id).
+if (process.platform === "linux") app.commandLine.appendSwitch("ozone-platform", "x11");
 const path = require("path");
 const llm = require("./llm.cjs");
 
@@ -587,6 +590,7 @@ let win = null;
 let tray = null;
 let quitting = false;
 let pendingInvite = null;
+let nativeGame = null;
 let chosenScreen = null; // { id, audio }
 // "window:<hwnd>:<n>" — the trailing number differs between our game list and Electron's, so match on the window itself
 const sourceKey = (id) => String(id || "").split(":").slice(0, 2).join(":");
@@ -774,6 +778,11 @@ app.whenReady().then(() => {
   });
 
   createWindow();
+  // native game builds: downloaded, checked against the store's signature, run in the window
+  nativeGame = require("./nativegame.cjs").init({
+    ipcMain, app, screen: require("electron").screen, getWin: () => win,
+    send: (channel, payload) => { if (win && !win.isDestroyed()) win.webContents.send(channel, payload); },
+  });
   createTray();
   llm.init((channel, payload) => { if (win && !win.isDestroyed()) win.webContents.send(channel, payload); });
   games.init(app, (channel, payload) => { if (win && !win.isDestroyed()) win.webContents.send(channel, payload); });
@@ -789,7 +798,7 @@ app.whenReady().then(() => {
 });
 
 app.on("open-url", (e, url) => { e.preventDefault(); handleLink(url); });
-app.on("before-quit", () => { quitting = true; llm.stop(); games.stop(); pttStop(); appAudioStopAll(); nativeRecStop(); replayOpts = null; replayStop(); require("./helper.cjs").stop(); });
+app.on("before-quit", () => { quitting = true; if (nativeGame) nativeGame.stop(); llm.stop(); games.stop(); pttStop(); appAudioStopAll(); nativeRecStop(); replayOpts = null; replayStop(); require("./helper.cjs").stop(); });
 app.on("will-quit", () => globalShortcut.unregisterAll());
 app.on("window-all-closed", () => { if (process.platform !== "darwin") app.quit(); });
 

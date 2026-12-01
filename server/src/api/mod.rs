@@ -97,6 +97,7 @@ pub fn router(state: Shared) -> Router<Shared> {
         .route("/api/games/packages", post(crate::games::install).layer(DefaultBodyLimit::max(1536 * 1024 * 1024)))
         .route("/api/games/packages/{id}", delete(crate::games::uninstall))
         .route("/api/games/play/{id}", post(crate::games::play_url))
+        .route("/api/games/store-key", get(crate::games::store_key))
         .route("/api/games/call", post(crate::games::call))
         .route("/api/games/invite", post(crate::games::invite))
         .route("/api/games/lobbies/{id}", get(crate::games::get_lobby))

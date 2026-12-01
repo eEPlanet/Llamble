@@ -14,10 +14,24 @@ linked = {"on": False}
 seen_link = {}  # what the last /link carried
 
 
-def signed_package(manifest, files, key=KEY):
-    """A .llgame the way the store makes them: manifest + file hashes, signed by the store."""
+def client_builds(client, listing):
+    """Each client build (its entry's folder) with its files' hashes, like the store writes."""
+    if isinstance(client, str):
+        client = {"web": client}
+    out = {}
+    for plat, entry in (client or {}).items():
+        d = entry.rsplit("/", 1)[0] + "/"
+        out[plat] = {"entry": entry, "dir": d, "files": {n: v for n, v in listing.items() if n.startswith(d)}}
+    return out
+
+
+def signed_package(manifest, files, key=KEY, builds=True):
+    """A .llgame the way the store makes them: manifest + file hashes, signed by the store.
+    builds=False: the way the store made them before native builds (no client_builds)."""
     m = dict(manifest)
     m["files"] = {n: {"sha256": hashlib.sha256(d).hexdigest(), "size": len(d)} for n, d in files.items()}
+    if builds:
+        m["client_builds"] = client_builds(m.get("client"), m["files"])
     m["encrypted"] = False; m["format"] = "llgame/1"; m["signed_by"] = "store"
     mb = json.dumps(m).encode()
     buf = io.BytesIO()

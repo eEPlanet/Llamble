@@ -16,7 +16,7 @@ pub mod tournament;
 use crate::error::{now_ms, ApiResult, AppError};
 use crate::state::{AuthUser, Shared};
 use axum::body::{Body, Bytes};
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -138,6 +138,40 @@ pub fn game_of<'a>(m: &'a Value, game: &str) -> Option<&'a Value> {
     m["games"].as_array()?.iter().find(|g| g["id"].as_str() == Some(game))
 }
 
+/// The client platforms a package can have a build for.
+pub const CLIENT_PLATFORMS: [&str; 4] = ["web", "windows-x64", "macos", "linux-x64"];
+
+/// A package's build for one platform: (entry, folder). The store writes every build into the
+/// signed manifest's `client_builds` with its files' hashes. Older packages only have `client`
+/// ({"web": path} or a bare path): their web build still works; native builds need the hashes.
+pub fn client_build(m: &Value, platform: &str) -> Option<(String, String)> {
+    let b = &m["client_builds"][platform];
+    if let (Some(entry), Some(dir)) = (b["entry"].as_str(), b["dir"].as_str()) {
+        return Some((entry.to_string(), dir.to_string()));
+    }
+    if platform != "web" {
+        return None;
+    }
+    let entry = m["client"]["web"].as_str().or(m["client"].as_str())?;
+    let dir = entry.rfind('/').map(|i| entry[..=i].to_string()).unwrap_or_default();
+    Some((entry.to_string(), dir))
+}
+
+/// The platforms this package has a client build for (web first).
+pub fn client_platforms(m: &Value) -> Vec<&'static str> {
+    CLIENT_PLATFORMS.into_iter().filter(|p| client_build(m, p).is_some()).collect()
+}
+
+/// May a token for `platform` read `path`: only that build's own folder (and never a file that
+/// sits in another platform's folder, for older packages whose web folder is client/ itself).
+fn build_allows(m: &Value, platform: &str, path: &str) -> bool {
+    let Some((_, dir)) = client_build(m, platform) else { return false };
+    if !path.starts_with("client/") || !path.starts_with(&dir) {
+        return false;
+    }
+    !CLIENT_PLATFORMS.iter().filter(|p| **p != platform).filter_map(|p| client_build(m, p)).any(|(_, d)| d.len() > dir.len() && path.starts_with(&d))
+}
+
 // ---------------------------------------------------------------- packages
 
 /// A 32-byte key written as hex or base64.
@@ -153,7 +187,9 @@ fn sha_hex(b: &[u8]) -> String {
 
 /// Opens a .llgame: checks the publisher's signature and every file's hash.
 /// (Encrypted packages need the instance's key: not yet.)
-async fn open_package(state: &Shared, bytes: &[u8]) -> Result<(Value, String, BTreeMap<String, Vec<u8>>), String> {
+/// Returns the manifest, its publisher, the files, and the signed manifest's bytes and signature
+/// (kept beside the files, so the desktop apps can check a native build for themselves).
+async fn open_package(state: &Shared, bytes: &[u8]) -> Result<(Value, String, BTreeMap<String, Vec<u8>>, Vec<u8>, Vec<u8>), String> {
     let store_key = store::key(state).await.ok_or("Link this Llamble to your Llamble account first")?;
     let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|_| "That isn't a game package (.llgame)".to_string())?;
     let mut manifest = None;
@@ -179,7 +215,8 @@ async fn open_package(state: &Shared, bytes: &[u8]) -> Result<(Value, String, BT
         }
     }
     let manifest = manifest.ok_or("the package has no manifest")?;
-    let sig = Signature::from_slice(&sig.ok_or("the package isn't signed")?).map_err(|_| "bad signature".to_string())?;
+    let sig_bytes = sig.ok_or("the package isn't signed")?;
+    let sig = Signature::from_slice(&sig_bytes).map_err(|_| "bad signature".to_string())?;
     store_key.verify(&manifest, &sig).map_err(|_| "The package isn't signed by the Llamble Store".to_string())?;
     let m: Value = serde_json::from_slice(&manifest).map_err(|_| "bad manifest".to_string())?;
     if m["encrypted"].as_bool().unwrap_or(false) {
@@ -196,7 +233,7 @@ async fn open_package(state: &Shared, bytes: &[u8]) -> Result<(Value, String, BT
         return Err("the package has files that aren't in its manifest".into());
     }
     let publisher = m["publisher"].as_str().unwrap_or("").to_string();
-    Ok((m, publisher, files))
+    Ok((m, publisher, files, manifest, sig_bytes))
 }
 
 /// Can this person manage games here: the Master Admin, and the admins and named managers the
@@ -223,7 +260,7 @@ pub async fn install(State(state): State<Shared>, auth: AuthUser, body: Bytes) -
 
 pub async fn install_bytes(state: &Shared, by: &str, body: &[u8]) -> ApiResult<Value> {
     let state = state.clone();
-    let (m, publisher, files) = open_package(&state, body).await.map_err(AppError::bad)?;
+    let (m, publisher, files, signed_manifest, sig) = open_package(&state, body).await.map_err(AppError::bad)?;
     let id = m["id"].as_str().unwrap_or("").to_string();
     let version = m["version"].as_str().unwrap_or("").to_string();
     if !safe(&id) || !safe(&version) {
@@ -241,6 +278,9 @@ pub async fn install_bytes(state: &Shared, by: &str, body: &[u8]) -> ApiResult<V
         }
         tokio::fs::write(&path, data).await.map_err(|_| AppError::bad("couldn't save the game"))?;
     }
+    // the store's signed manifest, exactly as signed (the desktop apps check native builds with it)
+    tokio::fs::write(dir.join("llamble-game.json"), &signed_manifest).await.map_err(|_| AppError::bad("couldn't save the game"))?;
+    tokio::fs::write(dir.join("llamble-game.sig"), hex::encode(&sig)).await.map_err(|_| AppError::bad("couldn't save the game"))?;
     #[cfg(unix)]
     if let Some(rel) = m["server"]["builds"][platform_key()].as_str() {
         use std::os::unix::fs::PermissionsExt;
@@ -314,9 +354,13 @@ pub async fn list(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json
         }
         let seats = lobby::seat_summary(&state, &id, &m, &auth.id).await;
         let activity = lobby::activity(&id).await;
+        // native builds need the store's signed manifest kept beside the files (installed by
+        // an older Llamble: only the web build until it's added again)
+        let signed = package_dir(&state, &id, &version).join("llamble-game.sig").exists();
+        let builds: Vec<&str> = client_platforms(&m).into_iter().filter(|p| *p == "web" || signed).collect();
         out.push(json!({
             "id": id, "version": version, "name": m["name"], "studio": m["studio"], "publisher": publisher,
-            "web": m["client"]["web"].is_string(), "games": games, "free": is_free(&m),
+            "web": client_build(&m, "web").is_some(), "builds": builds, "games": games, "free": is_free(&m),
             "seats": seats, "playing": activity.0, "lobbies": activity.1,
         }));
     }
@@ -334,16 +378,44 @@ fn sign(state: &Shared, payload: &str) -> String {
     B64.encode(mac.finalize().into_bytes())
 }
 
-/// An address the app loads the game's web build from. The token is in the path, so the
-/// game's own relative loads (the .pck, the .wasm) carry it without cookies (the game frame
-/// can't see the user's sign-in).
-pub async fn play_url(State(state): State<Shared>, auth: AuthUser, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+#[derive(Deserialize, Default)]
+pub struct PlayQ {
+    /// web (the default) | windows-x64 | macos | linux-x64
+    #[serde(default)]
+    pub platform: Option<String>,
+}
+
+/// An address the app loads the game from. The token is in the path, so the game's own
+/// relative loads (the .pck, the .wasm) carry it without cookies (the game frame can't see the
+/// user's sign-in). A token is for one platform's build and reads only that build's files.
+/// The desktop apps ask for their own platform (?platform=windows-x64): `base` is where its
+/// files are, and `base` + llamble-game.json / llamble-game.sig is the store's signed manifest
+/// they check every file against before running anything.
+pub async fn play_url(State(state): State<Shared>, auth: AuthUser, Path(id): Path<String>, Query(q): Query<PlayQ>) -> ApiResult<Json<Value>> {
     require_enabled(&state)?;
     let (version, m) = active(&state, &id).await.ok_or_else(AppError::not_found)?;
-    let entry = m["client"]["web"].as_str().ok_or_else(|| AppError::bad("This game has no web version"))?.to_string();
-    let payload = format!("{}|{}|{}|{}", auth.id, id, version, now_ms() + 12 * 3600 * 1000);
+    let platform = q.platform.unwrap_or_else(|| "web".into());
+    if !CLIENT_PLATFORMS.contains(&platform.as_str()) {
+        return Err(AppError::bad("Unknown platform"));
+    }
+    let Some((entry, _)) = client_build(&m, &platform) else {
+        return Err(AppError::bad(if platform == "web" { "This game has no web version" } else { "This game has no build for this computer" }));
+    };
+    if platform != "web" && !package_dir(&state, &id, &version).join("llamble-game.sig").exists() {
+        // installed before Llamble kept the signed manifest: add it again from the store
+        return Err(AppError::bad("This game has no build for this computer"));
+    }
+    let payload = format!("{}|{}|{}|{}|{}", auth.id, id, version, now_ms() + 12 * 3600 * 1000, platform);
     let token = format!("{}.{}", B64.encode(payload.as_bytes()), sign(&state, &payload));
-    Ok(Json(json!({ "url": format!("/games/play/{token}/{entry}"), "version": version })))
+    Ok(Json(json!({ "url": format!("/games/play/{token}/{entry}"), "base": format!("/games/play/{token}/"), "entry": entry, "version": version, "platform": platform })))
+}
+
+/// The store's public key (the one game packages are checked with), for the desktop apps'
+/// own check of a native build. Public: it's a public key.
+pub async fn store_key(State(state): State<Shared>) -> ApiResult<Json<Value>> {
+    require_enabled(&state)?;
+    let k = store::key(&state).await.ok_or_else(AppError::not_found)?;
+    Ok(Json(json!({ "key": hex::encode(k.to_bytes()) })))
 }
 
 pub async fn serve(State(state): State<Shared>, Path((token, path)): Path<(String, String)>) -> Response {
@@ -356,19 +428,29 @@ pub async fn serve(State(state): State<Shared>, Path((token, path)): Path<(Strin
         return bad();
     }
     let parts: Vec<&str> = payload.split('|').collect();
-    if parts.len() != 4 || parts[3].parse::<i64>().map(|t| t < now_ms()).unwrap_or(true) {
+    if !(parts.len() == 4 || parts.len() == 5) || parts[3].parse::<i64>().map(|t| t < now_ms()).unwrap_or(true) {
         return (StatusCode::GONE, "expired").into_response();
     }
     let (id, version) = (parts[1], parts[2]);
+    // tokens from before per-platform builds are web tokens
+    let platform = parts.get(4).copied().unwrap_or("web");
     if path.contains("..") || path.starts_with('/') || path.contains('\\') {
         return bad();
     }
-    // only the client files, never the referee
-    if !path.starts_with("client/") {
-        return bad();
-    }
-    let file = package_dir(&state, id, version).join("files").join(&path);
-    let Ok(data) = tokio::fs::read(&file).await else { return bad() };
+    let dir = package_dir(&state, id, version);
+    let file = if platform != "web" && (path == "llamble-game.json" || path == "llamble-game.sig") {
+        // the store's signed manifest, for the desktop app's own check
+        dir.join(&path)
+    } else {
+        // only this platform's client files: never the referee, never another platform's build
+        let Some(m) = manifest_of(&state, id, version).await else { return bad() };
+        if !build_allows(&m, platform, &path) {
+            return bad();
+        }
+        dir.join("files").join(&path)
+    };
+    let Ok(f) = tokio::fs::File::open(&file).await else { return bad() };
+    let len = f.metadata().await.map(|m| m.len()).unwrap_or(0);
     let ct = match file.extension().and_then(|e| e.to_str()).unwrap_or("") {
         "html" => "text/html; charset=utf-8",
         "js" => "text/javascript",
@@ -378,9 +460,11 @@ pub async fn serve(State(state): State<Shared>, Path((token, path)): Path<(Strin
         "json" => "application/json",
         _ => "application/octet-stream",
     };
-    let mut r = Response::new(Body::from(data));
+    // streamed: native builds can be large
+    let mut r = Response::new(Body::from_stream(tokio_util::io::ReaderStream::new(f)));
     let h = r.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(ct));
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
     // the game frame is sandboxed (its own origin), so its loads are cross-origin
     h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
     h.insert("cross-origin-resource-policy", HeaderValue::from_static("cross-origin"));

@@ -313,6 +313,19 @@ declare global {
   interface Window {
     llambleNative?: {
       platform: string;
+      /** native game builds: present when this computer has a build name (windows-x64, macos, linux-x64) */
+      nativeGame?: {
+        platform: string;
+        start: (o: {
+          server: string; base: string; package: string; version: string; platform: string; ctx: Record<string, any>; fullscreen: boolean;
+          area?: { x: number; y: number; w: number; h: number; shown: boolean };
+        }) => Promise<{ ok: true; platform: string; embedded: boolean; standalone: boolean } | { error: string }>;
+        send: (msg: any) => void;
+        area: (r: { x: number; y: number; w: number; h: number; shown: boolean }) => void;
+        fullscreen: (on: boolean) => Promise<boolean>;
+        stop: () => void;
+        on: (cb: (v: { type: "msg" | "exit" | "progress" | "fullscreen"; package?: string; msg?: any; code?: number; done?: number; total?: number; on?: boolean }) => void) => () => void;
+      };
       getScreenSources: () => Promise<{ id: string; name: string; kind: "screen" | "window"; thumbnail: string | null; icon: string | null }[]>;
       setScreenSource: (c: { id: string; audio: boolean }) => Promise<boolean>;
       /** one program's sound for a screen share (Windows 10 2004+); resolves to what's captured, or null */

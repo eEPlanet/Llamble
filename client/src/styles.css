@@ -1968,6 +1968,9 @@ body.pop-body > .pop { height: 100vh; }
 .game-frame.hidden { visibility: hidden; pointer-events: none; }
 .game-frame-bar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: var(--bg-1, #192233); padding-top: max(6px, env(safe-area-inset-top)); }
 .game-frame iframe { flex: 1; border: 0; width: 100%; background: #000; }
+.game-native { flex: 1; position: relative; background: #000; display: grid; place-items: center; }
+.game-native-status { color: #cfd6e4; font-size: 15px; }
+.game-frame.full .game-frame-bar { display: none; }
 .game-invite { position: fixed; right: 16px; bottom: 16px; z-index: 950; padding: 10px 14px; border-radius: 12px; background: var(--bg-1, #192233); box-shadow: 0 6px 24px rgba(0,0,0,.4); max-width: 420px; }
 .play-game-wrap { position: relative; }
 .play-game-menu { position: absolute; bottom: 58px; left: 50%; transform: translateX(-50%); background: var(--bg-1, #192233); border-radius: 10px; padding: 6px; min-width: 200px; box-shadow: 0 6px 24px rgba(0,0,0,.45); display: flex; flex-direction: column; z-index: 20; }
