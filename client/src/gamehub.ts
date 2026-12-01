@@ -4,23 +4,41 @@
 // events) back to it. Llamble's own lobby space shows the same lobby from outside the game.
 // Real-time games (llamble-rt/1) also stream rt_input / rt_send to their server over the
 // gateway (game_rt), and get rt_snap / rt_msg back (GAME_RT events), never through the calls.
+// Binary frames ({rt: ArrayBuffer} from the frame, LLRT lines from a native build) go as binary
+// messages on the same socket, with a small header (docs/REALTIME_PROTOCOL.md section 10).
 // In the desktop apps a game with a build for this computer runs natively instead (checked
 // against the store's signature by the app first, see electron/nativegame.cjs): its messages
 // come and go over its stdout and stdin, through the same code as the frame's.
 import { create } from "zustand";
 import { api, session } from "./api";
-import { sendGateway } from "./gateway";
+import { binaryHandler, sendGateway, sendGatewayBinary } from "./gateway";
+import { onVoiceRoute, useGameVoice, type VoiceRoute } from "./gamevoice";
 import { useStore } from "./store";
 import { toast } from "./ui";
 import { toggleDeafen, toggleMute, useVoice } from "./voice";
 
-/** Tell the game about Llamble's call (in one, mic, Silent). */
+/** Tell the game about Llamble's call (in one, mic, Silent) and, with team voice, which room
+ *  your voice is in (room, team, hear: who you can hear there). */
 function sendVoice() {
   const v = useVoice.getState();
-  toFrame({ op: "voice", in_call: !!v.channelId, muted: !!v.muted, silent: !!v.deafened });
+  const g = useGameVoice.getState();
+  const msg: Record<string, any> = { op: "voice", in_call: !!v.channelId || !!g.joined, muted: !!v.muted, silent: !!v.deafened };
+  const r = g.route;
+  if (r) {
+    // the game room only counts once this device is in it; otherwise the call
+    const inRoom = r.game_room && !!g.joined;
+    msg.room = inRoom ? r.room : v.channelId ? "main" : null;
+    msg.team = inRoom ? (r.team ?? null) : null;
+    msg.hear = inRoom ? r.hear || [] : [];
+    msg.game_room = r.game_room;
+  }
+  toFrame(msg);
 }
 useVoice.subscribe((v, p) => {
   if (v.channelId !== p.channelId || v.muted !== p.muted || v.deafened !== p.deafened) sendVoice();
+});
+useGameVoice.subscribe((v, p) => {
+  if (v.route !== p.route || v.joined !== p.joined) sendVoice();
 });
 
 export type GameOption = { key: string; label: string; type: string; choices?: { label: string; value: any }[] };
@@ -28,6 +46,7 @@ export type StatDef = { id: string; name?: string; kind?: string; higher_is_bett
 export type GameInfo = {
   id: string; name: string; blurb?: string; slots?: { min: number; max: number; names?: string[] }; options?: GameOption[];
   competitive?: boolean; rotations?: string[]; spectate_modes?: string[]; stats?: StatDef[]; achievements?: number; levels?: boolean;
+  bots?: { fill?: boolean; levels?: number[]; level_names?: string[] } | null;
 };
 export type GamePackage = {
   id: string; version: string; name: string; studio?: string; publisher?: string; web: boolean; free: boolean;
@@ -38,6 +57,8 @@ export type GamePackage = {
 };
 export type LobbyMember = {
   user: string; name: string; slot: number | null; spectator: boolean; ready: boolean; bot?: boolean; level?: number; away: boolean; waiting: boolean;
+  /** games with teams */
+  team?: number | null; role?: string | null;
   /** "Just watch" */
   sitting_out?: boolean;
   /** place in the next-up queue (1 = next) */
@@ -55,7 +76,15 @@ export type Lobby = {
   id: string; package: string; game: string; host: string; privacy: string; settings: Record<string, any>; options: Record<string, any>;
   members: LobbyMember[]; slots_free: number; state: string; you: string; origin: string | null;
   status?: GameStatus; queue?: string[]; rotation?: string; tournament?: Tournament | null; slots_max?: number;
+  /** games with teams: the team boxes, the roles in each, team sizes, and whether names are custom */
+  teams?: LobbyTeam[]; roles?: TeamRole[]; team_size?: { min: number; max: number }; team_names?: "custom" | "fixed";
+  /** a real-time game (its own server): the host can stop it */
+  realtime?: boolean;
+  /** the game's voice rules (team voice) */
+  voice?: { in_game: string; spectators: string; lobby: string };
 };
+export type LobbyTeam = { index: number; name: string; slots: number[]; captain: string | null };
+export type TeamRole = { id: string; name: string; required: boolean; bot: boolean; help?: string };
 export type LobbyListing = {
   id: string; game: string; host_name: string; players: number; slots_free: number; privacy: string; settings: Record<string, any>; state: string; options: Record<string, any>;
   status?: GameStatus; slots_max?: number; queue?: number; rotation?: string; tournament?: string | null; can_join?: boolean; can_watch?: boolean;
@@ -86,9 +115,11 @@ type GS = {
   watchEl: HTMLElement | null;
   /** Llamble's invite picker is open for the lobby */
   inviting: boolean;
+  /** the game server's standings (real-time games), shown on the lobby page */
+  standings: { session: string; rows: Record<string, any>[] } | null;
 };
 
-export const useGames = create<GS>(() => ({ enabled: false, packages: [], lobby: null, lists: {}, seat: null, chat: [], invites: [], frame: null, inviting: false, watchEl: null }));
+export const useGames = create<GS>(() => ({ enabled: false, packages: [], lobby: null, lists: {}, seat: null, chat: [], invites: [], frame: null, inviting: false, watchEl: null, standings: null }));
 
 export function pkg(id: string): GamePackage | undefined {
   return useGames.getState().packages.find((p) => p.id === id);
@@ -157,8 +188,17 @@ export function onGameEvent(t: string, d: any) {
   }
   if (t !== "GAME") return;
   const msg = d.msg;
+  if (msg?.op === "voice_route") {
+    // where your voice goes (team voice): the game hears it as part of its voice event
+    onVoiceRoute(msg as VoiceRoute);
+    return;
+  }
   // the game in the frame gets everything for its package
-  if (frameOpenFor(d.package)) toFrame(msg);
+  if (frameOpenFor(d.package)) {
+    // a real-time game's session: binary frames for it go to the frame
+    if (msg.op === "start" && msg.session) setRtSession(msg.session);
+    toFrame(msg);
+  }
   const s = useGames.getState();
   switch (msg.op) {
     case "lobby":
@@ -180,6 +220,16 @@ export function onGameEvent(t: string, d: any) {
     case "achievement":
       // the game shows its own when it's open
       if (!frameOpenFor(d.package)) toast(`Achievement unlocked: ${msg.name || msg.id}`);
+      break;
+    case "standings":
+      useGames.setState({ standings: { session: msg.session, rows: msg.rows || [] } });
+      break;
+    case "notice":
+      // the game shows its own when it's open
+      if (!frameOpenFor(d.package) && msg.text) toast(msg.text);
+      break;
+    case "start":
+      if (s.standings && s.standings.session !== msg.session) useGames.setState({ standings: null });
       break;
     case "kicked":
       useGames.setState({ lobby: null, chat: [] });
@@ -210,7 +260,9 @@ function resetBridge(to: ((msg: any) => void) | null, w: Window | null = null) {
 }
 
 export function setFrameWindow(w: Window | null) {
-  resetBridge(w ? (m) => w.postMessage(JSON.stringify(m), "*") : null, w);
+  // lobby messages are JSON strings; binary real-time frames are {rt: ArrayBuffer, ...} objects
+  // whose buffer is handed over (transferred, not copied)
+  resetBridge(w ? (m) => (m.rt instanceof ArrayBuffer ? w.postMessage(m, "*", [m.rt]) : w.postMessage(JSON.stringify(m), "*")) : null, w);
 }
 
 function toFrame(msg: any) {
@@ -219,7 +271,7 @@ function toFrame(msg: any) {
     // held until the game says hello (a real-time game's snaps would pile up: keep the last few)
     queue.push(msg);
     if (queue.length > 300) {
-      const i = queue.findIndex((m) => m.op === "rt_snap");
+      const i = queue.findIndex((m) => m.op === "rt_snap" || (m.rt && !m.reliable));
       if (i >= 0) queue.splice(i, 1);
     }
     return;
@@ -227,9 +279,15 @@ function toFrame(msg: any) {
   post(msg);
 }
 
-/** Messages from the frame: only from our frame, only strings. */
+/** Messages from the frame: only from our frame; JSON strings, or binary real-time frames. */
 window.addEventListener("message", (e) => {
-  if (!frameWin || e.source !== frameWin || typeof e.data !== "string") return;
+  if (!frameWin || e.source !== frameWin) return;
+  if (e.data && typeof e.data === "object" && e.data.rt instanceof ArrayBuffer) {
+    const f = useGames.getState().frame;
+    if (f) rtBinOut(e.data);
+    return;
+  }
+  if (typeof e.data !== "string") return;
   let msg: any;
   try {
     msg = JSON.parse(e.data);
@@ -349,6 +407,79 @@ function rtOut(packageId: string, msg: any) {
   }, 0);
 }
 
+// ---- binary frames (docs/REALTIME_PROTOCOL.md section 10)
+// App -> server: u8 version (1), u8 flags (bit 0 reliable), u8 stream (0-15), u8 reserved,
+//                u32 LE session hash, u32 LE seq, payload (up to 1200 bytes).
+// Server -> app: u8 version, u8 flags (bit 0 reliable, bit 1 full), u8 stream, u8 from (a slot,
+//                255 the server), u32 LE session hash, u32 LE tick, payload.
+
+/** The 32-bit FNV-1a hash of a session id (binary frames name their session with it). */
+export function sessionHash(s: string): number {
+  let h = 0x811c9dc5;
+  for (const b of new TextEncoder().encode(s)) {
+    h ^= b;
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h >>> 0;
+}
+
+let rtSession: { id: string; hash: number } | null = null;
+function setRtSession(id: string) {
+  if (rtSession?.id !== id) {
+    rtSession = { id, hash: sessionHash(id) };
+    rtBinPending.clear();
+  }
+}
+
+export type RtFrame = { rt: ArrayBuffer; stream?: number; reliable?: boolean; seq?: number };
+
+/** The newest unsent unreliable frame per stream (latest wins, like rt_input). */
+const rtBinPending = new Map<number, Uint8Array<ArrayBuffer>>();
+let rtBinFlushing = false;
+
+export function rtHeader(flags: number, stream: number, hash: number, seq: number, payload: Uint8Array): Uint8Array<ArrayBuffer> {
+  const b = new Uint8Array(12 + payload.byteLength);
+  const dv = new DataView(b.buffer);
+  b[0] = 1;
+  b[1] = flags;
+  b[2] = stream & 15;
+  b[3] = 0;
+  dv.setUint32(4, hash >>> 0, true);
+  dv.setUint32(8, seq >>> 0, true);
+  b.set(payload, 12);
+  return b;
+}
+
+function rtBinOut(f: RtFrame) {
+  if (!rtSession) return;
+  const stream = Math.max(0, Math.min(15, Number(f.stream) || 0));
+  const frame = rtHeader(f.reliable ? 1 : 0, stream, rtSession.hash, Number(f.seq) || 0, new Uint8Array(f.rt));
+  if (f.reliable) {
+    sendGatewayBinary(frame);
+    return;
+  }
+  rtBinPending.set(stream, frame);
+  if (rtBinFlushing) return;
+  rtBinFlushing = true;
+  setTimeout(() => {
+    rtBinFlushing = false;
+    for (const b of rtBinPending.values()) sendGatewayBinary(b);
+    rtBinPending.clear();
+  }, 0);
+}
+
+/** A binary frame from the server: to the open game, if it's for its session. */
+binaryHandler.on = (buf: ArrayBuffer) => {
+  if (buf.byteLength < 12 || !rtSession || !useGames.getState().frame) return;
+  const dv = new DataView(buf);
+  if (dv.getUint8(0) !== 1 || dv.getUint32(4, true) !== rtSession.hash) return;
+  const flags = dv.getUint8(1);
+  toFrame({
+    rt: buf.slice(12), stream: dv.getUint8(2), reliable: !!(flags & 1), full: !!(flags & 2), from: dv.getUint8(3),
+    tick: dv.getUint32(8, true), session: rtSession.id,
+  });
+};
+
 // Esc leaves a native game's full screen when Llamble has the keyboard
 window.addEventListener("keydown", (e) => {
   const f = useGames.getState().frame;
@@ -377,6 +508,7 @@ nativeGame()?.on((v) => {
   const f = useGames.getState().frame;
   if (!f?.native || (v.package && v.package !== f.package)) return;
   if (v.type === "msg") fromGame(v.msg);
+  else if (v.type === "rt" && v.frame) rtBinOut(v.frame);
   else if (v.type === "progress") useGames.setState({ frame: { ...f, native: { ...f.native, done: v.done, total: v.total } } });
   else if (v.type === "fullscreen" && !v.on && f.full) {
     // the window left full screen by itself
@@ -400,7 +532,7 @@ async function openNative(p: GamePackage, game: string, ctx: Record<string, any>
   try {
     const r = await api(`/api/games/play/${encodeURIComponent(p.id)}?platform=${encodeURIComponent(nat.platform)}`, { method: "POST" });
     useGames.setState({ frame: { package: p.id, game, url: "", shown: true, inline, native: { status: "preparing" } } });
-    resetBridge((m) => nat.send(m));
+    resetBridge((m) => (m.rt instanceof ArrayBuffer ? nat.rt?.(m) : nat.send(m)));
     const res = await nat.start({
       server: session.server || location.origin, base: r.base, package: p.id, version: r.version, platform: nat.platform, ctx,
       fullscreen: startFullscreen(), area: area ?? undefined,

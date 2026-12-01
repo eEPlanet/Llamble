@@ -8,8 +8,10 @@ import { useStore } from "../store";
 import { toast } from "../ui";
 import {
   call, canPlay, closeGame, gameName, hostLobby, hubPackage, joinLobby, leaveLobby, loadGames, openGame, openGameHub, pkg, reportGameArea, setFrameWindow, setGameFullscreen,
-  showFrame, shownHubs, useGames, type GameInfo, type GamePackage, type GameStatus, type Lobby, type LobbyListing, type Tournament,
+  showFrame, shownHubs, useGames, type GameInfo, type GamePackage, type GameStatus, type Lobby, type LobbyListing, type LobbyMember, type Tournament,
 } from "../gamehub";
+import { setGameVoiceWanted, useGameVoice } from "../gamevoice";
+import { useVoice } from "../voice";
 import { Icon, Toggle } from "./common";
 
 function TRow({ on, onChange, label }: { on: boolean; onChange: (v: boolean) => void; label: string }) {
@@ -323,6 +325,10 @@ function LobbySpace({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
         </div>
       )}
       {t && <Bracket t={t} />}
+      <GameVoice lobby={lobby} />
+      {lobby.teams ? (
+        <TeamBoxes lobby={lobby} send={send} host={host} playing={playing} levels={info?.bots?.levels} />
+      ) : (
       <div className="lobby-group">
         <div className="lobby-group-head">Playing</div>
         <div className="lobby-slots">
@@ -357,6 +363,8 @@ function LobbySpace({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
           })}
         </div>
       </div>
+      )}
+      <Standings lobby={lobby} />
       <div className="lobby-group">
         <div className="lobby-group-head">Waiting</div>
         {waitingList.length === 0 && <div className="muted small">Nobody is waiting.</div>}
@@ -394,6 +402,11 @@ function LobbySpace({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
             {me.ready ? "Not ready" : "Ready"}
           </button>
         )}
+        {host && playing && lobby.realtime && (
+          <button className="btn secondary" onClick={() => send({ op: "stop" })} title="Ends the game for everyone">
+            Stop the game
+          </button>
+        )}
         {host && !tOn && (
           <button className="btn" disabled={!canStart} onClick={() => send({ op: lobby.state === "ended" ? "rematch" : "start" })} title={notReady ? "Waiting for everyone to be ready" : ""}>
             {lobby.state === "ended" ? "Rematch" : "Start"}
@@ -425,6 +438,189 @@ function LobbySpace({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
           <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Message the lobby" maxLength={500} />
         </form>
       </div>
+    </div>
+  );
+}
+
+/** Team boxes (games with teams): each team's roles, who has them, and empty ones anyone can
+ *  take. The host drags people between boxes, puts the computer in a role it can play, and can
+ *  balance the teams; the host (or a team's captain when names are custom) names a team. */
+function TeamBoxes({ lobby, send, host, playing, levels }: { lobby: Lobby; send: (m: Record<string, any>) => void; host: boolean; playing: boolean; levels?: number[] }) {
+  const [drag, setDrag] = useState<string | null>(null);
+  const [naming, setNaming] = useState<number | null>(null);
+  const [name, setName] = useState("");
+  const roles = lobby.roles ?? [];
+  const at = (slot: number): LobbyMember | undefined => lobby.members.find((x) => x.slot === slot && !x.spectator);
+  const locked = playing || lobby.tournament?.state === "running";
+  return (
+    <div className="lobby-group">
+      <div className="lobby-group-head">
+        Teams
+        {host && !locked && (
+          <button className="link-btn small" style={{ marginLeft: 10 }} onClick={() => send({ op: "balance_teams" })}>
+            Balance teams
+          </button>
+        )}
+      </div>
+      <div className="team-boxes">
+        {(lobby.teams ?? []).map((t) => {
+          const mayName = host || (lobby.team_names === "custom" && t.captain === lobby.you);
+          return (
+            <div key={t.index} className="team-box" data-team={t.index}>
+              <div className="team-name">
+                {naming === t.index ? (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      send({ op: "set_team_name", team: t.index, name });
+                      setNaming(null);
+                    }}
+                  >
+                    <input autoFocus value={name} maxLength={24} onChange={(e) => setName(e.target.value)} onBlur={() => setNaming(null)} />
+                  </form>
+                ) : (
+                  <>
+                    <span className="grow">{t.name}</span>
+                    {mayName && !locked && (
+                      <button className="link-btn small" onClick={() => (setNaming(t.index), setName(t.name))}>
+                        Rename
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+              {t.slots.map((slot, ri) => {
+                const r = roles[ri];
+                const m = at(slot);
+                return (
+                  <div
+                    key={slot}
+                    className={"team-role" + (drag ? " droppable" : "")}
+                    data-role={r?.id}
+                    onDragOver={(e) => host && drag && e.preventDefault()}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      if (host && drag) send({ op: "move_member", user: drag, team: t.index, role: r?.id });
+                      setDrag(null);
+                    }}
+                  >
+                    <span className="slot-name" title={r?.help || ""}>
+                      {r?.name ?? `Place ${ri + 1}`}
+                      {r?.required ? " *" : ""}
+                    </span>
+                    {m ? (
+                      <span className="grow team-member" draggable={host && !locked} onDragStart={() => setDrag(m.user)} onDragEnd={() => setDrag(null)}>
+                        {m.name}
+                        {m.user === lobby.you ? " (you)" : ""}
+                        {m.user === lobby.host ? " · host" : ""}
+                        {!m.bot && !playing && m.user !== lobby.host ? (m.ready ? " · ready" : " · not ready") : ""}
+                        {m.away ? " · away" : ""}
+                      </span>
+                    ) : (
+                      <span className="grow muted">Open</span>
+                    )}
+                    {!m && !locked && (
+                      <button className="btn small" onClick={() => send({ op: "pick_team", team: t.index, role: r?.id })}>
+                        Take
+                      </button>
+                    )}
+                    {!m && host && !locked && r?.bot && (
+                      <button className="btn small secondary" onClick={() => send({ op: "add_bot", team: t.index, role: r.id, level: levels?.[0] ?? 1 })}>
+                        Computer
+                      </button>
+                    )}
+                    {m && host && m.user !== lobby.you && !locked && (
+                      <button className="btn small secondary" onClick={() => send({ op: "kick", user: m.user })}>
+                        {m.bot ? "Remove" : "Kick"}
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          );
+        })}
+      </div>
+      {host && !locked && <div className="muted small">Drag someone to another place to move them.</div>}
+    </div>
+  );
+}
+
+/** The game server's standings for this game (real-time games), live. */
+function Standings({ lobby }: { lobby: Lobby }) {
+  const st = useGames((s) => s.standings);
+  if (!st || !st.rows.length || lobby.state === "open") return null;
+  const cols = Array.from(new Set(st.rows.flatMap((r) => Object.keys(r)))).slice(0, 8);
+  const teamName = (i: any) => lobby.teams?.find((t) => t.index === i)?.name ?? `Team ${Number(i) + 1}`;
+  const cell = (k: string, v: any) => {
+    if (v === null || v === undefined) return "";
+    if (k === "team") return teamName(v);
+    if (k.endsWith("_ms") && typeof v === "number") {
+      const s = v / 1000;
+      return `${Math.floor(s / 60)}:${(s % 60).toFixed(2).padStart(5, "0")}`;
+    }
+    return String(v);
+  };
+  return (
+    <div className="lobby-group">
+      <div className="lobby-group-head">Standings</div>
+      <table className="standings">
+        <thead>
+          <tr>
+            {cols.map((c) => (
+              <th key={c}>{c.replace(/_ms$/, "").replace(/_/g, " ")}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {st.rows.map((r, i) => (
+            <tr key={i}>
+              {cols.map((c) => (
+                <td key={c}>{cell(c, r[c])}</td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/** Team voice: where your voice goes, and "Join race voice" for people not in the lobby's call. */
+function GameVoice({ lobby }: { lobby: Lobby }) {
+  const gv = useGameVoice();
+  const callId = useVoice((s) => s.channelId);
+  if (!lobby.voice || lobby.voice.in_game === "unchanged") return null;
+  const r = gv.route && gv.route.lobby === lobby.id ? gv.route : null;
+  const inCall = !!r?.call && callId === r.call;
+  const names = (ids: string[]) => ids.map((u) => lobby.members.find((m) => m.user === u)?.name ?? "someone").join(", ");
+  const where = r?.room === "team" ? "your team" : r?.room === "spectators" ? "the spectators" : "the lobby";
+  return (
+    <div className="lobby-note game-voice">
+      {inCall && !r?.split && <span className="grow">Team voice: when the game starts, your call splits into teams; after it, everyone hears everyone again.</span>}
+      {inCall && r?.split && (
+        <span className="grow">
+          <span className="voice-badge">Team voice</span> {gv.joined ? `You hear ${r.hear?.length ? names(r.hear) : "nobody yet"}.` : "Joining your team's voice..."}
+        </span>
+      )}
+      {!inCall && r?.game_room && (
+        <>
+          <span className="grow">
+            {gv.joined ? (
+              <>
+                <span className="voice-badge">{r.room === "team" ? "Team voice" : "Race voice"}</span> With {where}
+                {r.hear?.length ? `: ${names(r.hear)}` : ""}
+              </>
+            ) : (
+              "Talk with the other players while you race."
+            )}
+          </span>
+          <button className="btn small" onClick={() => setGameVoiceWanted(gv.wanted === lobby.id ? null : lobby.id)}>
+            {gv.wanted === lobby.id ? "Leave race voice" : "Join race voice"}
+          </button>
+        </>
+      )}
+      {gv.error && <span className="muted small">{gv.error}</span>}
     </div>
   );
 }
@@ -515,6 +711,9 @@ function HostSettings({ lobby, info, send }: { lobby: Lobby; info?: GameInfo; se
           </label>
           <TRow on={!!lobby.settings.talk_to_players} onChange={(on) => send({ op: "set_setting", key: "talk_to_players", value: on })} label="Spectators can talk to players" />
         </>
+      )}
+      {lobby.voice?.in_game === "team" && (
+        <TRow on={lobby.settings.team_voice !== false} onChange={(on) => send({ op: "set_setting", key: "team_voice", value: on })} label="Team voice: during a game each team hears only itself" />
       )}
     </div>
   );
@@ -1125,6 +1324,9 @@ function RunningServers() {
     <>
       <h3>Running game servers</h3>
       <p className="muted small">Each game runs its own server here. Turning one off ends the games on it until you turn it back on.</p>
+      {r.network_blocked === false && (
+        <p className="muted small network-note">Network not blocked on this system: game servers here could reach the network. (On Linux they're blocked when the system allows a network namespace.)</p>
+      )}
       {r.packages.map((p: any) => {
         const procs = r.servers.filter((s: any) => s.package === p.id);
         return (
@@ -1152,6 +1354,7 @@ function RunningServers() {
                   {s.memory_kb != null && ` · ${Math.round(s.memory_kb / 1024)} MB`}
                   {s.started && ` · started ${ago(s.started)}`}
                   {s.stopping && " · stopping"}
+                  {s.network_blocked === false && " · network not blocked on this system"}
                   {s.stderr && s.stderr.length > 0 && (
                     <>
                       {" · "}
@@ -1164,6 +1367,7 @@ function RunningServers() {
                 </div>
               );
             })}
+            {p.dedicated && <ServerLogs id={p.id} />}
             {p.crash_stderr?.length > 0 && (
               <div className="muted small">
                 <button className="link-btn small" onClick={() => setOpen({ ...open, [p.id + ":crash"]: !open[p.id + ":crash"] })}>
@@ -1176,6 +1380,31 @@ function RunningServers() {
         );
       })}
     </>
+  );
+}
+
+/** What a package's game servers logged (the last 7 days; staff only). */
+function ServerLogs({ id }: { id: string }) {
+  const [lines, setLines] = useState<any[] | null>(null);
+  const show = async () => {
+    if (lines) return setLines(null);
+    try {
+      setLines((await api(`/api/games/servers/${encodeURIComponent(id)}/logs`)).lines);
+    } catch (e: any) {
+      toast(e.message, "error");
+    }
+  };
+  return (
+    <div className="muted small">
+      <button className="link-btn small" onClick={show}>
+        {lines ? "Hide the game's log" : "The game's log (7 days)"}
+      </button>
+      {lines && (
+        <pre className="cmd">
+          {lines.length ? lines.map((l) => `${new Date(l.at).toLocaleString()} ${l.level} ${l.text}`).join("\n") : "Nothing logged."}
+        </pre>
+      )}
+    </div>
   );
 }
 

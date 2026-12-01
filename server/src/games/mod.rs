@@ -348,7 +348,7 @@ pub async fn list(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json
             .filter(|g| !auth.is_kid || g["kids_ok"].as_bool().unwrap_or(false))
             .map(|g| {
                 json!({
-                    "id": g["id"], "name": g["name"], "blurb": g["blurb"], "slots": g["slots"], "options": g["options"],
+                    "id": g["id"], "name": g["name"], "blurb": g["blurb"], "slots": g["slots"], "options": g["options"], "bots": g["bots"],
                     "competitive": g["competitive"].as_bool().unwrap_or(false), "rotations": lobby::rotations(&g),
                     "spectate_modes": lobby::spectate_modes(&g), "stats": stats::stat_defs(&g),
                     "achievements": g["achievements"].as_array().map(|a| a.len()).unwrap_or(0), "levels": g["levels"].is_object(),

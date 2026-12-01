@@ -62,6 +62,15 @@ export function sendGateway(op: string, data: Record<string, unknown> = {}) {
   if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ op, ...data }));
 }
 
+/** Real-time game frames go both ways as binary messages on the same socket (see gamehub.ts). */
+export const binaryHandler: { on?: (b: ArrayBuffer) => void } = {};
+
+export function sendGatewayBinary(b: Uint8Array<ArrayBuffer>): boolean {
+  if (ws?.readyState !== WebSocket.OPEN) return false;
+  ws.send(b);
+  return true;
+}
+
 function open() {
   clearTimeout(retryTimer);
   // only ever one connection: a second one (opened while the first was still connecting)
@@ -76,6 +85,7 @@ function open() {
   const url = session.server.replace(/^http/, "ws") + "/api/gateway?access_token=" + encodeURIComponent(session.token) + (quiet ? "&quiet=1" : "");
   useStore.setState({ conn: "connecting" });
   const sock = new WebSocket(url);
+  sock.binaryType = "arraybuffer";
   ws = sock;
   sock.onopen = () => {
     attempt = 0;
@@ -95,6 +105,10 @@ function open() {
   sock.onmessage = (e) => {
     if (ws !== sock) return; // an old connection on its way out
     lastHeard = Date.now();
+    if (e.data instanceof ArrayBuffer) {
+      binaryHandler.on?.(e.data);
+      return;
+    }
     try {
       const { t, d } = JSON.parse(e.data);
       if (t === "RESTARTING") comeBackIn = Number(d?.retry_in_ms) || 8000;

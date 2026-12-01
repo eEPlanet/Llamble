@@ -279,6 +279,16 @@ async function setMic(r: Room, on: boolean) {
   applyPtt();
 }
 
+/** A game's team voice is over: the server gave the call back what you may send, so the mic
+ *  goes back on in it (if you weren't muted). */
+export async function restoreCallMic() {
+  const r = room;
+  const s = vget();
+  if (!r || !s.canSpeak) return;
+  await setMic(r, !s.muted && !s.deafened).catch(micError);
+  bump();
+}
+
 // ---- push-to-talk ----
 let pttHeld = false;
 let pttRelease: number | undefined;

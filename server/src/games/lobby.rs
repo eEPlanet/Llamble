@@ -164,7 +164,7 @@ pub fn team_conf(m: &Value, game: &str) -> Option<TeamConf> {
                         name: r["name"].as_str().map(|n| n.chars().take(40).collect()).unwrap_or_else(|| id.clone()),
                         id,
                         required: r["required"].as_bool().unwrap_or(false),
-                        bot: r["bot"].as_bool().unwrap_or(bots) && bots,
+                        bot: r["bot"].as_bool().unwrap_or(false) && bots,
                         help: r["help"].as_str().unwrap_or("").chars().take(200).collect(),
                     })
                 })
@@ -452,6 +452,7 @@ impl Lobby {
             "members": members, "slots_free": max.saturating_sub(self.players()), "state": self.state, "you": you,
             "origin": self.origin, "status": self.status, "queue": self.queue, "rotation": self.rotation,
             "tournament": self.tournament.as_ref().map(|t| t.json()), "slots_max": max,
+            "realtime": self.rt.is_some(),
         });
         if let Some(t) = &self.teams {
             out["teams"] = self.teams_json();

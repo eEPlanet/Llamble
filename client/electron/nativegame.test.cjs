@@ -244,3 +244,35 @@ test("X11: display names, the Xauthority cookie and the requests", () => {
   assert.deepEqual([...x11.mapRequest(5, true)], [8, 0, 2, 0, 5, 0, 0, 0]);
   assert.equal(x11.mapRequest(5, false)[0], 10);
 });
+
+test("binary real-time frames share the pipes as LLRT lines", () => {
+  // from the game: version 1, reliable, stream 3, from 255, seq 7, then the payload
+  const frame = Buffer.concat([Buffer.from([1, 1, 3, 255]), Buffer.from([7, 0, 0, 0]), Buffer.from("hi")]);
+  const f = ng.parseRtLine("LLRT:" + frame.toString("base64") + "\r");
+  assert.equal(f.reliable, true);
+  assert.equal(f.stream, 3);
+  assert.equal(f.seq, 7);
+  assert.equal(Buffer.from(f.payload).toString(), "hi");
+  // not frames: lobby lines, a wrong version, a stream past 15, too short, too big
+  assert.equal(ng.parseRtLine('LLAMBLE:{"op":"hello"}'), null);
+  assert.equal(ng.parseRtLine("LLRT:" + Buffer.from([2, 0, 0, 255, 0, 0, 0, 0]).toString("base64")), null);
+  assert.equal(ng.parseRtLine("LLRT:" + Buffer.from([1, 0, 16, 255, 0, 0, 0, 0]).toString("base64")), null);
+  assert.equal(ng.parseRtLine("LLRT:AAEC"), null);
+  assert.equal(ng.parseRtLine("LLRT:" + Buffer.concat([Buffer.from([1, 0, 0, 255, 0, 0, 0, 0]), Buffer.alloc(1201)]).toString("base64")), null);
+  assert.equal(ng.parseBridgeLine("LLRT:AAEC"), null, "an LLRT line is never a lobby message");
+  // to the game: a full snap on stream 2 from the server, tick 513
+  const line = ng.rtLine({ rt: new Uint8Array([9, 8, 7]).buffer, stream: 2, reliable: false, full: true, tick: 513 });
+  assert.ok(line.startsWith("LLRT:") && line.endsWith("\n"));
+  const b = Buffer.from(line.slice(5).trim(), "base64");
+  assert.deepEqual([...b.subarray(0, 4)], [1, 2, 2, 255]);
+  assert.equal(b.readUInt32LE(4), 513);
+  assert.deepEqual([...b.subarray(8)], [9, 8, 7]);
+  // a message from slot 4, reliable
+  const m = Buffer.from(ng.rtLine({ rt: Buffer.from("x"), stream: 0, reliable: true, from: 4 }).slice(5).trim(), "base64");
+  assert.deepEqual([...m.subarray(0, 4)], [1, 1, 0, 4]);
+  // a round trip through the line splitter (both kinds of line, one ordered stream)
+  const sp = new ng.LineSplitter();
+  const lines = sp.push(Buffer.from('LLAMBLE:{"op":"hello"}\n' + "LLRT:" + frame.toString("base64") + "\n"));
+  assert.equal(ng.parseBridgeLine(lines[0]).op, "hello");
+  assert.equal(ng.parseRtLine(lines[1]).seq, 7);
+});

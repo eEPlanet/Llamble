@@ -1958,6 +1958,20 @@ body.pop-body > .pop { height: 100vh; }
 .lobby-slots { display: flex; flex-direction: column; gap: 6px; }
 .lobby-slot { padding: 8px 10px; border-radius: 10px; background: rgba(255,255,255,.04); }
 .lobby-slot .slot-name { min-width: 80px; font-weight: 600; color: var(--accent, #f2792b); }
+/* games with teams: a box per team, a row per role */
+.team-boxes { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; }
+.team-box { display: flex; flex-direction: column; gap: 4px; padding: 8px; border-radius: 12px; background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.06); }
+.team-name { display: flex; align-items: center; gap: 8px; font-weight: 700; }
+.team-name input { width: 100%; }
+.team-role { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 8px; border-radius: 8px; background: rgba(255,255,255,.03); }
+.team-role.droppable { outline: 1px dashed rgba(255,255,255,.25); }
+.team-role .slot-name { min-width: 70px; font-weight: 600; color: var(--accent, #f2792b); }
+.team-member[draggable="true"] { cursor: grab; }
+table.standings { width: 100%; border-collapse: collapse; font-size: 13px; }
+table.standings th { text-align: left; text-transform: capitalize; opacity: .7; font-weight: 600; padding: 2px 6px; }
+table.standings td { padding: 3px 6px; border-top: 1px solid rgba(255,255,255,.06); }
+.game-voice { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.voice-badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; background: rgba(80,200,120,.18); color: #7fe3a1; }
 .lobby-note { padding: 8px 12px; border-radius: 10px; background: rgba(242,121,43,.15); }
 .lobby-settings label { display: flex; align-items: center; gap: 6px; }
 .lobby-settings .perm-row { min-width: 200px; }

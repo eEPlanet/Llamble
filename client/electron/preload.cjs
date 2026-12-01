@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld("llambleNative", {
     platform: gamePlatform,
     start: (o) => ipcRenderer.invoke("native-game-start", o),
     send: (msg) => ipcRenderer.send("native-game-send", msg),
+    rt: (f) => ipcRenderer.send("native-game-rt", f),
     area: (r) => ipcRenderer.send("native-game-area", r),
     fullscreen: (on) => ipcRenderer.invoke("native-game-fullscreen", on),
     stop: () => ipcRenderer.send("native-game-stop"),

@@ -105,6 +105,33 @@ function stdinLine(msg) {
   return JSON.stringify(msg) + "\n";
 }
 
+// Binary real-time frames (llamble-rt/1, docs/REALTIME_PROTOCOL.md section 10) share the pipes
+// as "LLRT:<base64>" lines. The frame: u8 version (1), u8 flags (bit 0 reliable, bit 1 full),
+// u8 stream (0-15), u8 from (a slot, 255 the server; the game sends 255), u32 LE seq (from the
+// game) or tick (to the game), then the payload.
+const RT_MAX = 1200;
+
+/** A stdout line from the game: the binary frame if it's an LLRT line, else null. */
+function parseRtLine(line) {
+  const s = String(line || "").replace(/\r$/, "");
+  if (!s.startsWith("LLRT:")) return null;
+  const b = Buffer.from(s.slice(5).trim(), "base64");
+  if (b.length < 8 || b[0] !== 1 || b[2] > 15 || b.length - 8 > RT_MAX) return null;
+  return { reliable: !!(b[1] & 1), stream: b[2], seq: b.readUInt32LE(4), payload: b.subarray(8) };
+}
+
+/** A binary frame for the game's stdin: one LLRT line. */
+function rtLine(f) {
+  const payload = Buffer.from(f.rt instanceof ArrayBuffer ? new Uint8Array(f.rt) : f.rt || []);
+  const h = Buffer.alloc(8);
+  h[0] = 1;
+  h[1] = (f.reliable ? 1 : 0) | (f.full ? 2 : 0);
+  h[2] = (Number(f.stream) || 0) & 15;
+  h[3] = f.from === undefined || f.from === null ? 255 : Number(f.from) & 255;
+  h.writeUInt32LE((Number(f.tick) || 0) >>> 0, 4);
+  return "LLRT:" + Buffer.concat([h, payload]).toString("base64") + "\n";
+}
+
 const ED25519_SPKI = Buffer.from("302a300506032b6570032100", "hex");
 
 /** Is `sigHex` the store's Ed25519 signature (key: 32 bytes, hex or base64) of `manifestBytes`? */
@@ -288,7 +315,7 @@ async function macExecutable(root) {
 }
 
 module.exports = {
-  platformKey, windowId, sessionArg, launchArgs, LineSplitter, parseBridgeLine, stdinLine, verifySignature,
+  platformKey, windowId, sessionArg, launchArgs, LineSplitter, parseBridgeLine, stdinLine, parseRtLine, rtLine, verifySignature,
   buildFiles, sha256File, verifyFiles, cacheDir, prepare, pruneVersions, areaMessage, macExecutable,
 };
 
@@ -412,6 +439,13 @@ function init({ ipcMain, app, screen, getWin, send }) {
     game = g;
     proc.stdout.on("data", (d) => {
       for (const line of g.out.push(d)) {
+        const rt = parseRtLine(line);
+        if (rt) {
+          // a real-time frame: to the app, which sends it to the game's server
+          const ab = rt.payload.buffer.slice(rt.payload.byteOffset, rt.payload.byteOffset + rt.payload.length);
+          if (game === g) emit({ type: "rt", package: g.pkg, frame: { rt: ab, stream: rt.stream, reliable: rt.reliable, seq: rt.seq } });
+          continue;
+        }
         const msg = parseBridgeLine(line);
         if (!msg) continue;
         if (msg.op === "window") {
@@ -439,6 +473,11 @@ function init({ ipcMain, app, screen, getWin, send }) {
   ipcMain.handle("native-game-start", (_e, o) => start(o || {}));
   ipcMain.on("native-game-send", (_e, msg) => {
     if (msg && typeof msg === "object" && typeof msg.op === "string") toGame(msg);
+  });
+  ipcMain.on("native-game-rt", (_e, f) => {
+    const g = game;
+    if (!g || !f || typeof f !== "object") return;
+    try { g.proc.stdin.write(rtLine(f)); } catch {}
   });
   ipcMain.on("native-game-area", (_e, r) => {
     if (!game || !r) return;

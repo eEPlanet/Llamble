@@ -321,10 +321,16 @@ declare global {
           area?: { x: number; y: number; w: number; h: number; shown: boolean };
         }) => Promise<{ ok: true; platform: string; embedded: boolean; standalone: boolean } | { error: string }>;
         send: (msg: any) => void;
+        /** a binary real-time frame for the game (an LLRT line on its stdin) */
+        rt?: (f: { rt: ArrayBuffer; stream: number; reliable: boolean; full?: boolean; from?: number; tick?: number }) => void;
         area: (r: { x: number; y: number; w: number; h: number; shown: boolean }) => void;
         fullscreen: (on: boolean) => Promise<boolean>;
         stop: () => void;
-        on: (cb: (v: { type: "msg" | "exit" | "progress" | "fullscreen"; package?: string; msg?: any; code?: number; done?: number; total?: number; on?: boolean }) => void) => () => void;
+        on: (cb: (v: {
+          type: "msg" | "rt" | "exit" | "progress" | "fullscreen"; package?: string; msg?: any; code?: number; done?: number; total?: number; on?: boolean;
+          /** an LLRT line from the game's stdout */
+          frame?: { rt: ArrayBuffer; stream: number; reliable: boolean; seq: number };
+        }) => void) => () => void;
       };
       getScreenSources: () => Promise<{ id: string; name: string; kind: "screen" | "window"; thumbnail: string | null; icon: string | null }[]>;
       setScreenSource: (c: { id: string; audio: boolean }) => Promise<boolean>;

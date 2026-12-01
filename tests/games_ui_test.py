@@ -6,7 +6,10 @@
 # the session card with the game's status, Playing and Waiting (next up / watching), and the
 # Just watch / Join the queue buttons; the hub's list shows the status and Join the queue.
 # The "game" is a stand-in page that speaks the lobby protocol over postMessage; the referee
-# is tests/fake_referee.py.
+# is tests/fake_referee.py. Then a real-time game with teams (tests/fake_rt_server.py): the
+# lobby page's team boxes (take an empty role, the host drags someone to another team), binary
+# frames through the web frame ({rt: ArrayBuffer}, both ways), the server's standings on the
+# lobby page, and the host's Stop.
 import hashlib, io, json, os, sys, zipfile, requests
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives import serialization
@@ -22,9 +25,17 @@ def ok(r, code=200):
 GAME_PAGE = b"""<!doctype html><meta charset=utf-8><title>ttt</title><body style="background:#123;color:#fff">
 <h1>Fake game</h1><pre id=log></pre><script>
 window.got = [];
-addEventListener('message', function (e) { if (e.source !== parent) return; var m = JSON.parse(e.data); got.push(m);
+window.bins = [];
+addEventListener('message', function (e) { if (e.source !== parent) return;
+  if (e.data && typeof e.data === 'object' && e.data.rt instanceof ArrayBuffer) {
+    var d = e.data; bins.push({stream: d.stream, from: d.from, reliable: d.reliable, full: d.full, tick: d.tick, session: d.session,
+      text: String.fromCharCode.apply(null, new Uint8Array(d.rt))}); return; }
+  var m = JSON.parse(e.data); got.push(m);
   document.getElementById('log').textContent += m.op + ' '; });
 window.send = function (m) { parent.postMessage(JSON.stringify(m), '*'); };
+window.sendRt = function (text, stream, reliable, seq) { var b = new Uint8Array(text.length);
+  for (var i = 0; i < text.length; i++) b[i] = text.charCodeAt(i);
+  parent.postMessage({rt: b.buffer, stream: stream || 0, reliable: !!reliable, seq: seq || 0}, '*', [b.buffer]); };
 var ctx = JSON.parse(new URLSearchParams(location.search).get('llamble') || '{}');
 send({op: 'hello', protocol: 'llamble-lobby/1', game: ctx.game, context: ctx});
 </script>"""
@@ -152,5 +163,81 @@ with sync_playwright() as p:
     call(M, {"op": "list_lobbies", "filters": {}})
     row.get_by_role("button", name="Join the queue").wait_for()
     pg.screenshot(path="/tmp/shots/games-hub.png")
+    for t in (S, K): call(t, {"op": "leave"})
+
+    # ==== a real-time game with teams: team boxes, binary frames through the frame, standings, Stop
+    R = "test.race"
+    rm = {"id": R, "name": "Mud Race", "studio": "Test", "version": "1.0.0", "protocol": 1,
+          "games": [{"id": "race", "name": "Race", "slots": {"min": 1, "max": 4}, "server": "dedicated", "options": [],
+                     "bots": {"fill": True, "levels": [1]}, "spectate": {"allowed": True, "modes": ["feed"]},
+                     "teams": {"size": {"min": 1, "max": 2}, "count": {"min": 2, "max": 2}, "names": ["Red", "Blue"],
+                               "roles": [{"id": "driver", "name": "Driver", "required": True, "bot": True}, {"id": "codriver", "name": "Co-driver"}]}}],
+          "client": {"web": "client/web/index.html"},
+          "server": {"type": "dedicated", "protocol": "llamble-rt/1", "builds": {"linux-x64": "server/linux/race"}, "rt": {"input_hz": 30, "snap_hz": 30}, "warm": "on_start"}}
+    rfiles = {"server/linux/race": open(os.path.join(HERE, "fake_rt_server.py"), "rb").read(), "client/web/index.html": GAME_PAGE}
+    ok(requests.post(B + "/api/games/packages", headers=H(M), data=fake_store.signed_package(rm, rfiles)))
+    rcall = lambda t, msg: ok(requests.post(B + "/api/games/call", headers=H(t), json={"package": R, "msg": msg}))
+    pg.locator(".guildbar .guild-logo").first.click()
+    pg.locator(".sidebar .channel", has_text="Games").click()
+    rrow = pg.locator(".game-row", has_text="Race")
+    rrow.wait_for(timeout=8000)
+    rrow.get_by_role("button", name="Host").click()
+    pg.wait_for_selector(".game-frame iframe")
+    fr = next(f for f in pg.frames if "/games/play/" in f.url and f.url != "about:blank")
+    fr.wait_for_function("window.got && window.got.some(m => m.op === 'lobby' && m.lobby.teams)", timeout=8000)
+    RL = fr.evaluate("window.got.filter(m => m.op === 'lobby').pop().lobby.id")
+    rcall(S, {"op": "join", "id": RL}); rcall(S, {"op": "ready", "on": True})
+    pg.locator(".game-frame-bar").get_by_role("button", name="Lobby", exact=True).click()
+    boxes = pg.locator(".team-box")
+    boxes.first.wait_for()
+    assert boxes.count() == 2
+    red, blue = boxes.nth(0), boxes.nth(1)
+    red.get_by_text("Red").wait_for(); blue.get_by_text("Blue").wait_for()
+    red.locator(".team-role[data-role='driver']", has_text="Maya").wait_for()
+    red.locator(".team-role[data-role='codriver']", has_text="Sam").wait_for()
+    # anyone takes an empty role: maya drives for Blue
+    blue.locator(".team-role[data-role='driver']").get_by_role("button", name="Take").click()
+    blue.locator(".team-role[data-role='driver']", has_text="Maya").wait_for()
+    # the host drags sam to Blue's co-driver
+    red.locator(".team-role[data-role='codriver'] .team-member").drag_to(blue.locator(".team-role[data-role='codriver']"))
+    blue.locator(".team-role[data-role='codriver']", has_text="Sam").wait_for()
+    # the computer drives for Red (a role it can play: the co-driver has no Computer button)
+    assert red.locator(".team-role[data-role='codriver']").get_by_role("button", name="Computer").count() == 0
+    red.locator(".team-role[data-role='driver']").get_by_role("button", name="Computer").click()
+    red.locator(".team-role[data-role='driver']", has_text="Computer").wait_for()
+    pg.screenshot(path="/tmp/shots/games-teams.png")
+    rcall(S, {"op": "ready", "on": True})
+    pg.locator(".lobby-actions").get_by_role("button", name="Start").click()
+    fr.wait_for_function("window.got.some(m => m.op === 'start' && m.team === 1 && m.role === 'driver')", timeout=8000)
+    st = fr.evaluate("window.got.filter(m => m.op === 'start').pop()")
+    assert [t["user"] for t in st["teammates"]] and st["teammates"][0]["role"] == "codriver", st
+    # binary frames both ways through the frame: the server's binary snaps, and an echo
+    fr.evaluate("sendRt('snaps', 0, true)")
+    fr.wait_for_function("window.bins.some(b => b.stream === 2 && b.text[0] === 'P')", timeout=8000)
+    b = fr.evaluate("window.bins.find(b => b.stream === 2)")
+    assert b["from"] == 255 and b["reliable"] is False and b["session"] == st["session"] and b["tick"] > 0, b
+    fr.evaluate("sendRt('echo:hello', 5, true)")
+    fr.wait_for_function("window.bins.some(b => b.text === 'echo:hello')", timeout=8000)
+    e = fr.evaluate("window.bins.find(b => b.text === 'echo:hello')")
+    assert e["from"] == st["slot"] == 2 and e["stream"] == 5 and e["reliable"] is True, e
+    # unreliable inputs from the frame reach the server, newest kept
+    for i in range(5):
+        fr.evaluate(f"sendRt('in:{i}', 1, false, {i})")
+    pg.wait_for_timeout(300)
+    fr.evaluate("sendRt('ask', 0, true)")
+    fr.wait_for_function("window.bins.some(b => b.text[0] === '{')", timeout=8000)
+    asked = json.loads(fr.evaluate("window.bins.filter(b => b.text[0] === '{').pop().text"))
+    assert asked["last"]["1"] == "in:4", asked
+    # the server's standings show on the lobby page
+    fr.evaluate("sendRt('standings', 0, true)")
+    pg.locator(".lobby-head").get_by_role("button", name="Back to the game").click()
+    pg.locator(".game-frame-bar").get_by_role("button", name="Lobby", exact=True).click()
+    pg.locator("table.standings", has_text="Red").wait_for(timeout=8000)
+    assert "5:12.00" in pg.locator("table.standings").inner_text(), pg.locator("table.standings").inner_text()
+    # the host stops it
+    pg.locator(".lobby-actions").get_by_role("button", name="Stop the game").click()
+    fr.wait_for_function("window.got.some(m => m.op === 'ended' && m.outcome.reason === 'stopped')", timeout=8000)
+    pg.locator(".lobby-actions").get_by_role("button", name="Rematch").wait_for()
+    pg.screenshot(path="/tmp/shots/games-race.png")
 store.shutdown()
 print("games ui ok")
