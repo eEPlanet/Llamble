@@ -63,7 +63,7 @@ run setup-window LLAMBLE_SETUP_MINUTES=0 -- setup_window_test.py http://127.0.0.
 run forum -- forum_test.py http://127.0.0.1:8099
 run forum-read -- forum_read_test.py http://127.0.0.1:8099
 run games LLAMBLE_GAME_GRACE_MS=1500 LLAMBLE_GAME_BOT_PAUSE_MS=200 LLAMBLE_GAME_MATCH_PAUSE_MS=300 LLAMBLE_STORE_URL=http://127.0.0.1:8188 -- games_test.py http://127.0.0.1:8099
-run games_rt LLAMBLE_GAME_GRACE_MS=4000 LLAMBLE_GAME_IDLE_S=2 LLAMBLE_STORE_URL=http://127.0.0.1:8188 -- games_rt_test.py http://127.0.0.1:8099
+run games_rt LLAMBLE_GAME_GRACE_MS=4000 LLAMBLE_GAME_IDLE_S=2 LLAMBLE_GAME_MINUTE_MS=4000 LLAMBLE_STORE_URL=http://127.0.0.1:8188 -- games_rt_test.py http://127.0.0.1:8099
 run games_native LLAMBLE_STORE_URL=http://127.0.0.1:8188 -- games_native_test.py http://127.0.0.1:8099
 run stage "${LK[@]}" -- stage_test.py http://127.0.0.1:8099
 run alarms -- alarms_test.py http://127.0.0.1:8099

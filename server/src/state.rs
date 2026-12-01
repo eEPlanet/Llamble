@@ -130,9 +130,73 @@ pub struct Hub {
     /// connections that don't make their person look online: a phone app opened only to show
     /// a ringing call. They still get everything; they just aren't announced until "awake".
     quiet: dashmap::DashSet<u64>,
+    /// each connection's real-time game frames (binary WebSocket messages)
+    bins: DashMap<String, Vec<(u64, std::sync::Arc<RtOut>)>>,
+}
+
+/// A connection's outgoing real-time game frames. Reliable ones queue in order; for unreliable
+/// ones only the newest per key (sender and stream) waits, so a slow socket never builds a
+/// backlog of stale frames: it gets the latest when it's ready again.
+#[derive(Default)]
+pub struct RtOut {
+    q: std::sync::Mutex<RtQ>,
+    pub notify: tokio::sync::Notify,
+}
+
+#[derive(Default)]
+struct RtQ {
+    reliable: std::collections::VecDeque<axum::body::Bytes>,
+    latest: Vec<(u16, axum::body::Bytes)>,
+}
+
+/// reliable frames waiting for one connection, at most (the oldest go past this: that socket
+/// is hopelessly behind)
+const RT_RELIABLE_MAX: usize = 4096;
+
+impl RtOut {
+    pub fn push(&self, key: u16, reliable: bool, b: axum::body::Bytes) {
+        {
+            let mut q = self.q.lock().unwrap();
+            if reliable {
+                q.reliable.push_back(b);
+                if q.reliable.len() > RT_RELIABLE_MAX {
+                    q.reliable.pop_front();
+                }
+            } else if let Some(x) = q.latest.iter_mut().find(|x| x.0 == key) {
+                x.1 = b;
+            } else {
+                q.latest.push((key, b));
+            }
+        }
+        self.notify.notify_one();
+    }
+
+    /// Everything waiting: reliable frames in order, then the newest of each unreliable stream.
+    pub fn take(&self) -> Vec<axum::body::Bytes> {
+        let mut q = self.q.lock().unwrap();
+        let mut out: Vec<axum::body::Bytes> = q.reliable.drain(..).collect();
+        out.extend(q.latest.drain(..).map(|x| x.1));
+        out
+    }
 }
 
 impl Hub {
+    /// A connection's queue for real-time game frames.
+    pub fn register_bin(&self, user_id: &str, conn: u64) -> std::sync::Arc<RtOut> {
+        let q = std::sync::Arc::new(RtOut::default());
+        self.bins.entry(user_id.to_string()).or_default().push((conn, q.clone()));
+        q
+    }
+
+    /// A binary frame to every connection of a person.
+    pub fn send_bin(&self, user_id: &str, key: u16, reliable: bool, b: axum::body::Bytes) {
+        if let Some(e) = self.bins.get(user_id) {
+            for (_, q) in e.iter() {
+                q.push(key, reliable, b.clone());
+            }
+        }
+    }
+
     /// Is this person shown online (any connection that isn't quiet)?
     pub fn shown(&self, uid: &str) -> bool {
         self.conns.get(uid).map(|e| e.iter().any(|(i, _)| !self.quiet.contains(i))).unwrap_or(false)
@@ -166,6 +230,13 @@ impl Hub {
     /// Returns true if this was the user's last connection.
     pub fn unregister(&self, user_id: &str, conn: u64) -> bool {
         self.quiet.remove(&conn);
+        let empty = self.bins.get_mut(user_id).map(|mut e| {
+            e.retain(|(i, _)| *i != conn);
+            e.is_empty()
+        });
+        if empty == Some(true) {
+            self.bins.remove_if(user_id, |_, e| e.is_empty());
+        }
         let mut last = false;
         if let Some(mut e) = self.conns.get_mut(user_id) {
             e.retain(|(i, _)| *i != conn);

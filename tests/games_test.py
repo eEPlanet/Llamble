@@ -8,6 +8,9 @@
 # a package. Lobbies v2: the game's status, the next-up queue and its rotations (winner stays,
 # everyone rotates, just watch), tournaments (single elimination with and without a bye, round
 # robin), stats, leaderboards, levels and achievements, and the ways spectators may watch.
+# Teams and roles for referee games (pick_team, move_member, team names, balance, computer
+# players by role, required roles, the referee's create gets teams and roles, per-slot views),
+# and session blobs (limits, the referee deciding who may read them, deleted with the session).
 # Needs LLAMBLE_GAME_GRACE_MS=1500, LLAMBLE_GAME_BOT_PAUSE_MS=200, LLAMBLE_GAME_MATCH_PAUSE_MS=300
 # and LLAMBLE_STORE_URL=http://127.0.0.1:8188 (run_all.sh sets them).
 import base64, hashlib, io, json, os, sys, threading, time, zipfile, requests
@@ -635,6 +638,121 @@ pk = next(p for p in ok(requests.get(B + "/api/games", headers=H(W)))["packages"
 assert pk["seats"]["total"] == 26, pk["seats"]
 ok(requests.post(B + "/api/games/licenses/L3", headers=H(Z), json={"action": "take_back"}))
 for t in (W, X, Y, Z): call(t, {"op": "leave"}, PP)
+
+# ---- teams and roles (referee games): two-person teams, slot = team * 2 + role
+TM = "test.teams"
+tm, tfiles = package(None, TM, raw=True)
+tm["games"] = [{
+    "id": "duo", "name": "Duo", "slots": {"min": 1, "max": 4}, "kids_ok": True, "competitive": True,
+    "bots": {"fill": True, "levels": [1, 2]}, "spectate": {"allowed": True, "modes": ["feed", "follow"]}, "options": [], "server": "referee",
+    "teams": {"size": {"min": 1, "max": 2}, "count": {"min": 1, "max": 2}, "names": "custom", "mixed_sizes": True,
+              "roles": [{"id": "driver", "name": "Driver", "required": True, "bot": True},
+                        {"id": "codriver", "name": "Co-driver", "required": False, "bot": False, "help": "Reads the notes"}]},
+}]
+tm["server"]["want_data"] = True
+tm.pop("files", None); tm.pop("encrypted", None); tm.pop("format", None)
+ok(requests.post(B + "/api/games/packages", headers=H(A), data=fake_store.signed_package(tm, tfiles)))
+for e in (ew, ex, ey, ez): e.clear()
+call(W, {"op": "host", "game": "duo"}, TM)
+lob = ew.wait(lambda m: m["op"] == "lobby" and m["lobby"]["game"] == "duo", "team lobby")["lobby"]
+TL = lob["id"]
+assert [t["name"] for t in lob["teams"]] == ["Team 1", "Team 2"] and lob["teams"][1]["slots"] == [2, 3], lob["teams"]
+assert [r["id"] for r in lob["roles"]] == ["driver", "codriver"] and lob["team_size"] == {"min": 1, "max": 2}
+me_w = next(m for m in lob["members"] if m["user"] == WID)
+assert me_w["slot"] == 0 and me_w["team"] == 0 and me_w["role"] == "driver" and lob["teams"][0]["captain"] == WID
+call(X, {"op": "join", "id": TL}, TM)
+lob = ex.wait(lambda m: m["op"] == "lobby" and len(m["lobby"]["members"]) == 2, "x in")["lobby"]
+assert next(m for m in lob["members"] if m["user"] == XID)["role"] == "codriver", "newcomers fill teams in order"
+assert call(Y, {"op": "join", "id": TL}, TM)["ok"]
+ey.wait(lambda m: m["op"] == "lobby" and len(m["lobby"]["members"]) == 3, "y in")
+assert call(Y, {"op": "pick_team", "team": 0, "role": "driver"}, TM)["code"] == "team_full"
+assert call(Y, {"op": "pick_team", "team": 5}, TM)["code"] == "bad_team"
+assert call(Y, {"op": "pick_team", "team": 1, "role": "pilot"}, TM)["code"] == "bad_role"
+assert call(Y, {"op": "pick_team", "team": 1, "role": "codriver"}, TM)["ok"]
+call(Z, {"op": "join", "id": TL, "spectate": True}, TM)
+assert call(Z, {"op": "pick_team", "team": 1, "role": "codriver"}, TM)["code"] == "role_taken"
+assert call(Z, {"op": "move_member", "user": YID, "team": 1, "role": "driver"}, TM)["code"] == "not_host"
+assert call(W, {"op": "move_member", "user": YID, "team": 1, "role": "driver"}, TM)["ok"]
+lob = ey.wait(lambda m: m["op"] == "lobby" and next(x for x in m["lobby"]["members"] if x["user"] == YID)["slot"] == 2, "y moved")["lobby"]
+# team names: the host, or the team's captain (names are "custom" here)
+assert call(Y, {"op": "set_team_name", "team": 1, "name": "  Mud Larks  "}, TM)["ok"]
+assert call(Y, {"op": "set_team_name", "team": 0, "name": "Nope"}, TM)["code"] == "not_host"
+assert ew.wait(lambda m: m["op"] == "lobby" and m["lobby"]["teams"][1]["name"] == "Mud Larks", "named")
+# computer players by role: only roles the computer can play
+call(Z, {"op": "leave"}, TM)
+assert call(W, {"op": "add_bot", "team": 1, "role": "codriver", "level": 1}, TM)["code"] == "no_bots"
+assert call(W, {"op": "add_bot", "team": 1, "role": "driver", "level": 1}, TM)["code"] == "role_taken"
+# balance: everyone playing, in join order, over as few teams as fit (w, x, y -> 2 teams)
+time.sleep(0.3); ew.clear()
+assert call(W, {"op": "balance_teams"}, TM)["ok"]
+lob = ew.wait(lambda m: m["op"] == "lobby" and sorted(x["slot"] for x in m["lobby"]["members"] if x["slot"] is not None) == [0, 1, 2], "balanced")["lobby"]
+slots = {x["user"]: x["slot"] for x in lob["members"]}
+assert slots[WID] == 0 and slots[XID] == 2 and slots[YID] == 1, slots
+# a required role blocks Start: team 2 with only a co-driver
+assert call(W, {"op": "move_member", "user": XID, "team": 1, "role": "codriver"}, TM)["ok"]
+for t in (X, Y): call(t, {"op": "ready", "on": True}, TM)
+r = call(W, {"op": "start"}, TM)
+assert r["code"] == "role_required", r
+assert call(W, {"op": "add_bot", "team": 1, "role": "driver", "level": 2}, TM)["ok"]
+assert call(W, {"op": "tournament_create", "format": "single"}, TM)["code"] == "not_available", "no tournaments with teams yet"
+for t in (X, Y): call(t, {"op": "ready", "on": True}, TM)
+for e in (ew, ex, ey): e.clear()
+assert call(W, {"op": "start"}, TM)["ok"]
+sx = ex.wait(lambda m: m["op"] == "start", "x start")
+assert sx["slot"] == 3 and sx["team"] == 1 and sx["role"] == "codriver", sx
+assert [(t["slot"], t["role"], t.get("bot")) for t in sx["teammates"]] == [(2, "driver", True)], sx["teammates"]
+sw = ew.wait(lambda m: m["op"] == "start", "w start")
+assert [(t["user"], t["role"]) for t in sw["teammates"]] == [(YID, "codriver")]
+vw = ew.wait(lambda m: m["op"] == "view", "w view")["view"]
+assert vw["state"]["teams"] == [{"index": 0, "slots": [0, 1]}, {"index": 1, "slots": [2, 3]}], vw["state"]
+assert vw["state"]["roles"] == {"0": "driver", "1": "codriver", "2": "driver", "3": "codriver"}
+TS = sw["session"]
+
+# ---- session blobs: the referee decides who may read them
+def put(t, kind, data, session=TS):
+    return call(t, {"op": "blob_put", "session": session, "kind": kind, "data": base64.b64encode(data).decode()}, TM)
+assert put(W, "bad kind!", b"x")["code"] == "bad_kind"
+assert put(W, "ghost", b"x" * (2 * 1024 * 1024 + 1))["code"] == "too_big"
+for e in (ew, ex, ey): e.clear()
+assert put(W, "team", b"pace notes")["ok"]
+bt = ew.wait(lambda m: m["op"] == "blob", "own blob notice")
+assert bt["kind"] == "team" and bt["size"] == 10 and bt["sha256"] == hashlib.sha256(b"pace notes").hexdigest() and bt["slot"] == 0
+ey.wait(lambda m: m["op"] == "blob" and m["id"] == bt["id"] and m["share"] == "team", "teammate told")
+time.sleep(0.3)
+assert not any(m["op"] == "blob" for m in ex.game()), "the other team isn't told"
+call(Y, {"op": "blob_get", "id": bt["id"]}, TM)
+got = ey.wait(lambda m: m["op"] == "blob_data", "teammate reads")
+assert base64.b64decode(got["data"]) == b"pace notes"
+assert call(X, {"op": "blob_get", "id": bt["id"]}, TM)["code"] == "not_allowed"
+assert put(X, "all", b"ghost run")["ok"]
+ba = ew.wait(lambda m: m["op"] == "blob" and m["kind"] == "all", "everyone told")
+call(W, {"op": "blob_get", "id": ba["id"]}, TM)
+assert base64.b64decode(ew.wait(lambda m: m["op"] == "blob_data" and m["id"] == ba["id"], "read all")["data"]) == b"ghost run"
+assert put(X, "mine", b"secret")["ok"]
+bm = ex.wait(lambda m: m["op"] == "blob" and m["kind"] == "mine", "own")
+assert call(W, {"op": "blob_get", "id": bm["id"]}, TM)["code"] == "not_allowed"
+call(X, {"op": "blob_get", "id": bm["id"]}, TM)
+ex.wait(lambda m: m["op"] == "blob_data" and m["id"] == bm["id"], "owner reads")
+# the referee heard about each, with the bytes (want_data)
+call(W, {"op": "action", "action": {"type": "move", "cell": 0}}, TM)
+vb = ew.wait(lambda m: m["op"] == "view" and m["view"]["state"].get("blobs") and len(m["view"]["state"]["blobs"]) == 3, "referee's blobs")["view"]["state"]["blobs"]
+assert [b["kind"] for b in vb] == ["team", "all", "mine"] and all(b["data"] for b in vb) and vb[0]["seat"] == 0, vb
+# limits: 32 per member per session
+for i in range(30):
+    assert put(X, "n", b"%d" % i)["ok"], i
+assert put(X, "n", b"one too many")["code"] == "blob_limit"
+assert put(W, "n", b"x", session="old")["code"] == "bad_session"
+# spectators can't store blobs
+call(Z, {"op": "join", "id": TL, "spectate": True}, TM)
+ez.wait(lambda m: m["op"] == "lobby" and any(x["user"] == ZID for x in m["lobby"]["members"]), "z watches")
+assert put(Z, "n", b"x")["code"] == "watching"
+# blobs go with their session: a new game, and the old ones are gone
+call(W, {"op": "action", "action": {"type": "resign"}}, TM)
+ew.wait(lambda m: m["op"] == "lobby" and m["lobby"]["state"] == "ended", "ended")
+for t in (X, Y): call(t, {"op": "ready", "on": True}, TM)
+assert call(W, {"op": "rematch"}, TM)["ok"]
+assert call(W, {"op": "blob_get", "id": ba["id"]}, TM)["code"] == "not_found"
+for t in (W, X, Y, Z): call(t, {"op": "leave"}, TM)
 
 # ---- removing a package closes its lobbies
 call(W, {"op": "host", "game": "ttt"}, PP)

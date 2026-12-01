@@ -20,7 +20,7 @@
 //! - Stats and achievements from the referee's outcome are kept per person (stats.rs).
 
 use super::tournament::{self, Tournament};
-use super::{game_of, is_free, referee, rt, stats};
+use super::{blobs, game_of, is_free, referee, rt, stats, voice};
 use crate::error::{new_id, now_ms};
 use crate::state::{AuthUser, Shared};
 use once_cell::sync::Lazy;
@@ -118,6 +118,98 @@ fn err(code: &str, msg: &str) -> (String, String) {
     (code.to_string(), msg.to_string())
 }
 
+// ---------------------------------------------------------------- teams and roles
+
+#[derive(Clone, Debug)]
+pub struct Role {
+    pub id: String,
+    pub name: String,
+    pub required: bool,
+    pub bot: bool,
+    pub help: String,
+}
+
+/// A game's teams (manifest `teams`). A member's team and role come from their slot:
+/// slot = team * size.max + role index, so slots stay stable.
+#[derive(Clone, Debug)]
+pub struct TeamConf {
+    pub size_min: usize,
+    pub size_max: usize,
+    pub count_min: usize,
+    pub count_max: usize,
+    pub roles: Vec<Role>,
+    /// "numbered", "custom", or a list of names
+    pub names: Value,
+    pub mixed: bool,
+}
+
+pub fn team_conf(m: &Value, game: &str) -> Option<TeamConf> {
+    let g = game_of(m, game)?;
+    let t = &g["teams"];
+    if !t.is_object() {
+        return None;
+    }
+    let size_max = t["size"]["max"].as_u64().unwrap_or(1).clamp(1, 16) as usize;
+    let size_min = (t["size"]["min"].as_u64().unwrap_or(1) as usize).clamp(1, size_max);
+    let count_max = t["count"]["max"].as_u64().unwrap_or(2).clamp(1, 64) as usize;
+    let count_min = (t["count"]["min"].as_u64().unwrap_or(1) as usize).clamp(1, count_max);
+    let bots = g["bots"]["fill"].as_bool().unwrap_or(false);
+    let mut roles: Vec<Role> = t["roles"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|r| {
+                    let id: String = r["id"].as_str()?.chars().take(32).collect();
+                    Some(Role {
+                        name: r["name"].as_str().map(|n| n.chars().take(40).collect()).unwrap_or_else(|| id.clone()),
+                        id,
+                        required: r["required"].as_bool().unwrap_or(false),
+                        bot: r["bot"].as_bool().unwrap_or(bots) && bots,
+                        help: r["help"].as_str().unwrap_or("").chars().take(200).collect(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if roles.is_empty() {
+        // no roles named: plain places in the team
+        roles = (0..size_max).map(|i| Role { id: format!("p{}", i + 1), name: format!("Player {}", i + 1), required: false, bot: bots, help: String::new() }).collect();
+    }
+    roles.truncate(size_max);
+    Some(TeamConf { size_min, size_max, count_min, count_max, roles, names: t["names"].clone(), mixed: t["mixed_sizes"].as_bool().unwrap_or(true) })
+}
+
+impl TeamConf {
+    pub fn slot(&self, team: usize, role: usize) -> usize {
+        team * self.size_max + role
+    }
+    pub fn team_of(&self, slot: usize) -> usize {
+        slot / self.size_max
+    }
+    pub fn role_of(&self, slot: usize) -> Option<&Role> {
+        self.roles.get(slot % self.size_max)
+    }
+    pub fn valid(&self, slot: usize) -> bool {
+        self.team_of(slot) < self.count_max && slot % self.size_max < self.roles.len()
+    }
+    pub fn slots_max(&self) -> usize {
+        self.count_max * self.size_max
+    }
+    fn role_index(&self, id: &str) -> Option<usize> {
+        self.roles.iter().position(|r| r.id == id)
+    }
+    /// The team's name: the host's (or captain's) name for it, else from the manifest.
+    fn name(&self, team: usize, custom: &HashMap<usize, String>) -> String {
+        if let Some(n) = custom.get(&team) {
+            return n.clone();
+        }
+        if let Some(n) = self.names.as_array().and_then(|a| a.get(team)).and_then(|n| n.as_str()) {
+            return n.chars().take(24).collect();
+        }
+        format!("Team {}", team + 1)
+    }
+}
+
 #[derive(Clone)]
 struct Member {
     user: String,
@@ -182,6 +274,18 @@ struct Lobby {
     highlights: Vec<Value>,
     /// people told they're playing this match (start with their slot)
     seated: HashSet<String>,
+    /// the game's teams, if it has them
+    teams: Option<TeamConf>,
+    /// team names the host (or a captain) set
+    team_names: HashMap<usize, String>,
+    /// blobs stored with this session
+    blobs: Vec<blobs::Meta>,
+    /// the game server's latest standings (real-time games)
+    standings: Value,
+    /// times the game server flagged each member this match (warn, then remove)
+    flagged: HashMap<String, u32>,
+    /// the game's voice rules (manifest `voice`)
+    voice: voice::Conf,
 }
 
 struct Wait {
@@ -212,6 +316,9 @@ async fn display_name(state: &Shared, uid: &str) -> String {
 }
 
 fn slots_max(m: &Value, game: &str) -> usize {
+    if let Some(t) = team_conf(m, game) {
+        return t.slots_max();
+    }
     game_of(m, game).and_then(|g| g["slots"]["max"].as_u64()).unwrap_or(2) as usize
 }
 
@@ -236,8 +343,86 @@ impl Lobby {
         self.members.iter().filter(|m| m.slot.is_some()).count()
     }
     fn free_slot(&self, max: usize) -> Option<usize> {
-        (0..max).find(|s| self.at(*s).is_none())
+        (0..max).find(|s| self.at(*s).is_none() && self.teams.as_ref().map(|t| t.valid(*s)).unwrap_or(true))
     }
+    /// A slot's team and role (games with teams).
+    fn team_role(&self, slot: Option<usize>) -> (Option<usize>, Option<String>) {
+        match (&self.teams, slot) {
+            (Some(t), Some(s)) => (Some(t.team_of(s)), t.role_of(s).map(|r| r.id.clone())),
+            _ => (None, None),
+        }
+    }
+    /// A member's team (None: no teams, watching, or not in a slot).
+    fn team_of_member(&self, m: &Member) -> Option<usize> {
+        if m.spectator {
+            return None;
+        }
+        self.team_role(m.slot).0
+    }
+    /// The team boxes: every team with its slots, name and captain (the first person in it).
+    fn teams_json(&self) -> Value {
+        let Some(t) = &self.teams else { return Value::Null };
+        let v: Vec<Value> = (0..t.count_max)
+            .map(|i| {
+                let slots: Vec<usize> = (0..t.roles.len()).map(|r| t.slot(i, r)).collect();
+                let mut ms: Vec<&Member> = self.members.iter().filter(|m| m.human() && !m.spectator && m.slot.map(|s| t.team_of(s) == i).unwrap_or(false)).collect();
+                ms.sort_by_key(|m| m.joined);
+                json!({ "index": i, "name": t.name(i, &self.team_names), "slots": slots, "captain": ms.first().map(|m| m.user.clone()) })
+            })
+            .collect();
+        json!(v)
+    }
+    /// Teams with someone in them (a person or a bot): `[{index, slots}]` for the game's server.
+    fn teams_used(&self) -> Option<Value> {
+        let t = self.teams.as_ref()?;
+        let mut v = vec![];
+        for i in 0..t.count_max {
+            let slots: Vec<usize> = (0..t.roles.len()).map(|r| t.slot(i, r)).filter(|s| self.at(*s).map(|m| !m.spectator).unwrap_or(false)).collect();
+            if !slots.is_empty() {
+                v.push(json!({ "index": i, "slots": slots }));
+            }
+        }
+        Some(json!(v))
+    }
+    /// Who's in a slot: {"slot": "role id"} (games with teams).
+    fn roles_map(&self) -> Option<Value> {
+        let t = self.teams.as_ref()?;
+        let mut o = Map::new();
+        for m in self.members.iter().filter(|m| !m.spectator) {
+            if let Some(s) = m.slot {
+                if let Some(r) = t.role_of(s) {
+                    o.insert(s.to_string(), json!(r.id));
+                }
+            }
+        }
+        Some(Value::Object(o))
+    }
+    /// Can a game with teams start: enough teams, sizes, every required role filled.
+    fn teams_ready(&self) -> Result<(), (String, String)> {
+        let Some(t) = &self.teams else { return Ok(()) };
+        let mut sizes = vec![];
+        for i in 0..t.count_max {
+            let filled: Vec<usize> = (0..t.roles.len()).filter(|r| self.at(t.slot(i, *r)).map(|m| !m.spectator).unwrap_or(false)).collect();
+            if filled.is_empty() {
+                continue;
+            }
+            if filled.len() < t.size_min {
+                return Err(err("team_small", &format!("{} needs at least {} players", t.name(i, &self.team_names), t.size_min)));
+            }
+            if let Some(r) = t.roles.iter().enumerate().find(|(ri, r)| r.required && !filled.contains(ri)) {
+                return Err(err("role_required", &format!("{} needs a {}", t.name(i, &self.team_names), r.1.name)));
+            }
+            sizes.push(filled.len());
+        }
+        if sizes.len() < t.count_min {
+            return Err(err("not_enough", &format!("This game needs at least {} teams", t.count_min)));
+        }
+        if !t.mixed && sizes.iter().any(|x| *x != sizes[0]) {
+            return Err(err("team_sizes", "Every team needs the same number of players"));
+        }
+        Ok(())
+    }
+
 
     fn json(&self, you: &str, max: usize) -> Value {
         let members: Vec<Value> = self
@@ -253,16 +438,31 @@ impl Lobby {
                     o["bot"] = json!(true);
                     o["level"] = json!(l);
                 }
+                if self.teams.is_some() {
+                    let (t, r) = if m.spectator { (None, None) } else { self.team_role(m.slot) };
+                    o["team"] = json!(t);
+                    o["role"] = json!(r);
+                }
                 o
             })
             .collect();
-        json!({
+        let mut out = json!({
             "v": self.v, "id": self.id, "package": self.package, "game": self.game, "host": self.host,
             "privacy": self.privacy, "scope": "instance", "settings": self.settings, "options": self.options,
             "members": members, "slots_free": max.saturating_sub(self.players()), "state": self.state, "you": you,
             "origin": self.origin, "status": self.status, "queue": self.queue, "rotation": self.rotation,
             "tournament": self.tournament.as_ref().map(|t| t.json()), "slots_max": max,
-        })
+        });
+        if let Some(t) = &self.teams {
+            out["teams"] = self.teams_json();
+            out["roles"] = json!(t.roles.iter().map(|r| json!({ "id": r.id, "name": r.name, "required": r.required, "bot": r.bot, "help": r.help })).collect::<Vec<_>>());
+            out["team_size"] = json!({ "min": t.size_min, "max": t.size_max });
+            out["team_names"] = json!(if t.names.as_str() == Some("custom") { "custom" } else { "fixed" });
+        }
+        if self.voice.in_game != "unchanged" {
+            out["voice"] = json!({ "in_game": self.voice.in_game, "spectators": self.voice.spectators, "lobby": self.voice.lobby });
+        }
+        out
     }
 
     fn tournament_on(&self) -> bool {
@@ -360,6 +560,7 @@ async fn manifest(state: &Shared, l: &Lobby) -> Value {
 async fn push_lobby(state: &Shared, l: &mut Lobby) {
     push_only(state, l).await;
     rt_sync(l);
+    voice_sync(state, l);
     // a real-time game seated someone mid-match (join_in_progress): they start playing
     if l.rt.is_some() && l.state == "playing" {
         let new: Vec<String> = l.members.iter().filter(|x| x.human() && !x.spectator && x.slot.is_some() && !l.seated.contains(&x.user)).map(|x| x.user.clone()).collect();
@@ -390,13 +591,45 @@ async fn push_only(state: &Shared, l: &mut Lobby) {
 fn rt_sync(l: &Lobby) {
     let (Some(c), Some(t)) = (&l.rt, &l.table) else { return };
     let delay = l.settings.get("delay_s").and_then(|v| v.as_i64()).unwrap_or(0);
-    let want: Vec<(String, String, Option<usize>, bool)> = l
+    let want: Vec<rt::Want> = l
         .members
         .iter()
         .filter(|m| m.human())
-        .map(|m| (m.user.clone(), m.name.clone(), if m.spectator { None } else { m.slot }, m.offline_since.is_some()))
+        .map(|m| {
+            let slot = if m.spectator { None } else { m.slot };
+            let (team, role) = l.team_role(slot);
+            rt::Want { user: m.user.clone(), name: m.name.clone(), slot, away: m.offline_since.is_some(), team, role }
+        })
         .collect();
     rt::sync(t, delay, &want, l.state != "playing" && !c.lobby_world);
+}
+
+/// Who should hear whom (team voice): the voice module routes the calls and game rooms.
+fn voice_sync(state: &Shared, l: &Lobby) {
+    if l.voice.in_game == "unchanged" {
+        return;
+    }
+    let team_voice = l.settings.get("team_voice").and_then(|v| v.as_bool()).unwrap_or(false);
+    let members: Vec<voice::Who> = l
+        .members
+        .iter()
+        .filter(|m| m.human())
+        .map(|m| voice::Who { user: m.user.clone(), name: m.name.clone(), team: l.team_of_member(m), player: !m.spectator && m.slot.is_some() })
+        .collect();
+    voice::update(
+        state,
+        voice::View {
+            lobby: l.id.clone(),
+            package: l.package.clone(),
+            host: l.host.clone(),
+            origin: l.origin.clone(),
+            playing: l.state == "playing",
+            team_voice,
+            talk_to_players: l.settings.get("talk_to_players").and_then(|v| v.as_bool()).unwrap_or(false),
+            conf: l.voice.clone(),
+            members,
+        },
+    );
 }
 
 // ---------------------------------------------------------------- seats
@@ -629,6 +862,10 @@ async fn remove_member(state: &Shared, g: &mut Games, uid: &str, reason: Option<
         if l.held {
             rt::unhold(&l.package, &l.version);
         }
+        if let Some(t) = &l.table {
+            blobs::drop_session(state, t).await;
+        }
+        voice::closed(state, &l.id);
     } else {
         if l.host == uid {
             // the host role passes to the next person: players first, in join order
@@ -699,6 +936,10 @@ fn default_settings(m: &Value, game: &str) -> Map<String, Value> {
     s.insert("free_look".into(), json!(false));
     s.insert("delay_s".into(), json!(0));
     s.insert("talk_to_players".into(), json!(false));
+    // team voice: on when the game asks for it (the host can turn it off for a casual game)
+    if voice::conf_of(m, game).in_game == "team" {
+        s.insert("team_voice".into(), json!(true));
+    }
     s
 }
 
@@ -921,6 +1162,27 @@ fn start_msg(l: &Lobby, mem: &Member, max: usize) -> Value {
     if let Some(c) = &l.rt {
         msg["rt"] = json!({ "input_hz": c.input_hz, "snap_hz": c.snap_hz });
     }
+    if l.teams.is_some() {
+        let (team, role) = l.team_role(slot);
+        msg["team"] = json!(team);
+        msg["role"] = json!(role);
+        let mates: Vec<Value> = match team {
+            Some(t) => l
+                .members
+                .iter()
+                .filter(|x| x.user != mem.user && !x.spectator && l.team_role(x.slot).0 == Some(t))
+                .map(|x| {
+                    let mut o = json!({ "slot": x.slot, "user": x.user, "name": x.name, "role": l.team_role(x.slot).1 });
+                    if x.bot.is_some() {
+                        o["bot"] = json!(true);
+                    }
+                    o
+                })
+                .collect(),
+            None => vec![],
+        };
+        msg["teammates"] = json!(mates);
+    }
     msg
 }
 
@@ -963,12 +1225,15 @@ async fn start_game(state: &Shared, l: &mut Lobby) -> CallResult {
     if l.members.iter().any(|x| x.slot.is_some() && x.human() && !x.ready && x.user != l.host) {
         return Err(err("not_ready", "Not everyone is ready"));
     }
+    l.teams_ready()?;
     if let Some(c) = l.rt.clone() {
         return start_rt(state, l, &m, &c).await;
     }
     let r = referee::get(state, &l.package, &l.version).await.map_err(|e| err("referee", &e))?;
     if let Some(old) = l.table.take() {
         r.call(json!({ "op": "close", "table": old })).await;
+        blobs::drop_session(state, &old).await;
+        l.blobs.clear();
     }
     let mut bots = Map::new();
     for x in &l.members {
@@ -977,9 +1242,14 @@ async fn start_game(state: &Shared, l: &mut Lobby) -> CallResult {
         }
     }
     let table = new_id();
-    let resp = r
-        .call(json!({ "op": "create", "table": table, "game": l.game, "options": referee_options(&l.options), "with_views": true }))
-        .await;
+    let mut req = json!({ "op": "create", "table": table, "game": l.game, "options": referee_options(&l.options), "with_views": true });
+    // games with teams: which slots make a team, and each slot's role
+    if let (Some(t), Some(r)) = (l.teams_used(), l.roles_map()) {
+        req["teams"] = t;
+        req["roles"] = r;
+    }
+    let _ = bots;
+    let resp = r.call(req).await;
     if resp["ok"].as_bool() != Some(true) {
         return Err(err(resp["error"]["code"].as_str().unwrap_or("referee"), resp["error"]["message"].as_str().unwrap_or("The game couldn't start")));
     }
@@ -991,13 +1261,10 @@ async fn start_game(state: &Shared, l: &mut Lobby) -> CallResult {
     l.delayed.clear();
     push_lobby(state, l).await;
     let max = slots_max(&m, &l.game);
-    let names: Vec<String> = (0..max).map(|s| l.at(s).map(|x| x.name.clone()).unwrap_or_default()).collect();
+    l.flagged.clear();
+    l.standings = Value::Null;
     for x in l.members.iter().filter(|x| x.human()) {
-        let slot = if x.spectator { None } else { x.slot };
-        send(state, &x.user, &l.package, json!({
-            "op": "start", "session": l.table, "slot": slot, "here": slot.map(|s| vec![s]).unwrap_or_default(),
-            "slots": names, "options": l.options,
-        }));
+        send(state, &x.user, &l.package, start_msg(l, x, max));
     }
     distribute(state, l, &resp).await;
     Ok(())
@@ -1007,11 +1274,17 @@ async fn start_game(state: &Shared, l: &mut Lobby) -> CallResult {
 fn rt_slots(l: &Lobby, max: usize) -> Value {
     let v: Vec<Value> = (0..max)
         .filter_map(|s| l.at(s))
+        .filter(|x| !x.spectator)
         .map(|x| {
             let mut o = json!({ "slot": x.slot, "name": x.name });
             if let Some(lv) = x.bot {
                 o["bot"] = json!(true);
                 o["level"] = json!(lv);
+            }
+            let (team, role) = l.team_role(x.slot);
+            if let Some(t) = team {
+                o["team"] = json!(t);
+                o["role"] = json!(role);
             }
             o
         })
@@ -1031,23 +1304,28 @@ async fn start_rt(state: &Shared, l: &mut Lobby, m: &Value, c: &rt::Conf) -> Cal
     let max = slots_max(m, &l.game);
     let slots = rt_slots(l, max);
     let world = c.lobby_world && l.table.as_deref().map(rt::exists).unwrap_or(false);
+    let teams = l.teams_used();
     if world {
-        rt::begin(l.table.as_deref().unwrap(), slots).await?;
+        rt::begin(l.table.as_deref().unwrap(), slots, teams).await?;
     } else {
         if let Some(old) = l.table.take() {
             rt::close(&old);
+            blobs::drop_session(state, &old).await;
+            l.blobs.clear();
         }
         let p = rt::proc_for(state, &l.package, &l.version, true).await?;
         let mid = new_id();
         let phase = if c.lobby_world { Some("lobby") } else { None };
-        rt::create(&p, &mid, c, &l.game, referee_options(&l.options), rt_settings(l), slots.clone(), phase).await?;
+        rt::create(&p, &mid, c, &l.game, referee_options(&l.options), rt_settings(l), slots.clone(), phase, teams.clone()).await?;
         l.table = Some(mid.clone());
         if c.lobby_world {
             // (the world was gone) everyone joins it, then it begins
             rt_sync(l);
-            rt::begin(&mid, slots).await?;
+            rt::begin(&mid, slots, teams).await?;
         }
     }
+    l.flagged.clear();
+    l.standings = Value::Null;
     l.session_n += 1;
     l.state = "playing".into();
     l.round = l.members.iter().filter(|x| x.human() && !x.spectator).filter_map(|x| x.slot.map(|s| (s, x.user.clone()))).collect();
@@ -1060,13 +1338,22 @@ async fn start_rt(state: &Shared, l: &mut Lobby, m: &Value, c: &rt::Conf) -> Cal
     }
     // the conns join after everyone knows the game started (their first snap follows)
     rt_sync(l);
+    voice_sync(state, l);
     Ok(())
 }
 
 /// Something from a real-time game's server for its lobby.
 pub async fn rt_event(state: &Shared, ev: rt::Ev) {
     let mid = match &ev {
-        rt::Ev::Ended { m, .. } | rt::Ev::Status { m, .. } | rt::Ev::Highlight { m, .. } | rt::Ev::Aborted { m } | rt::Ev::Kick { m, .. } => m.clone(),
+        rt::Ev::Ended { m, .. }
+        | rt::Ev::Status { m, .. }
+        | rt::Ev::Highlight { m, .. }
+        | rt::Ev::Aborted { m }
+        | rt::Ev::Kick { m, .. }
+        | rt::Ev::Standings { m, .. }
+        | rt::Ev::ServerKick { m, .. }
+        | rt::Ev::BlobShare { m, .. }
+        | rt::Ev::Stopped { m, .. } => m.clone(),
     };
     let mut g = G.lock().await;
     let Some(lid) = g.lobbies.values().find(|l| l.rt.is_some() && l.table.as_deref() == Some(mid.as_str())).map(|l| l.id.clone()) else { return };
@@ -1083,6 +1370,51 @@ pub async fn rt_event(state: &Shared, ev: rt::Ev) {
             rt_ended(state, l, json!({ "aborted": "server_stopped" })).await;
             // the next Start begins on a fresh server
             l.table = None;
+        }
+        rt::Ev::Stopped { why, .. } => {
+            // the host's stop (or max_minutes) and no ended from the server in time: closed
+            let l = g.lobbies.get_mut(&lid).unwrap();
+            rt_ended(state, l, json!({ "aborted": if why == "time" { "time_limit" } else { "stopped" } })).await;
+            l.table = None;
+        }
+        rt::Ev::Standings { rows, .. } => {
+            let l = g.lobbies.get_mut(&lid).unwrap();
+            l.standings = rows.clone();
+            let msg = json!({ "op": "standings", "session": mid, "rows": rows });
+            let delay = l.settings.get("delay_s").and_then(|v| v.as_i64()).unwrap_or(0);
+            let now = now_ms();
+            let people: Vec<(String, bool)> = l.members.iter().filter(|x| x.human()).map(|x| (x.user.clone(), x.spectator || x.slot.is_none())).collect();
+            for (u, watching) in people {
+                if watching && delay > 0 {
+                    l.delayed.push((now + delay * 1000, u, msg.clone()));
+                } else {
+                    send(state, &u, &l.package, msg.clone());
+                }
+            }
+        }
+        rt::Ev::ServerKick { user, reason, .. } => {
+            let l = g.lobbies.get_mut(&lid).unwrap();
+            if l.state != "playing" {
+                return;
+            }
+            let n = {
+                let c = l.flagged.entry(user.clone()).or_insert(0);
+                *c += 1;
+                *c
+            };
+            let name = l.member(&user).map(|x| x.name.clone()).unwrap_or_default();
+            let why = if reason.is_empty() { "no reason given".to_string() } else { reason };
+            if n == 1 {
+                // the first time: the host hears about it
+                let text = format!("The game's server flagged {name} ({why}). If it happens again they'll be removed.");
+                send(state, &l.host.clone(), &l.package, json!({ "op": "notice", "code": "server_flag", "user": user, "text": text }));
+            } else {
+                remove_member(state, &mut g, &user, Some(("", &format!("Removed by the game's server ({why})")))).await;
+            }
+        }
+        rt::Ev::BlobShare { id, share, .. } => {
+            let l = g.lobbies.get_mut(&lid).unwrap();
+            blob_shared(state, l, &id, &share);
         }
         rt::Ev::Status { status, .. } => {
             let l = g.lobbies.get_mut(&lid).unwrap();
@@ -1161,7 +1493,7 @@ async fn open_world(state: Shared, lid: String) {
         let m = manifest(&state, l).await;
         rt_slots(l, slots_max(&m, &l.game))
     };
-    if let Err((_, e)) = rt::create(&p, &mid, &c, &game, options, settings, slots, Some("lobby")).await {
+    if let Err((_, e)) = rt::create(&p, &mid, &c, &game, options, settings, slots, Some("lobby"), None).await {
         tracing::warn!("pre-game world for {package} didn't open: {e}");
         return;
     }
@@ -1237,6 +1569,13 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
                 if let (Some(_), Some(t)) = (&l.rt, &l.table) {
                     rt::rejoin(t, uid);
                 }
+                // the standings so far (watchers wait for their delayed ones)
+                let watching = l.member(uid).map(|x| x.spectator || x.slot.is_none()).unwrap_or(true);
+                let delay = l.settings.get("delay_s").and_then(|v| v.as_i64()).unwrap_or(0);
+                if !l.standings.is_null() && (!watching || delay == 0) {
+                    send(state, uid, package, json!({ "op": "standings", "session": l.table, "rows": l.standings }));
+                }
+                voice::resend(state, &l.id, uid);
             }
             return Ok(());
         }
@@ -1332,6 +1671,8 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
                 invited: invited.clone(), state: "open".into(), table: None, session_n: 0, v: 0, origin, delayed: vec![], to_act: vec![], bot_due: None,
                 status: Value::Null, queue: vec![], rotation: "hold".into(), tournament: None, round: vec![], match_due: None,
                 rt: rtc, held, highlights: vec![], seated: HashSet::new(),
+                teams: team_conf(&m, &game), team_names: HashMap::new(), blobs: vec![], standings: Value::Null, flagged: HashMap::new(),
+                voice: voice::conf_of(&m, &game),
             };
             if held {
                 rt::hold(state, package, &version);
@@ -1376,7 +1717,10 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
     // everything else happens in your lobby
     let id = mine.ok_or(err("no_lobby", "You're not in a lobby"))?;
     let is_host = g.lobbies.get(&id).map(|l| l.host == uid).unwrap_or(false);
-    let host_only = ["set_option", "set_privacy", "set_setting", "kick", "add_bot", "start", "rematch", "set_rotation", "tournament_create", "tournament_start", "tournament_cancel"];
+    let host_only = [
+        "set_option", "set_privacy", "set_setting", "kick", "add_bot", "start", "rematch", "set_rotation", "tournament_create", "tournament_start", "tournament_cancel",
+        "move_member", "balance_teams", "stop",
+    ];
     if host_only.contains(&op.as_str()) && !is_host {
         return Err(err("not_host", "Only the host can do that"));
     }
@@ -1398,6 +1742,9 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
         "pick_slot" => {
             let max = slots_max(&m, &g.lobbies[&id].game);
             let s = msg["slot"].as_u64().map(|s| s as usize).filter(|s| *s < max).ok_or(err("bad_slot", "No such slot"))?;
+            if g.lobbies[&id].teams.as_ref().map(|t| !t.valid(s)).unwrap_or(false) {
+                return Err(err("bad_slot", "No such slot"));
+            }
             let (taken, playing, spectating, has_seat) = {
                 let l = &g.lobbies[&id];
                 let me = l.member(uid).unwrap();
@@ -1628,12 +1975,34 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
                 return Err(err("tournament_on", "Not during a tournament"));
             }
             let max = slots_max(&m, &l.game);
-            let s = msg["slot"].as_u64().map(|s| s as usize).filter(|s| *s < max).ok_or(err("bad_slot", "No such slot"))?;
+            let s = match (&l.teams, msg["team"].as_u64()) {
+                // {team, role, level}: that team's role (only roles the computer can play)
+                (Some(t), Some(team)) => {
+                    let team = team as usize;
+                    if team >= t.count_max {
+                        return Err(err("bad_team", "No such team"));
+                    }
+                    let ri = msg["role"].as_str().and_then(|r| t.role_index(r)).ok_or(err("bad_role", "No such role"))?;
+                    if !t.roles[ri].bot {
+                        return Err(err("no_bots", "The computer can't play that role"));
+                    }
+                    t.slot(team, ri)
+                }
+                _ => {
+                    let s = msg["slot"].as_u64().map(|s| s as usize).filter(|s| *s < max).ok_or(err("bad_slot", "No such slot"))?;
+                    if let Some(t) = &l.teams {
+                        if !t.valid(s) || !t.role_of(s).map(|r| r.bot).unwrap_or(false) {
+                            return Err(err("bad_slot", "The computer can't play that slot"));
+                        }
+                    }
+                    s
+                }
+            };
             let levels: Vec<i64> = gi["bots"]["levels"].as_array().map(|a| a.iter().filter_map(|x| x.as_i64()).collect()).unwrap_or(vec![1]);
             let lv = msg["level"].as_i64().filter(|l| levels.contains(l)).ok_or(err("bad_level", "No such level"))?;
             if let Some(x) = l.at(s) {
                 if x.human() {
-                    return Err(err("taken", "Someone is in that slot"));
+                    return Err(err(if l.teams.is_some() { "role_taken" } else { "taken" }, "Someone is in that slot"));
                 }
             }
             l.members.retain(|x| !(x.bot.is_some() && x.slot == Some(s)));
@@ -1792,9 +2161,252 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
             push_lobby(state, l).await;
             push_tournament(state, l);
         }
+        "pick_team" => {
+            let (t, slot) = {
+                let l = &g.lobbies[&id];
+                let t = l.teams.clone().ok_or(err("no_teams", "This game has no teams"))?;
+                let team = msg["team"].as_u64().map(|x| x as usize).filter(|x| *x < t.count_max).ok_or(err("bad_team", "No such team"))?;
+                if l.tournament_on() {
+                    return Err(err("tournament_on", "The tournament decides who plays"));
+                }
+                let me = l.member(uid).unwrap();
+                let late_ok = l.late_join() && (me.slot.is_none() || me.spectator);
+                if l.state == "playing" && !late_ok {
+                    return Err(err("playing", "Wait for this game to end"));
+                }
+                let free = |r: usize| l.at(t.slot(team, r)).map(|x| x.user == uid).unwrap_or(true);
+                let ri = match msg["role"].as_str() {
+                    Some(r) => t.role_index(r).ok_or(err("bad_role", "No such role"))?,
+                    None => (0..t.roles.len()).find(|r| free(*r)).ok_or(err("team_full", "That team is full"))?,
+                };
+                if !free(ri) {
+                    if !(0..t.roles.len()).any(free) {
+                        return Err(err("team_full", "That team is full"));
+                    }
+                    return Err(err("role_taken", "Someone has that role"));
+                }
+                let slot = t.slot(team, ri);
+                (t, slot)
+            };
+            let _ = t;
+            let (spectating, has_seat) = {
+                let me = g.lobbies[&id].member(uid).unwrap();
+                (me.spectator, me.seat.is_some())
+            };
+            if spectating || !has_seat {
+                let Some(seat) = acquire(state, &mut g, package, &m, uid, Some(&id)).await else {
+                    enqueue(state, &mut g, package, uid, Some(id.clone()));
+                    return Err(err("no_seat", "All seats are in use. You're in line for the next one."));
+                };
+                let x = g.lobbies.get_mut(&id).unwrap().member_mut(uid).unwrap();
+                x.seat = Some(seat);
+                x.spectator = false;
+                x.waiting = false;
+            }
+            let l = g.lobbies.get_mut(&id).unwrap();
+            let x = l.member_mut(uid).unwrap();
+            x.slot = Some(slot);
+            x.sit_out = false;
+            push_lobby(state, l).await;
+        }
+        "move_member" => {
+            let l = g.lobbies.get_mut(&id).unwrap();
+            let t = l.teams.clone().ok_or(err("no_teams", "This game has no teams"))?;
+            if l.state == "playing" {
+                return Err(err("playing", "Wait for this game to end"));
+            }
+            if l.tournament_on() {
+                return Err(err("tournament_on", "The tournament decides who plays"));
+            }
+            let target = msg["user"].as_str().unwrap_or("").to_string();
+            let who = l.member(&target).cloned().ok_or(err("not_found", "They're not in this lobby"))?;
+            if who.spectator || (who.human() && who.seat.is_none()) {
+                return Err(err("watching", "They're watching (or waiting for a seat)"));
+            }
+            let team = msg["team"].as_u64().map(|x| x as usize).filter(|x| *x < t.count_max).ok_or(err("bad_team", "No such team"))?;
+            let free = |r: usize| l.at(t.slot(team, r)).map(|x| x.user == target).unwrap_or(true);
+            let ri = match msg["role"].as_str() {
+                Some(r) => t.role_index(r).ok_or(err("bad_role", "No such role"))?,
+                None => (0..t.roles.len()).find(|r| free(*r)).ok_or(err("team_full", "That team is full"))?,
+            };
+            if !free(ri) {
+                return Err(err("role_taken", "Someone has that role"));
+            }
+            if who.bot.is_some() && !t.roles[ri].bot {
+                return Err(err("no_bots", "The computer can't play that role"));
+            }
+            let slot = t.slot(team, ri);
+            let x = l.member_mut(&target).unwrap();
+            x.slot = Some(slot);
+            x.sit_out = false;
+            if x.bot.is_some() {
+                x.user = format!("bot{slot}");
+            }
+            push_lobby(state, l).await;
+        }
+        "set_team_name" => {
+            let l = g.lobbies.get_mut(&id).unwrap();
+            let t = l.teams.clone().ok_or(err("no_teams", "This game has no teams"))?;
+            let team = msg["team"].as_u64().map(|x| x as usize).filter(|x| *x < t.count_max).ok_or(err("bad_team", "No such team"))?;
+            let custom = t.names.as_str() == Some("custom");
+            let captain = l.teams_json()[team]["captain"].as_str() == Some(uid);
+            if !is_host && !(custom && captain) {
+                return Err(err("not_host", "Only the host (or the team's captain) can name a team"));
+            }
+            let name: String = msg["name"].as_str().unwrap_or("").chars().filter(|c| !c.is_control()).collect::<String>().trim().chars().take(24).collect();
+            if name.is_empty() {
+                l.team_names.remove(&team);
+            } else {
+                l.team_names.insert(team, name);
+            }
+            push_lobby(state, l).await;
+        }
+        "balance_teams" => {
+            let l = g.lobbies.get_mut(&id).unwrap();
+            let t = l.teams.clone().ok_or(err("no_teams", "This game has no teams"))?;
+            if l.state == "playing" {
+                return Err(err("playing", "Wait for this game to end"));
+            }
+            if l.tournament_on() {
+                return Err(err("tournament_on", "The tournament decides who plays"));
+            }
+            // everyone playing, in the order they joined, spread over as few teams as fit them
+            // (the computer players make room)
+            let mut ps: Vec<(i64, String)> = l.members.iter().filter(|x| x.human() && !x.spectator && x.slot.is_some()).map(|x| (x.joined, x.user.clone())).collect();
+            ps.sort();
+            let per = t.roles.len().max(1);
+            let k = ps.len().div_ceil(per).clamp(t.count_min, t.count_max);
+            l.members.retain(|x| x.human());
+            for (i, (_, u)) in ps.iter().enumerate() {
+                let (team, ri) = (i % k, i / k);
+                let x = l.member_mut(u).unwrap();
+                x.slot = if ri < per { Some(t.slot(team, ri)) } else { None };
+            }
+            push_lobby(state, l).await;
+        }
+        "stop" => {
+            let l = g.lobbies.get_mut(&id).unwrap();
+            if l.state != "playing" {
+                return Err(err("not_playing", "The game hasn't started"));
+            }
+            let Some(t) = l.table.clone().filter(|_| l.rt.is_some()) else {
+                return Err(err("not_available", "Only real-time games can be stopped"));
+            };
+            if !rt::stop(&t, Some(uid), "host") {
+                return Err(err("server_stopped", "The game's server stopped"));
+            }
+            let host = l.host.clone();
+            for x in l.members.iter().filter(|x| x.human()) {
+                send(state, &x.user, &l.package, json!({ "op": "notice", "code": "stopping", "text": "The host stopped the game", "by": host }));
+            }
+        }
+        "blob_put" => {
+            let l = g.lobbies.get_mut(&id).unwrap();
+            blob_put(state, l, uid, &msg).await?;
+        }
+        "blob_get" => {
+            let l = g.lobbies.get_mut(&id).unwrap();
+            let bid = msg["id"].as_str().unwrap_or("");
+            let b = l.blobs.iter().find(|b| b.id == bid).cloned().ok_or(err("not_found", "No such blob"))?;
+            let me = l.member(uid).cloned().unwrap();
+            if !blob_readable(l, &b, &me) {
+                return Err(err("not_allowed", "That blob isn't shared with you"));
+            }
+            let data = blobs::read(state, &b).await.ok_or(err("not_found", "No such blob"))?;
+            send(state, uid, package, json!({ "op": "blob_data", "id": b.id, "data": data }));
+        }
         _ => return Err(err("bad_request", &format!("Unknown call {op}"))),
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------- blobs
+
+/// A member stores a blob with the session: limits, then the referee or the game's server says
+/// who else may read it.
+async fn blob_put(state: &Shared, l: &mut Lobby, uid: &str, msg: &Value) -> CallResult {
+    let session = l.table.clone().ok_or(err("not_playing", "The game hasn't started"))?;
+    if let Some(s) = msg["session"].as_str() {
+        if s != session {
+            return Err(err("bad_session", "That game is over"));
+        }
+    }
+    let me = l.member(uid).cloned().unwrap();
+    let slot = me.slot.filter(|_| !me.spectator).ok_or(err("watching", "You're watching this game"))?;
+    let kind = msg["kind"].as_str().unwrap_or("");
+    if !blobs::kind_ok(kind) {
+        return Err(err("bad_kind", "A blob's kind is a short word (letters, digits, - and _)"));
+    }
+    let bytes = blobs::decode(msg["data"].as_str().unwrap_or("")).ok_or(err("bad_data", "data is base64"))?;
+    if bytes.len() > blobs::MAX_BLOB {
+        return Err(err("too_big", "A blob can be 2 MB at most"));
+    }
+    if l.blobs.iter().filter(|b| b.owner == uid).count() >= blobs::MAX_PER_MEMBER {
+        return Err(err("blob_limit", "You've stored 32 blobs in this game"));
+    }
+    if l.blobs.iter().map(|b| b.size).sum::<usize>() + bytes.len() > blobs::MAX_SESSION {
+        return Err(err("blob_limit", "This game has 16 MB of blobs already"));
+    }
+    let id = blobs::new_id();
+    if !blobs::store(state, &session, &id, &bytes).await {
+        return Err(err("blob_store", "The blob couldn't be stored"));
+    }
+    let meta = blobs::Meta {
+        id: id.clone(), session: session.clone(), owner: uid.to_string(), slot: Some(slot), team: l.team_of_member(&me), kind: kind.to_string(),
+        size: bytes.len(), sha256: blobs::sha_hex(&bytes), share: "pending".into(),
+    };
+    l.blobs.push(meta.clone());
+    send(state, uid, &l.package, blob_msg(&meta));
+    if l.rt.is_some() {
+        // the game's server answers with blob_share
+        rt::blob_notice(&session, uid, &id, kind, meta.size, &meta.sha256, Some(&bytes));
+        return Ok(());
+    }
+    let m = manifest(state, l).await;
+    let mut req = json!({ "op": "blob", "table": session, "seat": slot, "id": id, "kind": kind, "size": meta.size, "sha256": meta.sha256 });
+    if m["server"]["want_data"].as_bool().unwrap_or(false) {
+        req["data"] = json!(base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes));
+    }
+    let share = match referee::get(state, &l.package, &l.version).await {
+        Ok(r) => {
+            let resp = r.call(req).await;
+            // a referee that doesn't know blobs: nobody else reads it
+            resp["share"].as_str().filter(|s| resp["ok"].as_bool() == Some(true) && ["all", "team", "none"].contains(s)).unwrap_or("none").to_string()
+        }
+        Err(_) => "none".to_string(),
+    };
+    blob_shared(state, l, &id, &share);
+    Ok(())
+}
+
+fn blob_msg(b: &blobs::Meta) -> Value {
+    json!({ "op": "blob", "id": b.id, "session": b.session, "kind": b.kind, "slot": b.slot, "team": b.team, "size": b.size, "sha256": b.sha256, "share": b.share })
+}
+
+/// May this member read the blob.
+fn blob_readable(l: &Lobby, b: &blobs::Meta, me: &Member) -> bool {
+    b.owner == me.user || b.share == "all" || (b.share == "team" && b.team.is_some() && l.team_of_member(me) == b.team)
+}
+
+/// The referee or the game's server decided who may read a blob: they're told it's there.
+fn blob_shared(state: &Shared, l: &mut Lobby, id: &str, share: &str) {
+    let Some(i) = l.blobs.iter().position(|b| b.id == id) else { return };
+    if l.blobs[i].share != "pending" && l.blobs[i].share == share {
+        return;
+    }
+    l.blobs[i].share = share.to_string();
+    let b = l.blobs[i].clone();
+    let msg = blob_msg(&b);
+    let delay = l.settings.get("delay_s").and_then(|v| v.as_i64()).unwrap_or(0);
+    let now = now_ms();
+    let to: Vec<(String, bool)> = l.members.iter().filter(|x| x.human() && x.user != b.owner && blob_readable(l, &b, x)).map(|x| (x.user.clone(), x.spectator || x.slot.is_none())).collect();
+    for (u, watching) in to {
+        if watching && delay > 0 {
+            l.delayed.push((now + delay * 1000, u, msg.clone()));
+        } else {
+            send(state, &u, &l.package, msg.clone());
+        }
+    }
 }
 
 /// Tournaments: competitive games with two-player matches, between games.
@@ -1802,6 +2414,9 @@ fn tournament_check(m: &Value, game: &str, playing: bool) -> CallResult {
     let gi = game_of(m, game).ok_or(err("bad_game", "No such game"))?;
     if !gi["competitive"].as_bool().unwrap_or(false) {
         return Err(err("not_competitive", "This game doesn't have tournaments"));
+    }
+    if team_conf(m, game).is_some() {
+        return Err(err("not_available", "Tournaments aren't available for games with teams yet"));
     }
     if slots_min(m, game) > 2 || slots_max(m, game) < 2 {
         return Err(err("not_available", "Tournaments are for two-player games"));
@@ -1823,6 +2438,12 @@ fn check_setting(m: &Value, game: &str, key: &str, v: &Value) -> Result<Value, (
             Ok(json!(has.into_iter().filter(|x| want.contains(x)).collect::<Vec<_>>()))
         }
         "spectators" | "talk_to_players" => v.as_bool().map(|b| json!(b)).ok_or(err("bad_setting", "On or off")),
+        "team_voice" => {
+            if voice::conf_of(m, game).in_game != "team" {
+                return Err(err("bad_setting", "This game has no team voice"));
+            }
+            v.as_bool().map(|b| json!(b)).ok_or(err("bad_setting", "On or off"))
+        }
         "free_look" => {
             let has = game_of(m, game).map(|g| spectate_modes(g).iter().any(|x| x == "free")).unwrap_or(false);
             match v.as_bool() {
@@ -1868,6 +2489,10 @@ pub async fn close_package(state: &Shared, package: &str) {
             if l.held {
                 rt::unhold(&l.package, &l.version);
             }
+            if let Some(t) = &l.table {
+                blobs::drop_session(state, t).await;
+            }
+            voice::closed(state, &l.id);
             for m in l.members.iter().filter(|m| m.human()) {
                 g.by_user.remove(&m.user);
                 send(state, &m.user, package, json!({ "op": "kicked", "by": "", "reason": "The game was removed from this instance" }));

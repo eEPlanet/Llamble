@@ -6,12 +6,14 @@
 //! this server checks that signature (the store's key, learned when linking) before anything
 //! is unpacked. Nobody here ever handles a publisher's key.
 
+pub mod blobs;
 pub mod lobby;
 pub mod referee;
 pub mod rt;
 pub mod stats;
 pub mod store;
 pub mod tournament;
+pub mod voice;
 
 use crate::error::{now_ms, ApiResult, AppError};
 use crate::state::{AuthUser, Shared};
@@ -77,6 +79,8 @@ CREATE TABLE IF NOT EXISTS game_suggestions (
     let _ = sqlx::query("ALTER TABLE game_licenses ADD COLUMN min_seats INTEGER NOT NULL DEFAULT 1").execute(&state.db).await;
     stats::init(state).await;
     rt::init(state).await;
+    blobs::init(state).await;
+    voice::init(state);
     lobby::start_ticker(state.clone());
 }
 
@@ -282,9 +286,11 @@ pub async fn install_bytes(state: &Shared, by: &str, body: &[u8]) -> ApiResult<V
     tokio::fs::write(dir.join("llamble-game.json"), &signed_manifest).await.map_err(|_| AppError::bad("couldn't save the game"))?;
     tokio::fs::write(dir.join("llamble-game.sig"), hex::encode(&sig)).await.map_err(|_| AppError::bad("couldn't save the game"))?;
     #[cfg(unix)]
-    if let Some(rel) = m["server"]["builds"][platform_key()].as_str() {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(dir.join("files").join(rel), std::fs::Permissions::from_mode(0o755));
+    for builds in [&m["server"]["builds"], &m["server"]["dedicated"]["builds"]] {
+        if let Some(rel) = builds[platform_key()].as_str() {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(dir.join("files").join(rel), std::fs::Permissions::from_mode(0o755));
+        }
     }
     let now = now_ms();
     sqlx::query("UPDATE game_packages SET active = 0 WHERE id = ?").bind(&id).execute(&state.db).await?;
@@ -646,4 +652,29 @@ pub async fn server_switch(State(state): State<Shared>, auth: AuthUser, Path(id)
     }
     rt::set_on(&state, &id, r.on).await;
     Ok(Json(json!({ "ok": true, "on": r.on })))
+}
+
+/// A package's game server log lines, for staff (kept 7 days).
+pub async fn server_logs(State(state): State<Shared>, auth: AuthUser, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    if !manager(&state, &auth) {
+        return Err(AppError::forbidden());
+    }
+    Ok(Json(rt::logs(&state, &id).await))
+}
+
+#[derive(Deserialize)]
+pub struct VoiceReq {
+    pub lobby: String,
+}
+
+/// A token for the game voice room you belong in now ("Join race voice", or your team's room
+/// during a game with team voice).
+pub async fn voice_token(State(state): State<Shared>, auth: AuthUser, headers: axum::http::HeaderMap, Json(r): Json<VoiceReq>) -> ApiResult<Json<Value>> {
+    require_enabled(&state)?;
+    match voice::token(&state, &auth, &r.lobby, &headers).await {
+        Ok(v) => Ok(Json(v)),
+        Err((403, m)) => Err(AppError::forbidden_msg(&m)),
+        Err((404, _)) => Err(AppError::not_found()),
+        Err((_, m)) => Err(AppError::bad(m)),
+    }
 }

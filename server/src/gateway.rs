@@ -275,6 +275,8 @@ async fn session(state: Shared, auth: AuthUser, sock: WebSocket, quiet: bool) {
     load_status(&state, &auth.id).await;
     let shown_before = state.hub.shown(&auth.id);
     let (conn_id, _first) = state.hub.register(&auth.id, tx);
+    // real-time game frames for this connection (binary messages)
+    let rtq = state.hub.register_bin(&auth.id, conn_id);
     if quiet {
         state.hub.set_quiet(conn_id, true);
     }
@@ -321,6 +323,15 @@ async fn session(state: Shared, auth: AuthUser, sock: WebSocket, quiet: bool) {
             out = rx.recv() => match out {
                 Some(text) => if sink.send(WsMsg::Text(text.into())).await.is_err() { break },
                 None => break, // kicked
+            },
+            _ = rtq.notify.notified() => {
+                // a real-time game's frames: what's waiting now (newer frames replace older
+                // unreliable ones while this socket is busy)
+                let mut failed = false;
+                for b in rtq.take() {
+                    if sink.send(WsMsg::Binary(b)).await.is_err() { failed = true; break; }
+                }
+                if failed { break; }
             },
             inc = stream.next() => match inc {
                 Some(Ok(WsMsg::Text(t))) => {
@@ -427,9 +438,13 @@ async fn session(state: Shared, auth: AuthUser, sock: WebSocket, quiet: bool) {
                         }
                     }
                 }
+                Some(Ok(WsMsg::Binary(b))) => {
+                    // a real-time game's frame (llamble-rt/1 binary)
+                    last_seen = Instant::now();
+                    crate::games::rt::from_app_bin(&state, &auth, &b).await;
+                }
                 Some(Ok(WsMsg::Pong(_))) | Some(Ok(WsMsg::Ping(_))) => last_seen = Instant::now(),
                 Some(Ok(WsMsg::Close(_))) | None | Some(Err(_)) => break,
-                _ => {}
             },
             _ = ping.tick() => {
                 if last_seen.elapsed() > Duration::from_secs(90) { break; }

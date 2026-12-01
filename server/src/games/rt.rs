@@ -16,6 +16,7 @@
 //! ten minutes stop the package's server until an admin turns it back on.
 
 use super::{game_of, package_dir, platform_key};
+use base64::Engine;
 use crate::error::now_ms;
 use crate::state::{AuthUser, Shared};
 use dashmap::DashMap;
@@ -34,10 +35,10 @@ pub const PROTOCOL: &str = "llamble-rt/1";
 const HELLO_S: u64 = 15;
 const CALL_S: u64 = 10;
 const STDERR_LINES: usize = 200;
-const HZ_MAX: u32 = 30;
+/// input_hz and snap_hz may go up to this
+const HZ_MAX: u32 = 60;
 const INPUT_MAX: usize = 2 * 1024;
 const SEND_MAX: usize = 8 * 1024;
-const SEND_HZ: u32 = 10;
 const SNAP_MAX: usize = 16 * 1024;
 const MSG_MAX: usize = 16 * 1024;
 const MSG_HZ: f64 = 30.0;
@@ -51,6 +52,44 @@ const WARN_DROPS: u32 = 10;
 /// ... and this many more within WARN_MS after it a kick
 const KICK_DROPS: u32 = 30;
 const WARN_MS: i64 = 30_000;
+/// per member, every stream together: unreliable (rt_input) and reliable (rt_send) a second
+const UNREL_HZ: f64 = 60.0;
+/// (a short burst on top of that)
+const UNREL_BURST: f64 = 10.0;
+const REL_HZ: f64 = 10.0;
+/// per member: bytes a second, everything they send
+const BYTES_S: f64 = 96.0 * 1024.0;
+/// a binary payload a member sends
+const BIN_MAX: usize = 1200;
+/// streams 0-15
+const STREAMS: u64 = 16;
+/// the host's stop (and max_minutes): the server has this long to send ended
+const STOP_MS: i64 = 10_000;
+/// standings at most once a second, this big
+const STANDINGS_ROWS: usize = 64;
+const STANDINGS_MAX: usize = 8 * 1024;
+/// a game server's log lines: kept 7 days, this much per match
+pub const LOG_KEEP_MS: i64 = 7 * 24 * 3600 * 1000;
+const LOG_PER_MATCH: usize = 64 * 1024;
+
+/// Binary frames (see docs/REALTIME_PROTOCOL.md section 10): the version byte, then flags.
+pub const BIN_VER: u8 = 1;
+pub const F_RELIABLE: u8 = 1;
+pub const F_FULL: u8 = 2;
+/// from: the server itself
+pub const FROM_SERVER: u8 = 255;
+
+const B64S: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
+
+/// The 32-bit FNV-1a hash of a session (match) id: binary frames name their session with it.
+pub fn session_hash(s: &str) -> u32 {
+    let mut h: u32 = 0x811c9dc5;
+    for b in s.as_bytes() {
+        h ^= *b as u32;
+        h = h.wrapping_mul(0x01000193);
+    }
+    h
+}
 
 // ---------------------------------------------------------------- the manifest
 
@@ -60,44 +99,133 @@ pub struct Conf {
     pub input_hz: u32,
     pub snap_hz: u32,
     pub max_conns: usize,
-    pub per_process: usize,
     pub warm_on_lobby: bool,
     pub lobby_world: bool,
     pub join_in_progress: bool,
+    /// 0: no limit
+    pub max_minutes: i64,
+    /// the server gets a blob's bytes with its notice
+    pub want_data: bool,
 }
 
+/// The package's dedicated game server settings: `server.dedicated` (a package that also has
+/// a referee, described by `server` itself), or `server` when its type is "dedicated" (the
+/// first form, still accepted).
+pub fn dconf(m: &Value) -> Option<&Value> {
+    if m["server"]["dedicated"].is_object() {
+        return Some(&m["server"]["dedicated"]);
+    }
+    if m["server"]["type"].as_str() == Some("dedicated") {
+        return Some(&m["server"]);
+    }
+    None
+}
+
+/// Does the package ship a dedicated game server?
 pub fn is_dedicated(m: &Value) -> bool {
-    m["server"]["type"].as_str() == Some("dedicated")
+    dconf(m).is_some()
 }
 
-/// The game's real-time settings, if its package runs a dedicated server.
+/// Does the package ship a referee (`server` itself, when it isn't the dedicated server)?
+pub fn has_referee(m: &Value) -> bool {
+    m["server"].is_object() && m["server"]["type"].as_str() != Some("dedicated") && m["server"]["builds"].is_object()
+}
+
+/// Is this game played on the dedicated server: its own `server` says so (or, in the first
+/// form, the whole package is dedicated).
+pub fn game_dedicated(m: &Value, game: &str) -> bool {
+    if dconf(m).is_none() {
+        return false;
+    }
+    match game_of(m, game).and_then(|g| g["server"].as_str()) {
+        Some(k) => k == "dedicated",
+        None => m["server"]["type"].as_str() == Some("dedicated"),
+    }
+}
+
+/// The game's real-time settings, if it runs on its package's dedicated server.
 pub fn conf_for(m: &Value, game: &str) -> Option<Conf> {
-    if !is_dedicated(m) {
+    if !game_dedicated(m, game) {
         return None;
     }
-    let s = &m["server"];
+    let s = dconf(m)?;
     let g = game_of(m, game).cloned().unwrap_or(Value::Null);
-    let hz = |v: &Value| v.as_u64().map(|x| x as u32).unwrap_or(HZ_MAX).clamp(1, HZ_MAX);
+    let hz = |v: &Value| v.as_u64().map(|x| x as u32).unwrap_or(30).clamp(1, HZ_MAX);
     let warm_on_lobby = s["warm"].as_str() == Some("on_lobby");
     Some(Conf {
         input_hz: hz(&s["rt"]["input_hz"]),
         snap_hz: hz(&s["rt"]["snap_hz"]),
         max_conns: s["rt"]["max_conns_per_match"].as_u64().unwrap_or(64).clamp(1, 1000) as usize,
-        per_process: s["matches_per_process"].as_u64().unwrap_or(8).clamp(1, 1000) as usize,
         warm_on_lobby,
         // a pre-game world needs the process running while the lobby is open
         lobby_world: g["lobby_world"].as_bool().unwrap_or(false) && warm_on_lobby,
         join_in_progress: g["join_in_progress"].as_bool().unwrap_or(false),
+        max_minutes: s["max_minutes"].as_i64().unwrap_or(0).clamp(0, 24 * 60),
+        want_data: s["want_data"].as_bool().unwrap_or(false),
     })
 }
 
-/// How long a game server (or referee) may sit with nothing to do (tests shorten it with
-/// LLAMBLE_GAME_IDLE_S).
-pub fn idle_s(m: &Value) -> i64 {
+/// A minute, for max_minutes (tests shorten it with LLAMBLE_GAME_MINUTE_MS).
+fn minute_ms() -> i64 {
+    std::env::var("LLAMBLE_GAME_MINUTE_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(60_000)
+}
+
+fn per_process(s: &Value) -> usize {
+    s["matches_per_process"].as_u64().or(s["max_sessions_per_process"].as_u64()).unwrap_or(8).clamp(1, 1000) as usize
+}
+
+/// How long a game server (or referee) may sit with nothing to do: `conf` is its own section
+/// of the manifest (tests shorten it with LLAMBLE_GAME_IDLE_S).
+pub fn idle_s(conf: &Value) -> i64 {
     if let Some(v) = std::env::var("LLAMBLE_GAME_IDLE_S").ok().and_then(|v| v.parse::<i64>().ok()) {
         return v.max(1);
     }
-    m["server"]["idle_shutdown_s"].as_i64().unwrap_or(60).clamp(10, 600)
+    conf["idle_shutdown_s"].as_i64().unwrap_or(60).clamp(10, 600)
+}
+
+// ---------------------------------------------------------------- no network
+
+/// Whether game server processes can be put in their own network namespace here (learned the
+/// first time one starts): None not tried yet.
+static NETNS: Lazy<StdMutex<Option<bool>>> = Lazy::new(|| StdMutex::new(None));
+
+/// Start a game server or referee process with no network when this system allows it: on
+/// Linux in its own network namespace (no interfaces but a loopback that's down), with an
+/// unprivileged user namespace if that's what's permitted. If neither is allowed, it starts
+/// normally and admins see "network not blocked on this system". Returns whether it's blocked.
+pub fn spawn_isolated(make: impl Fn() -> tokio::process::Command) -> std::io::Result<(Child, bool)> {
+    let known = *NETNS.lock().unwrap();
+    let off = std::env::var("LLAMBLE_GAME_NO_NETNS").as_deref() == Ok("1");
+    #[cfg(target_os = "linux")]
+    if known != Some(false) && !off {
+        let mut cmd = make();
+        // SAFETY: only async-signal-safe calls (unshare) between fork and exec
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::unshare(libc::CLONE_NEWNET) == 0 {
+                    return Ok(());
+                }
+                if libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNET) == 0 {
+                    return Ok(());
+                }
+                Err(std::io::Error::last_os_error())
+            });
+        }
+        match cmd.spawn() {
+            Ok(c) => {
+                *NETNS.lock().unwrap() = Some(true);
+                return Ok((c, true));
+            }
+            Err(e) => {
+                let plain = make().spawn()?;
+                tracing::warn!("game servers can't be put in their own network namespace here ({e}): their network isn't blocked");
+                *NETNS.lock().unwrap() = Some(false);
+                return Ok((plain, false));
+            }
+        }
+    }
+    let _ = (known, off);
+    Ok((make().spawn()?, false))
 }
 
 pub fn key(id: &str, version: &str) -> String {
@@ -124,6 +252,10 @@ pub struct Proc {
     cap: usize,
     idle_s: i64,
     engine: StdMutex<String>,
+    /// started with no network (its own network namespace)
+    pub netns: bool,
+    /// log bytes kept for lines without a match
+    log_bytes: std::sync::atomic::AtomicUsize,
 }
 
 impl Proc {
@@ -224,6 +356,14 @@ pub enum Ev {
     Aborted { m: String },
     /// a conn sent too much: out of the lobby
     Kick { m: String, user: String },
+    /// the server's standings, for Llamble's lobby page (at most once a second)
+    Standings { m: String, rows: Value },
+    /// the server flagged a player (cheating, say): warn the host, remove them the second time
+    ServerKick { m: String, user: String, reason: String },
+    /// who may read a blob, the server's answer
+    BlobShare { m: String, id: String, share: String },
+    /// the host's stop (or max_minutes) ran out of time: the match is closed
+    Stopped { m: String, why: String },
 }
 
 pub static EVENTS: Lazy<(mpsc::UnboundedSender<Ev>, StdMutex<Option<mpsc::UnboundedReceiver<Ev>>>)> = Lazy::new(|| {
@@ -239,6 +379,16 @@ CREATE TABLE IF NOT EXISTS game_server_off (
     at INTEGER NOT NULL,
     reason TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS game_server_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    package_id TEXT NOT NULL,
+    version TEXT NOT NULL,
+    match_id TEXT,
+    at INTEGER NOT NULL,
+    level TEXT NOT NULL,
+    text TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_game_server_logs ON game_server_logs(package_id, at);
 "#,
     )
     .execute(&state.db)
@@ -297,23 +447,27 @@ pub async fn proc_for(state: &Shared, package: &str, version: &str, room: bool) 
 
 async fn spawn(state: &Shared, package: &str, version: &str) -> Result<Arc<Proc>, String> {
     let m = super::manifest_of(state, package, version).await.ok_or("the game isn't installed")?;
-    if m["server"]["protocol"].as_str().unwrap_or(PROTOCOL) != PROTOCOL {
+    let d = dconf(&m).ok_or("this game has no dedicated server")?.clone();
+    if d["protocol"].as_str().unwrap_or(PROTOCOL) != PROTOCOL {
         return Err("this game's server speaks a protocol this Llamble doesn't know".into());
     }
     let dir = package_dir(state, package, version).join("files");
-    let rel = m["server"]["builds"][platform_key()].as_str().ok_or("this game has no server for this computer")?.to_string();
+    let rel = d["builds"][platform_key()].as_str().ok_or("this game has no server for this computer")?.to_string();
     let bin: PathBuf = dir.join(&rel);
     if rel.contains("..") || !bin.starts_with(&dir) || !bin.exists() {
         return Err("the game's server is missing".into());
     }
-    let mut cmd = tokio::process::Command::new(&bin);
-    cmd.env_clear()
-        .current_dir(&dir)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
-    let mut child = cmd.spawn().map_err(|e| format!("couldn't start the game's server: {e}"))?;
+    let make = || {
+        let mut cmd = tokio::process::Command::new(&bin);
+        cmd.env_clear()
+            .current_dir(&dir)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        cmd
+    };
+    let (mut child, netns) = spawn_isolated(make).map_err(|e| format!("couldn't start the game's server: {e}"))?;
     let mut stdin = child.stdin.take().ok_or("no stdin")?;
     let stdout = child.stdout.take().ok_or("no stdout")?;
     let stderr = child.stderr.take().ok_or("no stderr")?;
@@ -334,9 +488,11 @@ async fn spawn(state: &Shared, package: &str, version: &str) -> Result<Arc<Proc>
         stderr: Default::default(),
         matches: Default::default(),
         idle_since: StdMutex::new(now_ms()),
-        cap: conf_for(&m, "").map(|c| c.per_process).unwrap_or(8),
-        idle_s: idle_s(&m),
+        cap: per_process(&d),
+        idle_s: idle_s(&d),
         engine: StdMutex::new(String::new()),
+        netns,
+        log_bytes: Default::default(),
     });
     // writer: lines in order, never blocking the caller
     tokio::spawn(async move {
@@ -471,36 +627,106 @@ impl Bucket {
     fn new(rate: f64, cap: f64) -> Self {
         Bucket { tokens: cap, cap, rate, last: now_ms() }
     }
-    fn take(&mut self, now: i64) -> bool {
-        self.tokens = (self.tokens + (now - self.last) as f64 * self.rate / 1000.0).min(self.cap);
+    fn refill(&mut self, now: i64) {
+        self.tokens = (self.tokens + (now - self.last).max(0) as f64 * self.rate / 1000.0).min(self.cap);
         self.last = now;
-        if self.tokens >= 1.0 {
-            self.tokens -= 1.0;
+    }
+    /// Are there `n` tokens (without taking them)?
+    fn has(&mut self, now: i64, n: f64) -> bool {
+        self.refill(now);
+        self.tokens >= n
+    }
+    fn take_n(&mut self, now: i64, n: f64) -> bool {
+        if self.has(now, n) {
+            self.tokens -= n;
             true
         } else {
             false
         }
     }
+    fn take(&mut self, now: i64) -> bool {
+        self.take_n(now, 1.0)
+    }
+}
+
+/// One input stream of a conn: when the last input went to the server, and the newest one
+/// waiting for its turn (latest wins).
+#[derive(Default)]
+struct InStream {
+    last: i64,
+    pending: Option<(Value, usize)>,
 }
 
 struct Conn {
     user: String,
     name: String,
     slot: Option<usize>,
+    team: Option<usize>,
+    role: Option<String>,
     /// joined and not away: gets snaps and messages
     live: bool,
     /// non-full snaps wait for a full one after every join
     needs_full: bool,
-    snap: Bucket,
-    last_input: i64,
-    pending: Option<Value>,
+    /// snaps to this conn, per stream
+    snaps: HashMap<u8, Bucket>,
+    /// inputs from this conn, per stream
+    streams: HashMap<u8, InStream>,
+    unrel: Bucket,
+    rel: Bucket,
+    bytes: Bucket,
     win_start: i64,
     win_inputs: u32,
-    win_sends: u32,
+    win_streams: HashSet<u8>,
     win_drops: u32,
     warned_at: Option<i64>,
     drops_since_warn: u32,
     told_watching: bool,
+    told_rate: i64,
+}
+
+impl Conn {
+    fn new(user: &str, name: &str, slot: Option<usize>) -> Self {
+        let now = now_ms();
+        Conn {
+            user: user.to_string(), name: name.to_string(), slot, team: None, role: None, live: false, needs_full: true,
+            snaps: HashMap::new(), streams: HashMap::new(), unrel: Bucket::new(UNREL_HZ, UNREL_BURST), rel: Bucket::new(REL_HZ, REL_HZ),
+            bytes: Bucket::new(BYTES_S, BYTES_S), win_start: now, win_inputs: 0, win_streams: HashSet::new(), win_drops: 0,
+            warned_at: None, drops_since_warn: 0, told_watching: false, told_rate: 0,
+        }
+    }
+    fn clear_pending(&mut self) {
+        for s in self.streams.values_mut() {
+            s.pending = None;
+        }
+    }
+    /// Send each stream's waiting input whose turn came (its stream's rate, and the member's
+    /// limits for every stream together).
+    fn flush(&mut self, p: &Proc, every: i64, now: i64) {
+        let Conn { streams, unrel, bytes, .. } = self;
+        let mut keys: Vec<u8> = streams.iter().filter(|(_, s)| s.pending.is_some()).map(|(k, _)| *k).collect();
+        keys.sort();
+        for k in keys {
+            let st = streams.get_mut(&k).unwrap();
+            let size = st.pending.as_ref().map(|x| x.1).unwrap_or(0) as f64;
+            if now - st.last < every || !unrel.has(now, 1.0) || !bytes.has(now, size) {
+                continue;
+            }
+            unrel.take(now);
+            bytes.take_n(now, size);
+            st.last = now;
+            if let Some((line, _)) = st.pending.take() {
+                p.oneway(&line);
+            }
+        }
+    }
+}
+
+/// What a member gets: a JSON message (GAME_RT) or a binary frame (on the gateway socket).
+#[derive(Clone)]
+pub enum Out {
+    Json(Value),
+    /// key: from << 8 | stream (the newest unreliable frame per key wins in a backed-up socket)
+    Bin { key: u16, reliable: bool, bytes: axum::body::Bytes },
 }
 
 struct Match {
@@ -512,8 +738,19 @@ struct Match {
     snap_hz: u32,
     max_conns: usize,
     delay_ms: i64,
-    delayed: VecDeque<(i64, String, Value)>,
+    delayed: VecDeque<(i64, String, Out)>,
     msgs: Bucket,
+    /// the session id's hash (binary frames carry it)
+    hash: u32,
+    /// max_minutes, from when play started (0: no limit)
+    max_ms: i64,
+    play_from: Option<i64>,
+    /// the host stopped it (or time ran out): closed at this time if the server sends no ended
+    stop_at: Option<i64>,
+    stop_why: String,
+    last_standings: i64,
+    log_bytes: usize,
+    want_data: bool,
 }
 
 static MATCHES: Lazy<DashMap<String, Match>> = Lazy::new(Default::default);
@@ -525,9 +762,10 @@ fn conn_id() -> String {
     format!("c{}", hex::encode(b))
 }
 
-/// Start a match on a process. `phase: Some("lobby")` for a pre-game world.
+/// Start a match on a process. `phase: Some("lobby")` for a pre-game world. `teams` (games
+/// with teams): `[{index, slots}]`; the slots carry their team and role.
 #[allow(clippy::too_many_arguments)]
-pub async fn create(p: &Arc<Proc>, mid: &str, conf: &Conf, game: &str, options: Value, settings: Value, slots: Value, phase: Option<&str>) -> Result<(), (String, String)> {
+pub async fn create(p: &Arc<Proc>, mid: &str, conf: &Conf, game: &str, options: Value, settings: Value, slots: Value, phase: Option<&str>, teams: Option<Value>) -> Result<(), (String, String)> {
     MATCHES.insert(
         mid.to_string(),
         Match {
@@ -541,6 +779,14 @@ pub async fn create(p: &Arc<Proc>, mid: &str, conf: &Conf, game: &str, options: 
             delay_ms: settings["delay_s"].as_i64().unwrap_or(0) * 1000,
             delayed: VecDeque::new(),
             msgs: Bucket::new(MSG_HZ, MSG_HZ),
+            hash: session_hash(mid),
+            max_ms: conf.max_minutes * minute_ms(),
+            play_from: if phase == Some("lobby") { None } else { Some(now_ms()) },
+            stop_at: None,
+            stop_why: String::new(),
+            last_standings: 0,
+            log_bytes: 0,
+            want_data: conf.want_data,
         },
     );
     p.matches.lock().unwrap().insert(mid.to_string());
@@ -548,6 +794,9 @@ pub async fn create(p: &Arc<Proc>, mid: &str, conf: &Conf, game: &str, options: 
     let mut req = json!({ "op": "create", "match": mid, "game": game, "options": options, "settings": settings, "seed": seed, "slots": slots });
     if let Some(ph) = phase {
         req["phase"] = json!(ph);
+    }
+    if let Some(t) = teams {
+        req["teams"] = t;
     }
     let resp = p.call(req, CALL_S).await;
     if resp["ok"].as_bool() != Some(true) {
@@ -558,11 +807,19 @@ pub async fn create(p: &Arc<Proc>, mid: &str, conf: &Conf, game: &str, options: 
 }
 
 /// The pre-game world's match starts playing (Start and Rematch).
-pub async fn begin(mid: &str, slots: Value) -> Result<(), (String, String)> {
+pub async fn begin(mid: &str, slots: Value, teams: Option<Value>) -> Result<(), (String, String)> {
     let p = MATCHES.get(mid).and_then(|m| PROCS.get(&m.proc).map(|p| p.clone())).ok_or(("server_stopped".to_string(), "The game's server stopped".to_string()))?;
-    let resp = p.call(json!({ "op": "begin", "match": mid, "slots": slots }), CALL_S).await;
+    let mut req = json!({ "op": "begin", "match": mid, "slots": slots });
+    if let Some(t) = teams {
+        req["teams"] = t;
+    }
+    let resp = p.call(req, CALL_S).await;
     if resp["ok"].as_bool() != Some(true) {
         return Err((resp["error"]["code"].as_str().unwrap_or("server").to_string(), resp["error"]["message"].as_str().unwrap_or("The game couldn't start").to_string()));
+    }
+    if let Some(mut m) = MATCHES.get_mut(mid) {
+        m.play_from = Some(now_ms());
+        m.stop_at = None;
     }
     Ok(())
 }
@@ -601,16 +858,38 @@ pub fn slot_of(mid: &str, conn: &str) -> Option<usize> {
     MATCHES.get(mid).and_then(|m| m.conns.get(conn).and_then(|c| c.slot))
 }
 
-/// Make the match's conns match the lobby: `(user, name, slot, away)` for every person in
-/// it. New people join, people gone leave, away people leave with "away" and join again on
-/// return (the same conn). `freeze`: between matches, slots stay as they were (newcomers watch).
-pub fn sync(mid: &str, delay_s: i64, want: &[(String, String, Option<usize>, bool)], freeze: bool) {
+/// A person in a match, as the lobby sees them.
+pub struct Want {
+    pub user: String,
+    pub name: String,
+    pub slot: Option<usize>,
+    pub away: bool,
+    pub team: Option<usize>,
+    pub role: Option<String>,
+}
+
+fn join_line(mid: &str, cid: &str, c: &Conn) -> Value {
+    let mut j = json!({ "op": "join", "match": mid, "conn": cid, "slot": c.slot, "name": c.name });
+    if c.slot.is_some() {
+        if let Some(t) = c.team {
+            j["team"] = json!(t);
+        }
+        if let Some(r) = &c.role {
+            j["role"] = json!(r);
+        }
+    }
+    j
+}
+
+/// Make the match's conns match the lobby: everyone in it. New people join, people gone leave,
+/// away people leave with "away" and join again on return (the same conn). `freeze`: between
+/// matches, slots stay as they were (newcomers watch).
+pub fn sync(mid: &str, delay_s: i64, want: &[Want], freeze: bool) {
     let Some(mut m) = MATCHES.get_mut(mid) else { return };
     let Some(p) = PROCS.get(&m.proc).map(|p| p.clone()) else { return };
     m.delay_ms = delay_s * 1000;
-    let now = now_ms();
     // gone
-    let gone: Vec<String> = m.by_user.keys().filter(|u| !want.iter().any(|w| &w.0 == *u)).cloned().collect();
+    let gone: Vec<String> = m.by_user.keys().filter(|u| !want.iter().any(|w| &w.user == *u)).cloned().collect();
     for u in gone {
         if let Some(c) = m.by_user.remove(&u) {
             if let Some(conn) = m.conns.remove(&c) {
@@ -621,37 +900,36 @@ pub fn sync(mid: &str, delay_s: i64, want: &[(String, String, Option<usize>, boo
         }
         USER_MATCH.remove_if(&u, |_, v| v == mid);
     }
-    for (user, name, slot, away) in want {
-        let snap_hz = m.snap_hz as f64;
-        let cid = match m.by_user.get(user) {
+    for w in want {
+        let cid = match m.by_user.get(&w.user) {
             Some(c) => c.clone(),
             None => {
                 if m.conns.len() >= m.max_conns {
                     continue;
                 }
                 let c = conn_id();
-                m.by_user.insert(user.clone(), c.clone());
-                m.conns.insert(c.clone(), Conn {
-                    user: user.clone(), name: name.clone(), slot: if freeze { None } else { *slot }, live: false, needs_full: true, snap: Bucket::new(snap_hz, (snap_hz / 2.0).max(2.0)),
-                    last_input: 0, pending: None, win_start: now, win_inputs: 0, win_sends: 0, win_drops: 0, warned_at: None, drops_since_warn: 0, told_watching: false,
-                });
+                m.by_user.insert(w.user.clone(), c.clone());
+                m.conns.insert(c.clone(), Conn::new(&w.user, &w.name, if freeze { None } else { w.slot }));
                 c
             }
         };
-        USER_MATCH.insert(user.clone(), mid.to_string());
+        USER_MATCH.insert(w.user.clone(), mid.to_string());
         let conn = m.conns.get_mut(&cid).unwrap();
-        let slot: Option<usize> = if freeze { conn.slot } else { *slot };
-        if conn.live && (*away || conn.slot != slot) {
+        let slot: Option<usize> = if freeze { conn.slot } else { w.slot };
+        let (team, role) = if freeze { (conn.team, conn.role.clone()) } else { (w.team, w.role.clone()) };
+        if conn.live && (w.away || conn.slot != slot || conn.team != team || conn.role != role) {
             // away: nothing until they're back; a new slot: leave and join again
-            p.fire(json!({ "op": "leave", "match": mid, "conn": cid, "reason": if *away { "away" } else { "left" } }));
+            p.fire(json!({ "op": "leave", "match": mid, "conn": cid, "reason": if w.away { "away" } else { "left" } }));
             conn.live = false;
-            conn.pending = None;
+            conn.clear_pending();
         }
         conn.slot = slot;
-        if !conn.live && !*away {
+        conn.team = team;
+        conn.role = role;
+        if !conn.live && !w.away {
             conn.live = true;
             conn.needs_full = true;
-            p.fire(json!({ "op": "join", "match": mid, "conn": cid, "slot": slot, "name": name }));
+            p.fire(join_line(mid, &cid, conn));
         }
     }
 }
@@ -666,9 +944,9 @@ pub fn rejoin(mid: &str, user: &str) {
         return;
     }
     p.fire(json!({ "op": "leave", "match": mid, "conn": c, "reason": "away" }));
-    p.fire(json!({ "op": "join", "match": mid, "conn": c, "slot": conn.slot, "name": conn.name }));
+    p.fire(join_line(mid, &c, conn));
     conn.needs_full = true;
-    conn.pending = None;
+    conn.clear_pending();
 }
 
 /// One person out of the match now, with a reason (`kicked` by the host or a vote).
@@ -685,10 +963,48 @@ pub fn leave(mid: &str, user: &str, reason: &str) {
     USER_MATCH.remove_if(user, |_, v| v == mid);
 }
 
+/// The host stops the match (or max_minutes passed): the server gets `stop` and has 10 s to
+/// send ended; then the match is closed (aborted).
+pub fn stop(mid: &str, by: Option<&str>, why: &str) -> bool {
+    let Some(mut m) = MATCHES.get_mut(mid) else { return false };
+    if m.stop_at.is_some() {
+        return true;
+    }
+    let Some(p) = PROCS.get(&m.proc).map(|p| p.clone()) else { return false };
+    let by_conn = by.and_then(|u| m.by_user.get(u).cloned());
+    m.stop_at = Some(now_ms() + STOP_MS);
+    m.stop_why = why.to_string();
+    p.fire(json!({ "op": "stop", "match": mid, "by": by_conn, "reason": why }));
+    true
+}
+
+/// Tell the match's server about a blob a member stored (with its bytes if it asked for them).
+/// It answers with a blob_share event.
+pub fn blob_notice(mid: &str, user: &str, id: &str, kind: &str, size: usize, sha: &str, data: Option<&[u8]>) {
+    let Some(m) = MATCHES.get(mid) else { return };
+    let Some(p) = PROCS.get(&m.proc).map(|p| p.clone()) else { return };
+    let Some(c) = m.by_user.get(user).cloned() else { return };
+    let slot = m.conns.get(&c).and_then(|x| x.slot);
+    let mut line = json!({ "op": "blob", "match": mid, "conn": c, "slot": slot, "id": id, "kind": kind, "size": size, "sha256": sha });
+    if m.want_data {
+        if let Some(d) = data {
+            line["data"] = json!(B64S.encode(d));
+        }
+    }
+    p.oneway(&line);
+}
+
 // ---------------------------------------------------------------- server -> players
 
 fn send_rt(state: &Shared, uid: &str, package: &str, msg: &Value) {
     state.hub.send_user(uid, "GAME_RT", &json!({ "package": package, "msg": msg }));
+}
+
+pub fn deliver(state: &Shared, uid: &str, package: &str, out: &Out) {
+    match out {
+        Out::Json(v) => send_rt(state, uid, package, v),
+        Out::Bin { key, reliable, bytes } => state.hub.send_bin(uid, *key, *reliable, bytes.clone()),
+    }
 }
 
 fn targets(m: &Match, to: &Value) -> Vec<String> {
@@ -698,8 +1014,23 @@ fn targets(m: &Match, to: &Value) -> Vec<String> {
         Value::String(s) if s == "spectators" => m.conns.iter().filter(|(_, c)| c.slot.is_none()).map(|(k, _)| k.clone()).collect(),
         Value::String(s) => vec![s.clone()],
         Value::Array(a) => a.iter().filter_map(|x| x.as_str().map(String::from)).collect(),
+        // a team's players: {"team": n}
+        Value::Object(o) => match o.get("team").and_then(|t| t.as_u64()) {
+            Some(t) => m.conns.iter().filter(|(_, c)| c.slot.is_some() && c.team == Some(t as usize)).map(|(k, _)| k.clone()).collect(),
+            None => vec![],
+        },
         _ => vec![],
     }
+}
+
+/// A binary frame for members: version, flags, stream, from, the session's hash, the tick.
+pub fn bin_frame(flags: u8, stream: u8, from: u8, hash: u32, tick: u32, payload: &[u8]) -> Vec<u8> {
+    let mut b = Vec::with_capacity(12 + payload.len());
+    b.extend_from_slice(&[BIN_VER, flags, stream, from]);
+    b.extend_from_slice(&hash.to_le_bytes());
+    b.extend_from_slice(&tick.to_le_bytes());
+    b.extend_from_slice(payload);
+    b
 }
 
 fn on_event(state: &Shared, p: &Arc<Proc>, v: &Value) {
@@ -707,6 +1038,10 @@ fn on_event(state: &Shared, p: &Arc<Proc>, v: &Value) {
     let mid = v["match"].as_str().unwrap_or("").to_string();
     // a process only speaks for its own matches
     let mine = MATCHES.get(&mid).map(|m| m.proc == p.n).unwrap_or(false);
+    if ev == "log" {
+        log_line(state, p, if mine { Some(&mid) } else { None }, v);
+        return;
+    }
     if !mine && ev != "error" {
         return;
     }
@@ -736,6 +1071,10 @@ fn on_event(state: &Shared, p: &Arc<Proc>, v: &Value) {
                 p.note(format!("an outcome for {mid} that isn't an object, or over 32 KB"));
                 return;
             }
+            if let Some(mut m) = MATCHES.get_mut(&mid) {
+                m.stop_at = None;
+                m.play_from = None;
+            }
             let _ = EVENTS.0.send(Ev::Ended { m: mid, outcome });
         }
         "status" => {
@@ -750,17 +1089,126 @@ fn on_event(state: &Shared, p: &Arc<Proc>, v: &Value) {
             let weight = v["weight"].as_f64().filter(|w| w.is_finite()).map(|w| w.clamp(0.0, 10.0));
             let _ = EVENTS.0.send(Ev::Highlight { m: mid, slot, kind, weight });
         }
+        "standings" => {
+            let Some(rows) = clean_rows(&v["rows"]) else {
+                p.note(format!("standings for {mid} dropped: a list of up to 64 rows of short fields, 8 KB"));
+                return;
+            };
+            {
+                let Some(mut m) = MATCHES.get_mut(&mid) else { return };
+                let now = now_ms();
+                if now - m.last_standings < 1000 {
+                    return;
+                }
+                m.last_standings = now;
+            }
+            let _ = EVENTS.0.send(Ev::Standings { m: mid, rows });
+        }
+        "kick" => {
+            let Some(m) = MATCHES.get(&mid) else { return };
+            let slot = v["slot"].as_u64().map(|x| x as usize);
+            let by_conn = v["conn"].as_str().and_then(|c| m.conns.get(c));
+            let target = by_conn.or_else(|| slot.and_then(|s| m.conns.values().find(|c| c.slot == Some(s))));
+            let Some(c) = target else { return };
+            let reason: String = v["reason"].as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(80).collect();
+            let _ = EVENTS.0.send(Ev::ServerKick { m: mid.clone(), user: c.user.clone(), reason });
+        }
+        "blob_share" => {
+            let share = v["share"].as_str().unwrap_or("");
+            let Some(id) = v["id"].as_str() else { return };
+            if !["all", "team", "none"].contains(&share) {
+                p.note(format!("blob_share for {mid}: share is all, team or none"));
+                return;
+            }
+            let _ = EVENTS.0.send(Ev::BlobShare { m: mid, id: id.chars().take(40).collect(), share: share.to_string() });
+        }
         other => p.note(format!("unknown event {}", other.chars().take(40).collect::<String>())),
     }
 }
 
+/// Standings rows: up to 64 objects of up to 12 short scalar fields, 8 KB in all.
+pub fn clean_rows(v: &Value) -> Option<Value> {
+    let a = v.as_array()?;
+    if a.len() > STANDINGS_ROWS {
+        return None;
+    }
+    let mut out = vec![];
+    for r in a {
+        let o = r.as_object()?;
+        let mut row = serde_json::Map::new();
+        for (k, x) in o.iter().take(12) {
+            let k: String = k.chars().take(24).collect();
+            let x = match x {
+                Value::String(s) => json!(s.chars().take(40).collect::<String>()),
+                Value::Number(_) | Value::Bool(_) | Value::Null => x.clone(),
+                _ => continue,
+            };
+            row.insert(k, x);
+        }
+        out.push(Value::Object(row));
+    }
+    let out = Value::Array(out);
+    if out.to_string().len() > STANDINGS_MAX {
+        return None;
+    }
+    Some(out)
+}
+
+/// A log line from a game server: kept 7 days for staff, 64 KB per match.
+fn log_line(state: &Shared, p: &Arc<Proc>, mid: Option<&str>, v: &Value) {
+    let level: String = v["level"].as_str().unwrap_or("info").chars().filter(|c| c.is_ascii_alphanumeric()).take(10).collect();
+    let text: String = v["text"].as_str().unwrap_or("").chars().take(2000).collect();
+    if text.is_empty() {
+        return;
+    }
+    let n = text.len() + level.len();
+    let over = match mid.and_then(|m| MATCHES.get_mut(m)) {
+        Some(mut m) => {
+            m.log_bytes += n;
+            m.log_bytes > LOG_PER_MATCH
+        }
+        None => p.log_bytes.fetch_add(n, Ordering::Relaxed) + n > LOG_PER_MATCH,
+    };
+    if over {
+        return;
+    }
+    let (st, pkg, ver, mid) = (state.clone(), p.package.clone(), p.version.clone(), mid.map(String::from));
+    tokio::spawn(async move {
+        let _ = sqlx::query("INSERT INTO game_server_logs (package_id, version, match_id, at, level, text) VALUES (?, ?, ?, ?, ?, ?)")
+            .bind(pkg)
+            .bind(ver)
+            .bind(mid)
+            .bind(now_ms())
+            .bind(level)
+            .bind(text)
+            .execute(&st.db)
+            .await;
+    });
+}
+
 fn route(state: &Shared, p: &Arc<Proc>, mid: &str, v: &Value, snap: bool) {
     let Some(mut m) = MATCHES.get_mut(mid) else { return };
-    let d = &v["d"];
-    let size = d.to_string().len();
     let cap = if snap { SNAP_MAX } else { MSG_MAX };
+    let what = if snap { "a snap" } else { "a message" };
+    let stream = v["stream"].as_u64();
+    if stream.map(|s| s >= STREAMS).unwrap_or(false) {
+        p.note(format!("{what} for match {mid} dropped: stream is 0 to 15"));
+        return;
+    }
+    // binary (b: base64) or JSON (d)
+    let bin: Option<Vec<u8>> = match v["b"].as_str() {
+        Some(b64) => match B64S.decode(b64) {
+            Ok(b) => Some(b),
+            Err(_) => {
+                p.note(format!("{what} for match {mid} dropped: b isn't base64"));
+                return;
+            }
+        },
+        None => None,
+    };
+    let size = bin.as_ref().map(|b| b.len()).unwrap_or_else(|| v["d"].to_string().len());
     if size > cap {
-        p.note(format!("{} for match {mid} dropped: {size} bytes is over the {} KB cap", if snap { "a snap" } else { "a message" }, cap / 1024));
+        p.note(format!("{what} for match {mid} dropped: {size} bytes is over the {} KB cap", cap / 1024));
         return;
     }
     let now = now_ms();
@@ -769,13 +1217,30 @@ fn route(state: &Shared, p: &Arc<Proc>, mid: &str, v: &Value, snap: bool) {
         return;
     }
     let full = snap && v["full"].as_bool() == Some(true);
-    let msg = if snap {
-        json!({ "op": "rt_snap", "session": mid, "tick": v["tick"], "d": d, "full": full })
-    } else {
-        json!({ "op": "rt_msg", "session": mid, "d": d })
+    let st = stream.unwrap_or(0) as u8;
+    let out = match &bin {
+        Some(b) => {
+            let from = v["from"].as_u64().filter(|f| *f < 255).map(|f| f as u8).unwrap_or(FROM_SERVER);
+            let flags = (if snap { 0 } else { F_RELIABLE }) | (if full { F_FULL } else { 0 });
+            let tick = if snap { v["tick"].as_u64().unwrap_or(0) as u32 } else { 0 };
+            // a full snap must arrive: it's never replaced by a newer frame in a slow socket
+            Out::Bin { key: (from as u16) << 8 | st as u16, reliable: !snap || full, bytes: bin_frame(flags, st, from, m.hash, tick, b).into() }
+        }
+        None => {
+            let mut msg = if snap {
+                json!({ "op": "rt_snap", "session": mid, "tick": v["tick"], "d": v["d"], "full": full })
+            } else {
+                json!({ "op": "rt_msg", "session": mid, "d": v["d"] })
+            };
+            if let Some(s) = stream {
+                msg["stream"] = json!(s);
+            }
+            Out::Json(msg)
+        }
     };
     let package = m.package.clone();
     let delay = m.delay_ms;
+    let snap_hz = m.snap_hz as f64;
     let mut late = vec![];
     for c in targets(&m, &v["to"]) {
         let Some(conn) = m.conns.get_mut(&c) else { continue };
@@ -785,14 +1250,14 @@ fn route(state: &Shared, p: &Arc<Proc>, mid: &str, v: &Value, snap: bool) {
         if snap {
             if full {
                 conn.needs_full = false;
-            } else if conn.needs_full || !conn.snap.take(now) {
+            } else if conn.needs_full || !conn.snaps.entry(st).or_insert_with(|| Bucket::new(snap_hz, (snap_hz / 2.0).max(2.0))).take(now) {
                 continue;
             }
         }
         if conn.slot.is_none() && delay > 0 {
-            late.push((now + delay, conn.user.clone(), msg.clone()));
+            late.push((now + delay, conn.user.clone(), out.clone()));
         } else {
-            send_rt(state, &conn.user, &package, &msg);
+            deliver(state, &conn.user, &package, &out);
         }
     }
     for x in late {
@@ -804,6 +1269,12 @@ fn route(state: &Shared, p: &Arc<Proc>, mid: &str, v: &Value, snap: bool) {
 }
 
 // ---------------------------------------------------------------- players -> server
+
+/// What a member sent: JSON (`d`) or a binary payload.
+enum Payload {
+    Json(Value),
+    Bin(Vec<u8>),
+}
 
 /// The gateway's `game_rt {package, msg}`: rt_input (latest wins) or rt_send (reliable).
 pub async fn from_app(state: &Shared, auth: &AuthUser, v: &Value) {
@@ -817,36 +1288,66 @@ pub async fn from_app(state: &Shared, auth: &AuthUser, v: &Value) {
         return;
     }
     let Some(mid) = USER_MATCH.get(&auth.id).map(|x| x.clone()) else { return };
-    let mut kick = None;
-    {
-        let Some(mut guard) = MATCHES.get_mut(&mid) else { return };
-        let m = &mut *guard;
-        if m.package != package {
+    if let Some(s) = msg["session"].as_str() {
+        if s != mid {
+            // an older game's message
             return;
         }
-        if let Some(s) = msg["session"].as_str() {
-            if s != mid {
-                // an older game's message
-                return;
-            }
+    }
+    let stream = match &msg["stream"] {
+        Value::Null => None,
+        x => match x.as_u64().filter(|s| *s < STREAMS) {
+            Some(s) => Some(s as u8),
+            None => return,
+        },
+    };
+    let slot_claim = msg.get("slot").filter(|s| !s.is_null()).map(|s| s.as_u64());
+    accept(state, &auth.id, &mid, Some(package), op == "rt_send", stream, msg["seq"].clone(), slot_claim, Payload::Json(msg["d"].clone()));
+}
+
+/// A binary frame on the gateway socket (docs/REALTIME_PROTOCOL.md section 10):
+/// version 1, flags (bit 0 reliable), stream, reserved, u32 session hash, u32 seq, payload.
+pub async fn from_app_bin(state: &Shared, auth: &AuthUser, b: &[u8]) {
+    if !super::enabled(state) || b.len() < 12 || b[0] != BIN_VER || b[2] as u64 >= STREAMS {
+        return;
+    }
+    let Some(mid) = USER_MATCH.get(&auth.id).map(|x| x.clone()) else { return };
+    let hash = u32::from_le_bytes([b[4], b[5], b[6], b[7]]);
+    if hash != session_hash(&mid) {
+        // an older game's frame
+        return;
+    }
+    let seq = u32::from_le_bytes([b[8], b[9], b[10], b[11]]);
+    accept(state, &auth.id, &mid, None, b[1] & F_RELIABLE != 0, Some(b[2]), json!(seq), None, Payload::Bin(b[12..].to_vec()));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn accept(state: &Shared, uid: &str, mid: &str, package: Option<&str>, reliable: bool, stream: Option<u8>, seq: Value, slot_claim: Option<Option<u64>>, payload: Payload) {
+    let mut kick = None;
+    {
+        let Some(mut guard) = MATCHES.get_mut(mid) else { return };
+        let m = &mut *guard;
+        if package.map(|p| p != m.package).unwrap_or(false) {
+            return;
         }
         let Some(p) = PROCS.get(&m.proc).map(|p| p.clone()) else { return };
-        let Some(cid) = m.by_user.get(&auth.id).cloned() else { return };
+        let Some(cid) = m.by_user.get(uid).cloned() else { return };
         let (input_hz, pkg) = (m.input_hz, m.package.clone());
         let Some(conn) = m.conns.get_mut(&cid) else { return };
         if !conn.live {
             return;
         }
+        let err = |code: &str, message: &str| send_rt(state, uid, &pkg, &json!({ "op": "error", "session": mid, "code": code, "message": message }));
         let Some(slot) = conn.slot else {
             if !conn.told_watching {
                 conn.told_watching = true;
-                send_rt(state, &auth.id, &pkg, &json!({ "op": "error", "session": mid, "code": "watching", "message": "You're watching this game" }));
+                err("watching", "You're watching this game");
             }
             return;
         };
-        if let Some(s) = msg.get("slot").filter(|s| !s.is_null()) {
-            if s.as_u64() != Some(slot as u64) {
-                send_rt(state, &auth.id, &pkg, &json!({ "op": "error", "session": mid, "code": "bad_slot", "message": "That isn't your slot" }));
+        if let Some(s) = slot_claim {
+            if s != Some(slot as u64) {
+                err("bad_slot", "That isn't your slot");
                 return;
             }
         }
@@ -854,35 +1355,53 @@ pub async fn from_app(state: &Shared, auth: &AuthUser, v: &Value) {
         if now - conn.win_start >= 1000 {
             conn.win_start = now;
             conn.win_inputs = 0;
-            conn.win_sends = 0;
             conn.win_drops = 0;
+            conn.win_streams.clear();
         }
-        let d = &msg["d"];
-        let size = d.to_string().len();
-        let dropped = if op == "rt_input" {
+        let is_bin = matches!(payload, Payload::Bin(_));
+        let (size, data) = match payload {
+            Payload::Json(d) => (d.to_string().len(), ("d", d)),
+            Payload::Bin(b) => (b.len(), ("b", json!(B64S.encode(&b)))),
+        };
+        let dropped = if !reliable {
             conn.win_inputs += 1;
-            if size > INPUT_MAX || conn.win_inputs > 2 * input_hz {
+            conn.win_streams.insert(stream.unwrap_or(0));
+            let allowed = 2 * input_hz * (conn.win_streams.len().clamp(1, 4) as u32);
+            if size > (if is_bin { BIN_MAX } else { INPUT_MAX }) || conn.win_inputs > allowed {
                 true
             } else {
-                let line = json!({ "op": "input", "match": mid, "conn": cid, "seq": msg["seq"], "d": d });
-                let every = 1000 / input_hz as i64;
-                if conn.pending.is_none() && now - conn.last_input >= every {
-                    conn.last_input = now;
-                    p.oneway(&line);
-                } else {
-                    // latest wins: the flusher sends it when its turn comes
-                    conn.pending = Some(line);
+                let mut line = json!({ "op": "input", "match": mid, "conn": cid, "seq": seq });
+                line[data.0] = data.1;
+                if let Some(s) = stream {
+                    line["stream"] = json!(s);
                 }
+                // latest wins: it waits for its turn (its stream's rate and the member's limits),
+                // replacing anything older still waiting on the same stream
+                conn.streams.entry(stream.unwrap_or(0)).or_default().pending = Some((line, size));
+                conn.flush(&p, 1000 / input_hz.max(1) as i64, now);
                 false
             }
+        } else if size > (if is_bin { BIN_MAX } else { SEND_MAX }) {
+            if is_bin {
+                err("too_big", "That message is too big");
+            }
+            true
+        } else if !conn.rel.has(now, 1.0) || !conn.bytes.has(now, size as f64) {
+            if now - conn.told_rate >= 1000 {
+                conn.told_rate = now;
+                err("rt_rate", "Too many messages: that one wasn't sent");
+            }
+            true
         } else {
-            conn.win_sends += 1;
-            if size > SEND_MAX || conn.win_sends > SEND_HZ {
-                true
-            } else {
-                p.oneway(&json!({ "op": "msg", "match": mid, "conn": cid, "d": d }));
-                false
+            conn.rel.take(now);
+            conn.bytes.take_n(now, size as f64);
+            let mut line = json!({ "op": "msg", "match": mid, "conn": cid });
+            line[data.0] = data.1;
+            if let Some(s) = stream {
+                line["stream"] = json!(s);
             }
+            p.oneway(&line);
+            false
         };
         if dropped {
             conn.win_drops += 1;
@@ -891,7 +1410,7 @@ pub async fn from_app(state: &Shared, auth: &AuthUser, v: &Value) {
                 if conn.win_drops >= WARN_DROPS {
                     conn.warned_at = Some(now);
                     conn.drops_since_warn = 0;
-                    send_rt(state, &auth.id, &pkg, &json!({ "op": "error", "session": mid, "code": "rate_limited", "message": "The game is sending too much. Slow down or you'll be removed." }));
+                    err("rate_limited", "The game is sending too much. Slow down or you'll be removed.");
                 }
             } else {
                 conn.drops_since_warn += 1;
@@ -903,8 +1422,8 @@ pub async fn from_app(state: &Shared, auth: &AuthUser, v: &Value) {
     }
     if let Some(p) = kick {
         p.note(format!("a player in match {mid} was removed for sending too much"));
-        leave(&mid, &auth.id, "kicked");
-        let _ = EVENTS.0.send(Ev::Kick { m: mid, user: auth.id.clone() });
+        leave(mid, uid, "kicked");
+        let _ = EVENTS.0.send(Ev::Kick { m: mid.to_string(), user: uid.to_string() });
     }
 }
 
@@ -918,17 +1437,17 @@ async fn ticker(state: Shared) {
         t.tick().await;
         n += 1;
         let now = now_ms();
+        let mut stopped = vec![];
+        let mut timed_out = vec![];
         // coalesced inputs whose turn came, and delayed spectator messages
         for mut e in MATCHES.iter_mut() {
+            let key = e.key().clone();
             let m = e.value_mut();
             let every = 1000 / m.input_hz.max(1) as i64;
             let p = PROCS.get(&m.proc).map(|p| p.clone());
-            for c in m.conns.values_mut() {
-                if c.pending.is_some() && now - c.last_input >= every {
-                    if let (Some(line), Some(p)) = (c.pending.take(), &p) {
-                        c.last_input = now;
-                        p.oneway(&line);
-                    }
+            if let Some(p) = &p {
+                for c in m.conns.values_mut() {
+                    c.flush(p, every, now);
                 }
             }
             while m.delayed.front().map(|x| x.0 <= now).unwrap_or(false) {
@@ -936,12 +1455,32 @@ async fn ticker(state: Shared) {
                 // still in the match and not away
                 let live = m.by_user.get(&u).and_then(|c| m.conns.get(c)).map(|c| c.live).unwrap_or(false);
                 if live {
-                    send_rt(&state, &u, &m.package, &msg);
+                    deliver(&state, &u, &m.package, &msg);
                 }
+            }
+            if m.stop_at.map(|t| t <= now).unwrap_or(false) {
+                stopped.push((key.clone(), m.stop_why.clone()));
+            } else if m.stop_at.is_none() && m.max_ms > 0 && m.play_from.map(|t| now - t >= m.max_ms).unwrap_or(false) {
+                timed_out.push(key);
+            }
+        }
+        for mid in timed_out {
+            stop(&mid, None, "time");
+        }
+        for (mid, why) in stopped {
+            if let Some(n) = forget(&mid) {
+                if let Some(p) = PROCS.get(&n) {
+                    p.note(format!("match {mid} didn't end within 10 s of stop: closed"));
+                    p.fire(json!({ "op": "close", "match": mid }));
+                }
+                let _ = EVENTS.0.send(Ev::Stopped { m: mid, why });
             }
         }
         if n % 100 == 0 {
             idle_sweep(&state).await;
+        }
+        if n % 360_000 == 1 {
+            let _ = sqlx::query("DELETE FROM game_server_logs WHERE at < ?").bind(now - LOG_KEEP_MS).execute(&state.db).await;
         }
     }
 }
@@ -1000,10 +1539,11 @@ pub async fn servers(state: &Shared) -> Value {
             "kind": "dedicated", "process": p.n, "pid": p.pid, "package": p.package, "version": p.version,
             "engine": p.engine.lock().unwrap().clone(), "started": p.started, "matches": matches, "capacity": p.cap,
             "memory_kb": rss_kb(p.pid).await, "stopping": p.stopping.load(Ordering::Relaxed), "stderr": p.tail(STDERR_LINES),
+            "network_blocked": p.netns,
         }));
     }
-    for (package, version, pid, tables) in super::referee::running() {
-        out.push(json!({ "kind": "referee", "pid": pid, "package": package, "version": version, "tables": tables, "memory_kb": rss_kb(pid).await }));
+    for (package, version, pid, tables, netns) in super::referee::running() {
+        out.push(json!({ "kind": "referee", "pid": pid, "package": package, "version": version, "tables": tables, "memory_kb": rss_kb(pid).await, "network_blocked": netns }));
     }
     // every installed package with a server, and whether it's on
     let rows: Vec<(String, String, String)> = sqlx::query_as("SELECT id, version, manifest FROM game_packages WHERE active = 1 ORDER BY id").fetch_all(&state.db).await.unwrap_or_default();
@@ -1017,12 +1557,27 @@ pub async fn servers(state: &Shared) -> Value {
         let crash = LAST_CRASH.get(&id).map(|x| x.clone());
         packages.push(json!({
             "id": id, "version": version, "name": m["name"], "kind": if is_dedicated(&m) { "dedicated" } else { "referee" },
+            "referee": has_referee(&m), "dedicated": is_dedicated(&m),
             "on": off.is_none(), "off_since": off.as_ref().map(|x| x.0), "off_reason": off.map(|x| x.1),
             "last_crash": crash.as_ref().map(|x| x.0), "crash_stderr": crash.map(|x| x.1).unwrap_or_default(),
             "crashes_recent": CRASHES.get(&id).map(|c| c.iter().filter(|t| now_ms() - **t < CRASH_WINDOW_MS).count()).unwrap_or(0),
         }));
     }
-    json!({ "servers": out, "packages": packages })
+    // has this system been able to block a game server's network (None: none started yet)
+    let netns = *NETNS.lock().unwrap();
+    json!({ "servers": out, "packages": packages, "network_blocked": netns })
+}
+
+/// A package's game server log lines (the last 7 days, newest first), for staff.
+pub async fn logs(state: &Shared, package: &str) -> Value {
+    let rows: Vec<(String, Option<String>, i64, String, String)> = sqlx::query_as("SELECT version, match_id, at, level, text FROM game_server_logs WHERE package_id = ? AND at >= ? ORDER BY id DESC LIMIT 1000")
+        .bind(package)
+        .bind(now_ms() - LOG_KEEP_MS)
+        .fetch_all(&state.db)
+        .await
+        .unwrap_or_default();
+    let lines: Vec<Value> = rows.into_iter().map(|(v, m, at, level, text)| json!({ "version": v, "match": m, "at": at, "level": level, "text": text })).collect();
+    json!({ "lines": lines })
 }
 
 /// The switch: off stops the package's servers (their games end) and keeps them stopped;

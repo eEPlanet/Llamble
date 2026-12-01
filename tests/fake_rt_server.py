@@ -8,7 +8,17 @@
 # this conn got through, {"info": true} with the conn's joins and leaves, {"status": line},
 # {"highlight": kind}, {"big": true} (a snap over the size cap, then a small one), {"err": true}
 # (an error event), {"echo": x} (a message to everyone) and {"crash": true} (the process dies).
-import json, os, sys, threading, time
+#
+# Binary frames (b, base64) and streams: binary inputs are only counted per stream. A binary
+# rt_send is a command in text: "ask" (a binary answer with the input seqs per stream and the
+# last payload per stream), "snaps" (binary snaps on stream 2 from now on), "echo:<x>" (to
+# everyone, from the sender's slot), "team" (to the sender's team), "standings" (two at once:
+# only one gets through a second), "kick" (flag the sender), "log:<text>", "net" (try to reach
+# the network: answers "net:open" or "net:blocked"), "ignore_stop" (the next stop gets no ended),
+# "big" (a binary snap over 16 KB), "full" (a binary full snap). Stop ends the match with
+# reason "stopped". Blobs are shared by their kind (all, team or none). {"info": true} also
+# shows create's teams and slots, each join's team and role, and the blobs heard about.
+import base64, json, os, socket, sys, threading, time
 
 lock = threading.RLock()
 matches = {}
@@ -27,7 +37,11 @@ def log(s):
 
 
 def h(conn):
-    return history.setdefault(conn, {"joins": [], "leaves": [], "inputs": []})
+    return history.setdefault(conn, {"joins": [], "leaves": [], "inputs": [], "teams": [], "bin": {}, "last": {}})
+
+
+def b64(b):
+    return base64.b64encode(b).decode()
 
 
 def snap_to(mid, m, to, full=False, extra=None):
@@ -54,6 +68,9 @@ def snapper():
                 snap_to(mid, m, "spectators", extra={"spec": True})
                 c = slot_conn(m, 0)
                 if c: snap_to(mid, m, c, extra={"secret": m["tick"]})
+                if m.get("bin"):
+                    out({"event": "snap", "match": mid, "to": "players", "tick": m["tick"], "stream": 2, "b": b64(b"P%d" % m["tick"])})
+                    out({"event": "snap", "match": mid, "to": "spectators", "tick": m["tick"], "stream": 2, "b": b64(b"S%d" % m["tick"])})
 
 
 def set_slots(m, slots):
@@ -71,6 +88,8 @@ def handle(r):
         nm = {"game": r["game"], "options": r.get("options") or {}, "settings": r.get("settings") or {}, "conns": {}, "tick": 0,
               "phase": r.get("phase") or "play", "over": False, "steps": {}, "world": r.get("phase") == "lobby"}
         set_slots(nm, r.get("slots") or [])
+        nm["create"] = {"teams": r.get("teams"), "slots": r.get("slots")}
+        nm["blobs"] = []
         matches[mid] = nm
         log("create %s %s" % (mid, nm["phase"]))
         out({"id": rid, "ok": True})
@@ -92,6 +111,8 @@ def handle(r):
             m["dots"][str(r["slot"])] = 0
             m["slots"][r["slot"]] = {"slot": r["slot"], "name": r.get("name")}
         h(c)["joins"].append(r.get("slot"))
+        h(c)["teams"].append([r.get("team"), r.get("role")])
+        m.setdefault("team_of", {})[c] = r.get("team")
         out({"id": rid, "ok": True})
         snap_to(mid, m, c, full=True)
     elif op == "leave":
@@ -101,6 +122,11 @@ def handle(r):
     elif op == "input":
         if not m: return
         c = r["conn"]; slot = m["conns"].get(c)
+        if "b" in r:
+            st = str(r.get("stream", 0))
+            h(c)["bin"].setdefault(st, []).append(r.get("seq"))
+            h(c)["last"][st] = base64.b64decode(r["b"]).decode("latin-1")
+            return
         h(c)["inputs"].append(r.get("seq"))
         if slot is None or m["phase"] != "play" or m["over"]: return
         dx = (r.get("d") or {}).get("dx", 0)
@@ -118,6 +144,39 @@ def handle(r):
                 "unlocks": {k: ["speedy", "first_win"]}}})
             if m["world"]:
                 m["phase"] = "lobby"
+    elif op == "msg" and "b" in r:
+        if not m: return
+        c = r["conn"]; slot = m["conns"].get(c); st = r.get("stream", 0)
+        cmd = base64.b64decode(r["b"]).decode("latin-1")
+        if cmd == "ask":
+            out({"event": "msg", "match": mid, "to": c, "stream": st, "b": b64(json.dumps({"bin": h(c)["bin"], "last": h(c)["last"]}).encode())})
+        elif cmd == "snaps":
+            m["bin"] = True
+        elif cmd.startswith("echo:"):
+            out({"event": "msg", "match": mid, "to": "all", "stream": st, "from": slot, "b": b64(cmd.encode())})
+        elif cmd == "team":
+            out({"event": "msg", "match": mid, "to": {"team": m.get("team_of", {}).get(c)}, "b": b64(b"team-hello")})
+        elif cmd == "standings":
+            rows = [{"team": 0, "pos": 1, "time_ms": 312004, "name": "x" * 60}, {"team": 1, "pos": 2, "time_ms": 315000}]
+            out({"event": "standings", "match": mid, "rows": rows})
+            out({"event": "standings", "match": mid, "rows": [{"team": 1, "pos": 1}]})
+        elif cmd == "kick":
+            out({"event": "kick", "match": mid, "slot": slot, "reason": "impossible_speed"})
+        elif cmd.startswith("log:"):
+            out({"event": "log", "match": mid, "level": "warn", "text": cmd[4:]})
+        elif cmd == "net":
+            try:
+                socket.create_connection(("127.0.0.1", 8099), timeout=1).close(); res = "net:open"
+            except Exception:
+                res = "net:blocked"
+            out({"event": "msg", "match": mid, "to": c, "b": b64(res.encode())})
+        elif cmd == "ignore_stop":
+            m["ignore_stop"] = True
+        elif cmd == "big":
+            out({"event": "snap", "match": mid, "to": c, "tick": m["tick"], "stream": 3, "b": b64(b"x" * 20000)})
+            out({"event": "msg", "match": mid, "to": c, "b": b64(b"after_big")})
+        elif cmd == "full":
+            out({"event": "snap", "match": mid, "to": c, "tick": 77, "stream": 1, "full": True, "b": b64(b"FULL")})
     elif op == "msg":
         if not m: return
         c = r["conn"]; d = r.get("d") or {}; slot = m["conns"].get(c)
@@ -126,7 +185,8 @@ def handle(r):
         if "ask" in d:
             out({"event": "msg", "match": mid, "to": c, "d": {"inputs": h(c)["inputs"]}})
         if d.get("info"):
-            out({"event": "msg", "match": mid, "to": [c], "d": {"conn": c, "slot": slot, "joins": h(c)["joins"], "leaves": h(c)["leaves"], "phase": m["phase"]}})
+            out({"event": "msg", "match": mid, "to": [c], "d": {"conn": c, "slot": slot, "joins": h(c)["joins"], "leaves": h(c)["leaves"], "phase": m["phase"],
+                                                                "teams": h(c)["teams"], "create": m.get("create"), "blobs": m.get("blobs")}})
         if "status" in d:
             out({"event": "status", "match": mid, "line": d["status"], "fields": d.get("fields", {"mode": "race"})})
         if "highlight" in d:
@@ -138,6 +198,16 @@ def handle(r):
             out({"event": "error", "match": mid, "conn": c, "code": "nope", "message": "Not now"})
         if "echo" in d:
             out({"event": "msg", "match": mid, "to": "all", "d": {"echo": d["echo"], "from_slot": slot}})
+    elif op == "stop":
+        out({"id": rid, "ok": True})
+        if m and not m.get("ignore_stop"):
+            m["over"] = True
+            out({"event": "ended", "match": mid, "outcome": {"winners": [], "reason": "stopped", "by": r.get("by")}})
+    elif op == "blob":
+        if m is not None:
+            m["blobs"].append({"id": r["id"], "kind": r["kind"], "slot": r.get("slot"), "size": r["size"], "data": "data" in r})
+            k = r["kind"]
+            out({"event": "blob_share", "match": mid, "id": r["id"], "share": k if k in ("all", "team", "none") else "none"})
     elif op == "close":
         matches.pop(mid, None)
         out({"id": rid, "ok": True})

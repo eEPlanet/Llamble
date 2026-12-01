@@ -5,9 +5,15 @@
 # leaderboards, status and highlights, a crash ending the game, three crashes stopping the
 # package's server (and an admin turning it back on), idle shutdown, a second process when the
 # first is full, the pre-game world (begin, rematch) and joining a match in progress.
-# Needs LLAMBLE_GAME_GRACE_MS=4000, LLAMBLE_GAME_IDLE_S=2 and LLAMBLE_STORE_URL=http://127.0.0.1:8188
+# Then (docs section 10): a package with a referee and a dedicated server (server.dedicated),
+# teams in a real-time game (create, join, start), binary frames and streams on the gateway
+# socket (latest wins per stream, the member's limits, rt_rate, too_big, binary snaps and
+# messages, a team target, a full snap), standings, log lines for staff, the server flagging a
+# player (warn the host, then remove), no network for the process, the host's stop (ended, or
+# closed after 10 s), max_minutes, blobs the server shares, and the spectator delay for binary.
+# Needs LLAMBLE_GAME_GRACE_MS=4000, LLAMBLE_GAME_IDLE_S=2, LLAMBLE_GAME_MINUTE_MS=4000 and LLAMBLE_STORE_URL=http://127.0.0.1:8188
 # (run_all.sh sets them).
-import json, os, sys, threading, time, requests
+import base64, json, os, struct, sys, threading, time, requests
 from websocket import create_connection
 import fake_store
 
@@ -66,7 +72,7 @@ assert requests.get(B + "/api/games/servers", headers=H(W)).status_code == 403, 
 
 class Ear:
     def __init__(self, t):
-        self.t = t; self.ev = []; self.open()
+        self.t = t; self.ev = []; self.bins = []; self.open()
     def open(self):
         self.ws = create_connection(B.replace("http", "ws") + "/api/gateway?access_token=" + self.t)
         self.ws.recv()
@@ -75,7 +81,10 @@ class Ear:
     def loop(self, ws):
         while self.alive:
             try:
-                m = json.loads(ws.recv())
+                raw = ws.recv()
+                if isinstance(raw, bytes):
+                    self.bins.append((time.time(), raw)); continue
+                m = json.loads(raw)
             except Exception:
                 return
             if m.get("t") in ("GAME", "GAME_RT"):
@@ -95,9 +104,30 @@ class Ear:
             time.sleep(0.03)
         raise AssertionError(f"timed out waiting for {what}: {(self.rt() if rt else self.game())[-3:]}")
     def clear(self):
-        self.ev.clear()
+        self.ev.clear(); self.bins.clear()
+    def send_bin(self, session, payload, stream=0, reliable=False, seq=0):
+        self.ws.send_binary(bytes([1, 1 if reliable else 0, stream, 0]) + struct.pack("<II", fnv(session), seq) + payload)
+    def frames(self):
+        out = []
+        for at, b in list(self.bins):
+            out.append({"at": at, "ver": b[0], "flags": b[1], "stream": b[2], "from": b[3], "hash": struct.unpack("<I", b[4:8])[0],
+                        "tick": struct.unpack("<I", b[8:12])[0], "p": b[12:]})
+        return out
+    def wait_bin(self, pred, what, timeout=8):
+        end = time.time() + timeout
+        while time.time() < end:
+            for f in self.frames():
+                if pred(f): return f
+            time.sleep(0.03)
+        raise AssertionError(f"timed out waiting for {what}: {self.frames()[-3:]}")
     def send(self, pkg, msg):
         self.ws.send(json.dumps({"op": "game_rt", "package": pkg, "msg": msg}))
+
+def fnv(s):
+    h = 0x811c9dc5
+    for b in s.encode():
+        h = ((h ^ b) * 0x01000193) & 0xffffffff
+    return h
 
 ew, ex, ey, ez = Ear(W), Ear(X), Ear(Y), Ear(Z)
 def call(t, msg, pkg):
@@ -324,4 +354,201 @@ assert ew.wait(lambda m: m["op"] == "start", "world rematch")["session"] == WS, 
 snap(ew, lambda m: m["d"]["phase"] == "play", "playing again")
 for t in (W, Y, Z): call(t, {"op": "leave"}, WORLD)
 until(lambda: not any(x["matches"] for x in servers(WORLD)), "world closed with the lobby")
+
+# ==== section 10: one package with a referee (server) and a dedicated server (server.dedicated)
+MUD, TIMED = "rt.mud", "rt.timed"
+mm = manifest(MUD)
+race = mm["games"][0]
+race.update({"slots": {"min": 1, "max": 8}, "competitive": False, "voice": {"in_game": "team"},
+             "teams": {"size": {"min": 1, "max": 2}, "count": {"min": 2, "max": 4},
+                       "roles": [{"id": "driver", "name": "Driver", "required": True, "bot": True}, {"id": "codriver", "name": "Co-driver"}]}})
+mm["games"].append({"id": "rally", "name": "Rally", "slots": {"min": 1, "max": 2}, "kids_ok": True, "options": [], "server": "referee"})
+ded = mm["server"]; ded.pop("type")
+ded.update({"rt": {"input_hz": 60, "snap_hz": 60}, "warm": "on_start", "want_data": True})
+mm["server"] = {"type": "native", "protocol": "referee-jsonl/1", "builds": {"linux-x64": "server/linux/ref"}, "dedicated": ded}
+F2 = dict(FILES, **{"server/linux/ref": open(os.path.join(HERE, "fake_referee.py"), "rb").read()})
+ok(requests.post(B + "/api/games/packages", headers=H(A), data=fake_store.signed_package(mm, F2)))
+tm = manifest(TIMED, warm="on_start"); tm["server"]["max_minutes"] = 1
+ok(requests.post(B + "/api/games/packages", headers=H(A), data=fake_store.signed_package(tm, FILES)))
+pk = next(p for p in servers()["packages"] if p["id"] == MUD)
+assert pk["referee"] and pk["dedicated"], pk
+# the referee game still runs on the referee
+call(W, {"op": "host", "game": "rally"}, MUD)
+ew.wait(lambda m: m["op"] == "lobby" and m["lobby"]["game"] == "rally", "rally lobby")
+assert call(W, {"op": "start"}, MUD)["ok"]
+assert ew.wait(lambda m: m["op"] == "view", "a referee view")["view"]["game"] == "ttt"
+call(W, {"op": "leave"}, MUD)
+
+# ---- teams in a real-time game: create, join and start carry them
+for e in (ew, ex, ey, ez): e.clear()
+call(W, {"op": "host", "game": "race"}, MUD)
+ML = ew.wait(lambda m: m["op"] == "lobby" and m["lobby"]["game"] == "race", "race lobby")["lobby"]
+assert ML["settings"]["team_voice"] is True and ML["voice"]["in_game"] == "team"
+ML = ML["id"]
+call(X, {"op": "join", "id": ML}, MUD); call(X, {"op": "ready", "on": True}, MUD)
+ex.wait(lambda m: m["op"] == "lobby" and len(m["lobby"]["members"]) == 2, "x in the race lobby")
+r = call(W, {"op": "start"}, MUD)
+assert r["code"] == "not_enough", "two teams at least"
+call(Y, {"op": "join", "id": ML}, MUD)
+assert call(Y, {"op": "pick_team", "team": 1, "role": "driver"}, MUD)["ok"]
+call(Y, {"op": "ready", "on": True}, MUD)
+call(Z, {"op": "join", "id": ML, "spectate": True}, MUD)
+ez.wait(lambda m: m["op"] == "lobby" and any(x["user"] == ZID and x["spectator"] for x in m["lobby"]["members"]), "z watches the race")
+for e in (ew, ex, ey, ez): e.clear()
+assert call(W, {"op": "start"}, MUD)["ok"]
+st = ex.wait(lambda m: m["op"] == "start", "x race start")
+MS = st["session"]
+assert st["team"] == 0 and st["role"] == "codriver" and [(t["user"], t["role"]) for t in st["teammates"]] == [(WID, "driver")], st
+assert st["rt"] == {"input_hz": 60, "snap_hz": 60}
+assert ey.wait(lambda m: m["op"] == "start", "y")["teammates"] == []
+snap(ew, lambda m: m["full"], "w race snap"); snap(ex, lambda m: m["full"], "x"); snap(ey, lambda m: m["full"], "y")
+info = ask(ex, MUD, MS, {"info": True}, lambda d: "create" in d, "x race info")
+assert info["create"]["teams"] == [{"index": 0, "slots": [0, 1]}, {"index": 1, "slots": [2]}], info["create"]
+assert [(x["slot"], x["team"], x["role"]) for x in info["create"]["slots"]] == [(0, 0, "driver"), (1, 0, "codriver"), (2, 1, "driver")]
+assert info["teams"][-1] == [0, "codriver"], info["teams"]
+
+# ---- binary frames: latest wins per stream, at most 60 a second (plus a short burst) in all
+t0 = time.time(); n = 0
+while time.time() - t0 < 1.0:
+    for stream in (0, 1):
+        ex.send_bin(MS, b"s%d:%d" % (stream, n), stream=stream, seq=n)
+    n += 1
+    time.sleep(0.008)
+time.sleep(0.3)
+ex.send_bin(MS, b"ask", reliable=True)
+f = ex.wait_bin(lambda f: f["flags"] & 1 and f["p"].startswith(b"{"), "binary answer")
+got = json.loads(f["p"])
+total = sum(len(v) for v in got["bin"].values())
+assert 2 * n > 150 and total <= 75, (n, total)
+for stream in ("0", "1"):
+    assert got["last"][stream] == "s%s:%d" % (stream, n - 1), ("latest wins", got["last"])
+    assert got["bin"][stream] == sorted(got["bin"][stream]), "in order"
+assert f["hash"] == fnv(MS) and f["from"] == 255 and f["ver"] == 1
+assert not any(m["op"] == "error" and m["code"] == "rate_limited" for m in ex.rt()), "two streams at 60 a second isn't abuse"
+# reliable: 10 a second, then rt_rate; a binary payload over 1200 bytes is too_big
+time.sleep(1.1)
+for i in range(15):
+    ex.send_bin(MS, b"noop", reliable=True)
+assert ex.wait(lambda m: m["op"] == "error" and m["code"] == "rt_rate", "rt_rate", rt=True)
+time.sleep(1.1)
+ex.send_bin(MS, b"x" * 1300, reliable=True)
+assert ex.wait(lambda m: m["op"] == "error" and m["code"] == "too_big", "too_big", rt=True)
+# a frame for another session is ignored
+ex.send_bin("not-this-one", b"echo:stale", reliable=True, stream=5)
+# binary snaps on stream 2: players and spectators get their own
+ew.send_bin(MS, b"snaps", reliable=True)
+fw = ew.wait_bin(lambda f: f["stream"] == 2 and f["p"].startswith(b"P"), "binary snap")
+assert fw["flags"] == 0 and fw["from"] == 255 and fw["hash"] == fnv(MS) and fw["tick"] > 0
+assert ez.wait_bin(lambda f: f["stream"] == 2, "spectator binary snap")["p"].startswith(b"S")
+time.sleep(0.3)
+assert not any(f["p"].startswith(b"S") for f in ew.frames()) and not any(f["p"].startswith(b"P") for f in ez.frames())
+# messages: reliable, from the sender's slot, on the sender's stream; to a team
+ex.send_bin(MS, b"echo:hi", reliable=True, stream=5)
+for e in (ew, ex, ey, ez):
+    fe = e.wait_bin(lambda f: f["p"] == b"echo:hi", "echo")
+    assert fe["flags"] == 1 and fe["from"] == 1 and fe["stream"] == 5, fe
+assert not any(f["p"] == b"echo:stale" for f in ew.frames())
+ex.send_bin(MS, b"team", reliable=True)
+ew.wait_bin(lambda f: f["p"] == b"team-hello", "teammate hears the team")
+time.sleep(0.3)
+assert not any(f["p"] == b"team-hello" for f in ey.frames()), "the other team doesn't"
+ew.send_bin(MS, b"full", reliable=True)
+ff = ew.wait_bin(lambda f: f["p"] == b"FULL", "full binary snap")
+assert ff["flags"] == 2 and ff["stream"] == 1 and ff["tick"] == 77
+ew.send_bin(MS, b"big", reliable=True)
+ew.wait_bin(lambda f: f["p"] == b"after_big", "after big")
+assert not any(len(f["p"]) >= 20000 for f in ew.frames())
+assert any("over the 16 KB cap" in l for x in servers(MUD) for l in x["stderr"])
+
+# ---- standings (at most one a second), log lines for staff
+ew.send_bin(MS, b"standings", reliable=True)
+sd = ez.wait(lambda m: m["op"] == "standings", "standings")
+assert sd["session"] == MS and sd["rows"][0] == {"team": 0, "pos": 1, "time_ms": 312004, "name": "x" * 40}, sd
+time.sleep(0.5)
+assert len([m for m in ew.game() if m["op"] == "standings"]) == 1, "one a second"
+ew.send_bin(MS, b"log:the race is on", reliable=True)
+until(lambda: any(l["text"] == "the race is on" and l["level"] == "warn" and l["match"] == MS for l in ok(requests.get(f"{B}/api/games/servers/{MUD}/logs", headers=H(A)))["lines"]), "a log line")
+assert requests.get(f"{B}/api/games/servers/{MUD}/logs", headers=H(W)).status_code == 403
+
+# ---- blobs the game's server shares (by kind here), with their bytes (want_data)
+def put(t, kind, data):
+    return call(t, {"op": "blob_put", "session": MS, "kind": kind, "data": base64.b64encode(data).decode()}, MUD)
+for e in (ew, ex, ey, ez): e.ev.clear()
+assert put(W, "team", b"pace notes")["ok"]
+bt = ex.wait(lambda m: m["op"] == "blob" and m["share"] == "team", "teammate's blob")
+time.sleep(0.3)
+assert not any(m["op"] == "blob" for m in ey.game()), "not the other team"
+assert call(Y, {"op": "blob_get", "id": bt["id"]}, MUD)["code"] == "not_allowed"
+call(X, {"op": "blob_get", "id": bt["id"]}, MUD)
+assert base64.b64decode(ex.wait(lambda m: m["op"] == "blob_data", "read")["data"]) == b"pace notes"
+assert put(Y, "all", b"ghost")["ok"]
+ez.wait(lambda m: m["op"] == "blob" and m["kind"] == "all", "spectators too")
+info = ask(ew, MUD, MS, {"info": True}, lambda d: d.get("blobs") and len(d["blobs"]) == 2, "server heard")
+assert [(b["kind"], b["slot"], b["data"]) for b in info["blobs"]] == [("team", 0, True), ("all", 2, True)], info["blobs"]
+
+# ---- no network for the game's server when this system allows it
+sv = servers()
+assert "network_blocked" in sv and all("network_blocked" in x for x in sv["servers"])
+blocked = servers(MUD)[0]["network_blocked"]
+ew.send_bin(MS, b"net", reliable=True)
+nf = ew.wait_bin(lambda f: f["p"].startswith(b"net:"), "net answer")
+assert nf["p"] == (b"net:blocked" if blocked else b"net:open"), (nf["p"], blocked)
+print("network blocked here:", blocked)
+
+# ---- the server flags a player: the host hears the first time, the second time they're out
+ey.send_bin(MS, b"kick", reliable=True)
+nt = ew.wait(lambda m: m["op"] == "notice" and m["code"] == "server_flag", "host warned")
+assert nt["user"] == YID and "impossible_speed" in nt["text"]
+time.sleep(0.3)
+assert not any(m["op"] == "kicked" for m in ey.game())
+ey.send_bin(MS, b"kick", reliable=True)
+assert "impossible_speed" in ey.wait(lambda m: m["op"] == "kicked", "removed")["reason"]
+
+# ---- the host's stop: the server ends it; one that doesn't is closed 10 s later
+assert call(X, {"op": "stop"}, MUD)["code"] == "not_host"
+assert call(W, {"op": "stop"}, MUD)["ok"]
+en = ex.wait(lambda m: m["op"] == "ended", "stopped")
+assert en["outcome"]["reason"] == "stopped" and en["outcome"]["by"].startswith("c") and WID not in en["outcome"]["by"], en
+call(Y, {"op": "join", "id": ML}, MUD)
+call(Y, {"op": "pick_team", "team": 1, "role": "driver"}, MUD)
+for t in (X, Y): call(t, {"op": "ready", "on": True}, MUD)
+for e in (ew, ex, ey, ez): e.clear()
+assert call(W, {"op": "rematch"}, MUD)["ok"]
+MS2 = ew.wait(lambda m: m["op"] == "start", "rematch")["session"]
+snap(ew, lambda m: m["full"] and m["session"] == MS2, "rematch snap")
+ew.send_bin(MS2, b"ignore_stop", reliable=True)
+time.sleep(0.3)
+t0 = time.time()
+assert call(W, {"op": "stop"}, MUD)["ok"]
+ew.wait(lambda m: m["op"] == "notice" and m["code"] == "stopping", "told it's stopping")
+en = ew.wait(lambda m: m["op"] == "ended", "closed after 10 s", timeout=14)
+assert en["outcome"] == {"aborted": "stopped"} and time.time() - t0 >= 9.5, (en, time.time() - t0)
+assert call(W, {"op": "stop"}, MUD)["code"] == "not_playing"
+
+# ---- spectators get binary frames after the delay too
+call(W, {"op": "set_setting", "key": "delay_s", "value": 30}, MUD)
+for t in (X, Y): call(t, {"op": "ready", "on": True}, MUD)
+assert call(W, {"op": "rematch"}, MUD)["ok"]
+MS3 = ew.wait(lambda m: m["op"] == "start" and m["session"] not in (MS, MS2), "third race")["session"]
+snap(ew, lambda m: m["full"] and m["session"] == MS3, "third race snap")
+for e in (ew, ez): e.clear()
+t0 = time.time()
+ew.send_bin(MS3, b"snaps", reliable=True)
+ew.wait_bin(lambda f: f["stream"] == 2, "player binary snap now")
+time.sleep(2)
+assert not ez.frames(), "spectators wait"
+late = ez.wait_bin(lambda f: f["stream"] == 2, "delayed binary snap", timeout=40)
+assert late["at"] - t0 >= 29 and late["p"].startswith(b"S"), late["at"] - t0
+for t in (W, X, Y, Z): call(t, {"op": "leave"}, MUD)
+
+# ---- max_minutes: stop at the limit (LLAMBLE_GAME_MINUTE_MS shortens a minute here)
+if True:
+    ew.clear()
+    call(W, {"op": "host", "game": "race"}, TIMED)
+    ew.wait(lambda m: m["op"] == "lobby" and m["lobby"]["package"] == TIMED, "timed lobby")
+    t0 = time.time()
+    assert call(W, {"op": "start"}, TIMED)["ok"]
+    en = ew.wait(lambda m: m["op"] == "ended", "time's up", timeout=20)
+    assert en["outcome"]["reason"] == "stopped" and en["outcome"]["by"] is None and time.time() - t0 < 15, en
+    call(W, {"op": "leave"}, TIMED)
 print("ok")

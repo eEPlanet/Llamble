@@ -30,6 +30,8 @@ pub struct Referee {
     tables: std::sync::Mutex<std::collections::HashSet<String>>,
     last_used: std::sync::atomic::AtomicI64,
     idle_s: i64,
+    /// started with no network
+    netns: bool,
 }
 
 /// package key ("id@version") -> running referee
@@ -71,14 +73,17 @@ pub async fn get(state: &Shared, id: &str, version: &str) -> Result<Arc<Referee>
     if !bin.starts_with(dir.join("files")) || !bin.exists() {
         return Err("the game's referee is missing".into());
     }
-    let mut cmd = tokio::process::Command::new(&bin);
-    cmd.env_clear()
-        .current_dir(&dir)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
-    let mut child = cmd.spawn().map_err(|e| format!("couldn't start the referee: {e}"))?;
+    let make = || {
+        let mut cmd = tokio::process::Command::new(&bin);
+        cmd.env_clear()
+            .current_dir(&dir)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        cmd
+    };
+    let (mut child, netns) = super::rt::spawn_isolated(make).map_err(|e| format!("couldn't start the referee: {e}"))?;
     let stdin = child.stdin.take().ok_or("no stdin")?;
     let stdout = child.stdout.take().ok_or("no stdout")?;
     let pending: Arc<std::sync::Mutex<HashMap<u64, oneshot::Sender<Value>>>> = Default::default();
@@ -86,7 +91,8 @@ pub async fn get(state: &Shared, id: &str, version: &str) -> Result<Arc<Referee>
     let pid = child.id();
     let r = Arc::new(Referee {
         stdin: Mutex::new(stdin), pending: pending.clone(), next: AtomicU64::new(1), _child: Mutex::new(child), alive: alive.clone(), pid,
-        tables: Default::default(), last_used: std::sync::atomic::AtomicI64::new(crate::error::now_ms()), idle_s: super::rt::idle_s(&manifest),
+        tables: Default::default(), last_used: std::sync::atomic::AtomicI64::new(crate::error::now_ms()), idle_s: super::rt::idle_s(&manifest["server"]),
+        netns,
     });
     RUNNING.insert(k.clone(), r.clone());
     let pkg = (id.to_string(), version.to_string());
@@ -170,13 +176,13 @@ pub fn stop_package(id: &str) {
 }
 
 /// Running referees, for admins: (package, version, pid, open tables).
-pub fn running() -> Vec<(String, String, Option<u32>, usize)> {
+pub fn running() -> Vec<(String, String, Option<u32>, usize, bool)> {
     RUNNING
         .iter()
         .filter(|r| r.alive.load(Ordering::Relaxed))
         .map(|r| {
             let (id, v) = r.key().rsplit_once('@').unwrap_or((r.key(), ""));
-            (id.to_string(), v.to_string(), r.pid, r.tables.lock().unwrap().len())
+            (id.to_string(), v.to_string(), r.pid, r.tables.lock().unwrap().len(), r.netns)
         })
         .collect()
 }

@@ -10,6 +10,12 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 async fn mint_livekit_token(state: &Shared, room: &str, identity: &str, name: &str, sources: &[&str]) -> ApiResult<String> {
+    mint_token_ttl(state, room, identity, name, sources, 6 * 3600).await
+}
+
+/// A voice server token good for `ttl_s` seconds (to join; the voice server refreshes it while
+/// connected). Game voice rooms use short ones, so an old token can't get anyone back in.
+pub async fn mint_token_ttl(state: &Shared, room: &str, identity: &str, name: &str, sources: &[&str], ttl_s: i64) -> ApiResult<String> {
     let (key, secret) = crate::voice_server::credentials(state).await.ok_or_else(|| AppError::bad("voice not configured"))?;
     let now = chrono_now();
     let claims = json!({
@@ -17,7 +23,7 @@ async fn mint_livekit_token(state: &Shared, room: &str, identity: &str, name: &s
         "sub": identity,
         "name": name,
         "nbf": now - 10,
-        "exp": now + 6 * 3600,
+        "exp": now + ttl_s,
         "video": {
             "room": room,
             "roomJoin": true,
@@ -129,6 +135,7 @@ pub async fn join(State(state): State<Shared>, auth: AuthUser, Path(cid): Path<S
     }
     let user = get_user(&state.db, &auth.id).await?;
     let token = mint_livekit_token(&state, &cid, &auth.id, &user.display_name, &sources).await?;
+    JOINED.insert(auth.id.clone(), (cid.clone(), sources.iter().map(|s| s.to_string()).collect()));
 
     // moving between channels: announce leave from the old one
     if let Some(old) = state.hub.voice.get(&auth.id).map(|v| v.channel_id.clone()) {
@@ -549,15 +556,51 @@ pub async fn lock(State(state): State<Shared>, auth: AuthUser, Path(cid): Path<S
     Ok(Json(serde_json::to_value(&ch).unwrap()))
 }
 
+/// What each person could send when they joined their call: (room, sources). Team voice turns
+/// a player's call off for a game and gives this back afterwards.
+pub static JOINED: once_cell::sync::Lazy<dashmap::DashMap<String, (String, Vec<String>)>> = once_cell::sync::Lazy::new(Default::default);
+
 /// Change what someone in a room may send, live (e.g. give a held Watch Party guest their mic).
 pub async fn set_sources(state: &Shared, room: &str, identity: &str, sources: &[&str]) -> bool {
-    let Some((key, secret)) = crate::voice_server::credentials(state).await else { return false };
-    let now = chrono_now();
-    let claims = json!({ "iss": key, "nbf": now - 10, "exp": now + 60, "video": { "room": room, "roomAdmin": true } });
-    let Ok(token) = jsonwebtoken::encode(&jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256), &claims, &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes())) else { return false };
-    let url = format!("{}/twirp/livekit.RoomService/UpdateParticipant", crate::voice_server::internal_url(state).await);
     let srcs: Vec<String> = sources.iter().map(|s| s.to_uppercase()).collect();
-    let body = json!({ "room": room, "identity": identity, "permission": { "canSubscribe": true, "canPublish": !srcs.is_empty(), "canPublishData": true, "canPublishSources": srcs } });
+    update_permission(state, room, identity, json!({ "canSubscribe": true, "canPublish": !srcs.is_empty(), "canPublishData": true, "canPublishSources": srcs })).await
+}
+
+/// An admin token for one room (the voice server's room service).
+async fn admin_token(state: &Shared, room: &str) -> Option<String> {
+    let (key, secret) = crate::voice_server::credentials(state).await?;
+    let now = chrono_now();
+    let claims = json!({ "iss": key, "nbf": now - 10, "exp": now + 60, "video": { "room": room, "roomAdmin": true, "roomList": true } });
+    jsonwebtoken::encode(&jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256), &claims, &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes())).ok()
+}
+
+/// Take someone out of a voice server room (game voice: they're no longer allowed in it).
+pub async fn remove_participant(state: &Shared, room: &str, identity: &str) -> bool {
+    let Some(token) = admin_token(state, room).await else { return false };
+    let url = format!("{}/twirp/livekit.RoomService/RemoveParticipant", crate::voice_server::internal_url(state).await);
+    matches!(reqwest::Client::new().post(url).bearer_auth(token).json(&json!({ "room": room, "identity": identity })).timeout(std::time::Duration::from_secs(5)).send().await, Ok(r) if r.status().is_success())
+}
+
+/// Everyone in a voice server room, as the voice server describes them (identity, permission).
+pub async fn room_participants(state: &Shared, room: &str) -> Option<Vec<Value>> {
+    let token = admin_token(state, room).await?;
+    let url = format!("{}/twirp/livekit.RoomService/ListParticipants", crate::voice_server::internal_url(state).await);
+    let r = reqwest::Client::new().post(url).bearer_auth(token).json(&json!({ "room": room })).timeout(std::time::Duration::from_secs(5)).send().await.ok()?;
+    if r.status() == reqwest::StatusCode::NOT_FOUND {
+        return Some(vec![]);
+    }
+    if !r.status().is_success() {
+        return None;
+    }
+    let v: Value = r.json().await.ok()?;
+    Some(v["participants"].as_array().cloned().unwrap_or_default())
+}
+
+/// Set someone's permission in a room, live (what they may receive and send).
+pub async fn update_permission(state: &Shared, room: &str, identity: &str, permission: Value) -> bool {
+    let Some(token) = admin_token(state, room).await else { return false };
+    let url = format!("{}/twirp/livekit.RoomService/UpdateParticipant", crate::voice_server::internal_url(state).await);
+    let body = json!({ "room": room, "identity": identity, "permission": permission });
     match reqwest::Client::new().post(url).bearer_auth(token).json(&body).timeout(std::time::Duration::from_secs(5)).send().await {
         Ok(r) if r.status().is_success() => true,
         Ok(r) => {

@@ -4,6 +4,9 @@
 # Bots play the first empty cell. Views: every seat sees the same board; "legal" only for
 # the seat to move (like real referees hide what isn't yours). Finished games carry per-player
 # stats (marks, xp, fastest_win) and unlock "three_in_a_row" for a winner by three in a row.
+# Teams: create's "teams" and "roles" show in every view's state (so tests can see them).
+# Blobs: {"op": "blob"} answers share = the blob's kind when it's "all", "team" or "none"
+# ("none" otherwise); the views list the blobs it heard about (and whether it got the bytes).
 import json, sys, threading, time
 
 tables = {}
@@ -44,6 +47,10 @@ def view(t, seat):
     o = outcome(t)
     to_act = [] if o else [t["turn"]]
     st = {"cells": t["cells"], "turn": t["turn"]}
+    if t.get("teams") is not None:
+        st["teams"] = t["teams"]; st["roles"] = t["roles"]
+    if t.get("blobs"):
+        st["blobs"] = t["blobs"]
     if seat is not None and seat in to_act:
         st["legal"] = [i for i, x in enumerate(t["cells"]) if x is None]
     return {"protocol": 1, "game": "ttt", "seat": seat, "seats": 2, "to_act": to_act, "moves": t["moves"], "outcome": o, "state": st}
@@ -85,7 +92,7 @@ for line in sys.stdin:
             out({"id": rid, "ok": True, "protocol": 1, "games": ["ttt"], "tables": len(tables)})
         elif op == "create":
             t = {"cells": [None] * 9, "turn": 0, "moves": 0, "bots": {k: v for k, v in (m.get("bots") or {}).items()},
-                 "options": m.get("options") or {}, "since": time.time()}
+                 "options": m.get("options") or {}, "since": time.time(), "teams": m.get("teams"), "roles": m.get("roles")}
             made = []; play_bots(t, made); t["made"] = made
             tables[m["table"]] = t
             out(resp(t, rid, m.get("with_views")))
@@ -109,6 +116,11 @@ for line in sys.stdin:
         elif op == "view":
             t = tables[m["table"]]
             out({"id": rid, "ok": True, "view": view(t, m.get("seat"))})
+        elif op == "blob":
+            t = tables[m["table"]]
+            t.setdefault("blobs", []).append({"id": m["id"], "seat": m["seat"], "kind": m["kind"], "size": m["size"], "sha256": m["sha256"], "data": "data" in m})
+            k = m["kind"]
+            out({"id": rid, "ok": True, "share": k if k in ("all", "team", "none") else "none"})
         elif op == "close":
             tables.pop(m["table"], None); out({"id": rid, "ok": True})
         else:
