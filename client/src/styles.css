@@ -1419,7 +1419,7 @@ body.pop-body > .pop { height: 100vh; }
 .call-screen.dial.video .call-card { pointer-events: none; }
 .call-screen.dial.video .call-card > * { pointer-events: auto; }
 .call-screen.dial.bare .call-card > * { pointer-events: none; }
-.dial-mode { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; background: none; padding: 0; max-width: 70%; cursor: default; }
+.dial-mode { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; background: none; padding: 0; max-width: 70%; cursor: default; overflow: visible; border-radius: 0; }
 .dial-seg { display: flex; background: rgba(0, 0, 0, 0.6); border-radius: 999px; padding: 3px; }
 .dial-seg button { border: 0; background: none; color: #fff; padding: 7px 14px; border-radius: 999px; font-size: 14px; cursor: pointer; }
 .dial-seg button.on { background: #fff; color: #000; font-weight: 600; }
@@ -2035,3 +2035,14 @@ table.standings td { padding: 3px 6px; border-top: 1px solid rgba(255,255,255,.0
 .ask-ov-wrap { position: fixed; top: 24px; left: 50%; transform: translateX(-50%); z-index: 100; pointer-events: auto; }
 .ask-ov { background: var(--bg-1, #192233); color: var(--text, #fff); border-radius: 14px; padding: 14px 16px; box-shadow: 0 8px 30px rgba(0,0,0,.55); max-width: 440px; display: flex; flex-direction: column; gap: 10px; }
 .ask-ov-btns { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* a DM's or party's game button: a dot while one of its lobbies is going */
+.chat-game-btn { position: relative; }
+.game-dot { position: absolute; top: 4px; right: 4px; width: 8px; height: 8px; border-radius: 50%; background: var(--brand, #8ad13c); }
+.game-launcher { max-width: 460px; display: flex; flex-direction: column; gap: 8px; }
+.game-launcher h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 4px; }
+.launcher-games { display: flex; flex-direction: column; max-height: 40vh; overflow: auto; }
+.my-filters { flex-wrap: wrap; }
+
+
+.launcher-games .menu-item { display: flex; align-items: center; gap: 6px; justify-content: flex-start; text-align: left; padding: 8px 10px; }

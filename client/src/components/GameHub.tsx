@@ -7,7 +7,7 @@ import { api, session } from "../api";
 import { useStore } from "../store";
 import { openModal, toast } from "../ui";
 import {
-  call, canPlay, closeGame, gameName, hostLobby, hubPackage, joinLobby, leaveLobby, lobbiesFrom, loadGames, openGame, openGameHub, pkg, RATINGS, ratingName, reportGameArea, setFrameWindow, setGameFullscreen,
+  askToJoin, call, canPlay, closeGame, gameName, hostLobby, hubPackage, joinLobby, leaveLobby, lobbiesFrom, lobbyFilters, loadGames, myCall, openGame, openGameHub, openLauncher, passesFilters, pkg, RATINGS, ratingName, setLobbyFilters, reportGameArea, setFrameWindow, setGameFullscreen,
   showFrame, shownHubs, startFromSheet, startLobby, useGames, type GameInfo, type GamePackage, type GameStatus, type JoinRule, type Lobby, type LobbyListing, type LobbyMember, type LobbyOrigin, type Tournament,
 } from "../gamehub";
 import { answerAsk, askButtons, askText, useAsks } from "../gameask";
@@ -51,6 +51,7 @@ export function joinText(join: JoinRule, origin?: LobbyOrigin | null): string {
   if (join === "open") return "Open to everyone";
   if (join === "server") return "Anyone in this server";
   if (join === "call") return origin?.kind === "voice_room" ? "Only this voice room" : "Only people in this call";
+  if (join === "members") return origin?.kind === "party" ? "Only this party's members" : "Only the people in this chat";
   return "Invite only";
 }
 
@@ -58,8 +59,9 @@ export function joinText(join: JoinRule, origin?: LobbyOrigin | null): string {
 export function originText(o?: LobbyOrigin | null): string {
   if (!o) return "";
   if (o.kind === "voice_room") return `Started in 🔊 ${o.name ?? "a voice room"}`;
-  if (o.kind === "party") return `Started in the party call${o.name ? " " + o.name : ""}`;
-  if (o.kind === "dm") return "Started in a call";
+  if (o.kind === "private") return "";
+  if (o.kind === "party") return `Started in the party ${o.name ?? ""}`.trim();
+  if (o.kind === "dm") return "Started in a DM";
   return o.guild && o.name ? `Started in ${o.name}` : "";
 }
 
@@ -159,18 +161,22 @@ export function GameHubView({ scope }: { scope: string }) {
   const list = useGames((s) => s.lists[id] ?? NO_LOBBIES);
   const [game, setGame] = useState<string>("");
   const [filters, setFilters] = useState<Record<string, string>>({});
+  const [mine, setMine] = useState(lobbyFilters());
+  const setMineF = (f: Partial<typeof mine>) => (setLobbyFilters(f), setMine({ ...mine, ...f }));
   useEffect(() => {
     if (!p) loadGames();
-    call(id, { op: "list_lobbies", filters: {} });
-    const t = setInterval(() => call(id, { op: "list_lobbies", filters: {} }), 15000);
+    const ask = () => call(id, { op: "list_lobbies", filters: { adult: mine.adult } });
+    ask();
+    const t = setInterval(ask, 15000);
     return () => clearInterval(t);
-  }, [id]);
+  }, [id, mine.adult]);
   if (!p) return <div className="games-page muted">Loading…</div>;
   const g = game || p.games[0]?.id || "";
   const gi = p.games.find((x) => x.id === g);
   // the game's options only as filters for the list (the game's own lobby sets them)
   const filterable = (gi?.options ?? []).filter((o) => o.type === "choice" || o.type === "bool");
-  const shown = list.filter((l) => l.game !== g || filterable.every((o) => !(o.key in filters) || JSON.stringify(l.options?.[o.key] ?? null) === filters[o.key]));
+  const shown = list.filter((l) => passesFilters(l, mine) && (l.game !== g || filterable.every((o) => !(o.key in filters) || JSON.stringify(l.options?.[o.key] ?? null) === filters[o.key])));
+  const genres = [...new Set(p.games.flatMap((x) => x.genres ?? []))];
   return (
     <div className="games-page">
       <h1>
@@ -202,6 +208,7 @@ export function GameHubView({ scope }: { scope: string }) {
             </button>
           </div>
           <h3>Lobbies</h3>
+          <LobbyFiltersBar f={mine} set={setMineF} genres={genres} />
           {filterable.length > 0 && (
             <div className="lobby-filters">
               {filterable.map((o) => (
@@ -219,7 +226,7 @@ export function GameHubView({ scope }: { scope: string }) {
               ))}
             </div>
           )}
-          {shown.length === 0 && <p className="muted">No open lobbies right now. Host one and invite people.</p>}
+          {shown.length === 0 && <p className="muted">No lobbies right now{list.length ? " that match your filters" : ""}. Host one and invite people.</p>}
           {shown.map((l) => (
             <LobbyRow key={l.id} l={l} p={p} />
           ))}
@@ -239,6 +246,7 @@ function LobbyRow({ l, p }: { l: LobbyListing; p: GamePackage }) {
       <div className="grow">
         <div>
           {l.host_name}'s {gameName(p.id, l.game)}
+          {l.rating && <span className="game-rating">{ratingName(l.rating)}</span>}
           {l.status?.line ? <span className="muted"> · {l.status.line}</span> : null}
         </div>
         <div className="muted small">
@@ -264,6 +272,51 @@ function LobbyRow({ l, p }: { l: LobbyListing; p: GamePackage }) {
           Watch
         </button>
       )}
+      {!canJoin && !canWatch && l.can_ask && (
+        <button className="btn secondary" onClick={() => askToJoin(p.id, l.id, l.host_name)} title="Its host gets Let in / No">
+          Ask to join
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** Your own filters for lobby lists (kept on this device). */
+function LobbyFiltersBar({ f, set, genres }: { f: ReturnType<typeof lobbyFilters>; set: (f: Partial<ReturnType<typeof lobbyFilters>>) => void; genres: string[] }) {
+  return (
+    <div className="lobby-filters my-filters">
+      <label>
+        Ratings up to
+        <select value={f.maxRating} onChange={(e) => set({ maxRating: e.target.value })}>
+          {RATINGS.map(([k, v]) => (
+            <option key={k} value={k}>
+              {v}
+            </option>
+          ))}
+        </select>
+      </label>
+      {genres.length > 0 && (
+        <label>
+          Type
+          <select value={f.genre} onChange={(e) => set({ genre: e.target.value })}>
+            <option value="">Any</option>
+            {genres.map((x) => (
+              <option key={x} value={x}>
+                {x[0].toUpperCase() + x.slice(1)}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      <label className="check-row">
+        <input type="checkbox" checked={f.mine} onChange={(e) => set({ mine: e.target.checked })} /> Only my servers and parties
+      </label>
+      <label className="check-row">
+        <input type="checkbox" checked={f.notFull} onChange={(e) => set({ notFull: e.target.checked })} /> Not full
+      </label>
+      <label className="check-row" title="Adults only games are hidden unless you turn them on">
+        <input type="checkbox" checked={f.adult} onChange={(e) => set({ adult: e.target.checked })} /> Show Adults only games
+      </label>
     </div>
   );
 }
@@ -1289,6 +1342,7 @@ export function StartLobbySheet() {
   if (!st) return null;
   const set = (p: Partial<NonNullable<typeof st>>) => useGames.setState({ starting: { ...st, ...p } });
   const others = (ch?.recipients?.length ?? 0) > 1 || ch?.kind === "party";
+  const inCall = myCall() === st.channel;
   return (
     <div className="modal-backdrop" onClick={() => useGames.setState({ starting: null })}>
       <div className="modal start-lobby" onClick={(e) => e.stopPropagation()}>
@@ -1296,11 +1350,11 @@ export function StartLobbySheet() {
         <label className="check-row">
           <input type="checkbox" checked={st.bring} onChange={(e) => set({ bring: e.target.checked })} />
           <span>
-            Bring everyone from this call
+            {inCall ? "Bring everyone from this call" : ch?.kind === "party" ? "Ask everyone in this party to join" : "Ask them to join"}
             <div className="muted small">{others ? "Each of them is asked first." : "They're asked first."}</div>
           </span>
         </label>
-        <div className="radio-col">
+        {inCall && <div className="radio-col">
           <label className="check-row">
             <input type="radio" name="start-voice" checked={st.voice === "keep"} onChange={() => set({ voice: "keep" })} />
             <span>Keep our call</span>
@@ -1312,7 +1366,7 @@ export function StartLobbySheet() {
               <div className="muted small">Everyone in the call is asked first.</div>
             </span>
           </label>
-        </div>
+        </div>}
         <div className="modal-foot">
           <button className="btn secondary" onClick={() => useGames.setState({ starting: null })}>
             Cancel
@@ -1371,7 +1425,7 @@ export function RoomLobbies({ channelId }: { channelId: string }) {
       live = false;
     };
   }, [channelId, bump, mine, enabled]);
-  const shown = list.filter((l) => !l.mine && l.id !== mine && (l.can_join || l.can_watch));
+  const shown = list.filter((l) => !l.mine && l.id !== mine && (l.can_join || l.can_watch || l.can_ask));
   if (!shown.length) return <MoveCallToLobby channelId={channelId} />;
   return (
     <div className="room-lobbies">
@@ -1395,9 +1449,144 @@ export function RoomLobbies({ channelId }: { channelId: string }) {
                 Watch
               </button>
             )}
+            {!l.can_join && !l.can_watch && l.can_ask && (
+              <button className="btn small secondary" onClick={() => askToJoin(pid, l.id, l.host_name)}>
+                Ask to join
+              </button>
+            )}
           </div>
         );
       })}
+    </div>
+  );
+}
+
+/** A DM's or party's game button (its chat header, and its call screen): opens its launcher.
+ *  A dot shows while one of its lobbies is going. */
+export function ChatGameButton({ channelId, big }: { channelId: string; big?: boolean }) {
+  const { enabled, packages } = useGames();
+  const bump = useGames((s) => s.roomLobbies);
+  const [going, setGoing] = useState(0);
+  useEffect(() => {
+    if (!packages.length) loadGames();
+  }, []);
+  useEffect(() => {
+    if (!enabled) return;
+    let live = true;
+    lobbiesFrom(channelId).then((l) => live && setGoing(l.length));
+    const t = setInterval(() => lobbiesFrom(channelId).then((l) => live && setGoing(l.length)), 30000);
+    return () => {
+      live = false;
+      clearInterval(t);
+    };
+  }, [channelId, bump, enabled]);
+  if (!enabled || !packages.some(canPlay)) return null;
+  if (big)
+    return (
+      <button className="dial-btn chat-game-btn" onClick={() => openLauncher(channelId)}>
+        <Icon name="gamepad" size={26} />
+        {going > 0 && <span className="game-dot" />}
+        <span>Game</span>
+      </button>
+    );
+  return (
+    <button className="icon-btn chat-game-btn" title={going ? "Games: a lobby is going here" : "Play a game here"} onClick={() => openLauncher(channelId)}>
+      <Icon name="gamepad" size={20} />
+      {going > 0 && <span className="game-dot" />}
+    </button>
+  );
+}
+
+/** A DM's or party's game launcher: lobbies going from it (Join, Watch, Ask to join), and
+ *  games to start (in its call: Bring everyone / which voice; from its chat: its members are
+ *  asked). */
+export function GameLauncher() {
+  const channel = useGames((s) => s.launcher);
+  const { packages } = useGames();
+  const bump = useGames((s) => s.roomLobbies);
+  const mine = useGames((s) => s.lobby?.id ?? null);
+  const [list, setList] = useState<LobbyListing[]>([]);
+  useEffect(() => {
+    if (!channel) return;
+    let live = true;
+    lobbiesFrom(channel).then((l) => live && setList(l));
+    return () => {
+      live = false;
+    };
+  }, [channel, bump, mine]);
+  if (!channel) return null;
+  const close = () => openLauncher(null);
+  const inCall = myCall() === channel;
+  return (
+    <div className="modal-backdrop" onClick={close}>
+      <div className="modal game-launcher" onClick={(e) => e.stopPropagation()}>
+        <h3>
+          <Icon name="gamepad" size={20} /> Games
+        </h3>
+        <MoveCallToLobby channelId={channel} />
+        {list.length > 0 && (
+          <>
+            <div className="muted small">Going now</div>
+            {list.map((l) => {
+              const pid = l.package ?? "";
+              return (
+                <div key={l.id} className="room-lobby" data-lobby={l.id}>
+                  <span className="grow">
+                    {l.mine ? "Your" : `${l.host_name}'s`} {l.game_name ?? gameName(pid, l.game)} lobby
+                    <span className="muted small"> · {l.players} of {l.slots_max ?? l.players + l.slots_free} playing</span>
+                  </span>
+                  {l.mine ? (
+                    <button className="btn small" onClick={() => (close(), openGameHub(pid))}>
+                      Open
+                    </button>
+                  ) : (
+                    <>
+                      {l.can_join && (
+                        <button className="btn small" onClick={() => (close(), joinLobby(pid, l.id))}>
+                          Join
+                        </button>
+                      )}
+                      {l.can_watch && (
+                        <button className="btn small secondary" onClick={() => (close(), joinLobby(pid, l.id, true))}>
+                          Watch
+                        </button>
+                      )}
+                      {!l.can_join && !l.can_watch && l.can_ask && (
+                        <button className="btn small secondary" onClick={() => askToJoin(pid, l.id, l.host_name)}>
+                          Ask to join
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
+              );
+            })}
+          </>
+        )}
+        <div className="muted small">Start a game{inCall ? " with this call" : " with this chat"}</div>
+        <div className="launcher-games">
+          {packages.filter(canPlay).flatMap((p) =>
+            p.games.map((g) => (
+              <button
+                key={p.id + g.id}
+                className="menu-item"
+                onClick={() => {
+                  close();
+                  startLobby(p.id, g.id, inCall ? "call" : "chat", "open", channel);
+                }}
+              >
+                {g.name}
+                {g.rating && <span className="game-rating">{ratingName(g.rating)}</span>}
+              </button>
+            )),
+          )}
+        </div>
+        <div className="modal-foot">
+          <button className="btn secondary" onClick={close}>
+            Close
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

@@ -10,11 +10,12 @@ import { currentChannelId, homeOf, selectChannel, useStore } from "../store";
 import type { Channel } from "../types";
 import { sounds } from "../sounds";
 import { toast } from "../ui";
-import { canShareScreen, defaultShareQuality, flipCamera, participants, getRoom, startScreenShare, stopScreenShare, toggleCamera, toggleMute, useVoice } from "../voice";
+import { canShareScreen, defaultShareQuality, flipCamera, participants, getRoom, startScreenShare, stopScreenShare, toggleCamera, restartMic, toggleMute, useVoice } from "../voice";
 import { androidSend, isAndroidApp } from "../android";
 import { openModal } from "../ui";
 import { Track } from "livekit-client";
 import { Tile, type TileSpec } from "./VoiceView";
+import { ChatGameButton } from "./GameHub";
 import { VoicemailRecorder } from "./VoiceMessage";
 import type { VmTarget } from "../voicemsg";
 import { Avatar, Icon } from "./common";
@@ -35,7 +36,23 @@ export function CallScreens() {
       {!incoming && !callId && <NoAnswer />}
       {!incoming && <MissedCall />}
       {!incoming && !callId && <KeepPartyPrompt />}
+      <MicStoppedBar />
     </>
+  );
+}
+
+/** The browser stopped the mic and it couldn't come back on by itself (Safari on iPhone). */
+function MicStoppedBar() {
+  const stopped = useVoice((s) => s.micStopped && !!s.channelId);
+  if (!stopped) return null;
+  return (
+    <div className="game-invite mic-stopped" role="alert">
+      <Icon name="micOff" size={20} />
+      <span className="grow">Your mic stopped</span>
+      <button className="btn small" onClick={() => restartMic()}>
+        Turn it back on
+      </button>
+    </div>
   );
 }
 
@@ -232,7 +249,9 @@ function CallScreen() {
             <Icon name="userPlus" size={26} />
             <span>Add</span>
           </button>
+          {cid && !guestOf && <ChatGameButton channelId={cid} big />}
         </div>
+
         {ch?.kind === "party" && ch.unsaved && v.status === "connected" && (
           <button className="btn small dial-save" onClick={() => setSaving(true)}>
             <Icon name="users" size={16} /> Keep this party

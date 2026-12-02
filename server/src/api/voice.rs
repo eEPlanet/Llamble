@@ -390,7 +390,13 @@ pub async fn ring_answer(State(state): State<Shared>, auth: AuthUser, Path(cid):
     tokio::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_secs(SHOW_UP_SECS)).await;
         if CONNECTING.remove_if(&key, |_, v| *v == n).is_some() {
-            st.hub.send_users(&[caller], "CALL_NO_SHOW", &json!({ "channel_id": c, "by": who }));
+            st.hub.send_users(&[caller.clone()], "CALL_NO_SHOW", &json!({ "channel_id": c, "by": who }));
+            // tapped Answer but never got in: a missed call for them, unless the call happened
+            // anyway (someone else in a party picked up)
+            let others = st.hub.voice.iter().any(|v| v.channel_id == c && v.user_id != caller);
+            if !others {
+                missed_call_note(&st, &c, &caller).await;
+            }
         }
     });
     Ok(Json(json!({ "answered": true })))

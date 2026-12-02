@@ -23,7 +23,6 @@ import { joinVoice, useVoice } from "../voice";
 import { startCall } from "../calls";
 import { ChatView } from "./ChatView";
 import { Avatar, Icon } from "./common";
-import { VoiceView } from "./VoiceView";
 import { ProfileCard, useProfile } from "./Profile";
 import { SafetyLinks } from "./Safety";
 import { block, report, unblock } from "../safety";
@@ -885,20 +884,10 @@ export function NewDmModal() {
   );
 }
 
-/** A party: its chat, with its voice room on top while you're in it. */
+/** A party: its chat. During its call the chat stays just the chat (the green call band has
+ *  Return to call); the call itself is on the call screen. */
 export function PartyView({ channel }: { channel: Channel }) {
-  const inCall = useVoice((v) => v.channelId === channel.id);
-  if (!inCall) return <ChatView key={channel.id} channel={channel} />;
-  return (
-    <div className="party-split">
-      <div className="party-stage">
-        <VoiceView channel={channel} />
-      </div>
-      <div className="party-chat">
-        <ChatView key={channel.id} channel={channel} />
-      </div>
-    </div>
-  );
+  return <ChatView key={channel.id} channel={channel} />;
 }
 
 /** Who's in a party (the member list button in a party). */

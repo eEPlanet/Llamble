@@ -23,6 +23,9 @@ export interface VoiceUI {
   /** while connecting: which step it's on (so a slow join says where it's slow) */
   step?: string;
   muted: boolean;
+  /** the browser stopped the mic (Safari in the background, the screen locked) and it couldn't
+   *  come back on by itself: a bar asks for a tap */
+  micStopped?: boolean;
   deafened: boolean;
   camera: boolean;
   screen: boolean;
@@ -1422,3 +1425,41 @@ function callHealth() {
   connect(cid, true);
 }
 document.addEventListener("visibilitychange", () => room && wakeAudio());
+
+// The mic stopping on its own: Safari (iPhone) turns it off when the page goes to the
+// background, the screen locks or another app takes the sound, and it stays off. When the page
+// is back (or every few seconds in a call) a mic that should be on but whose track ended or was
+// cut is turned back on; if the browser wants a tap for that, a bar asks for one.
+let fixingMic = false;
+async function checkMic(byTap = false) {
+  const r = room;
+  const s = useVoice.getState();
+  // muted, deafened or push-to-talk silence the mic on purpose: not "stopped"
+  if (!r || s.status !== "connected" || s.muted || s.deafened || (s as any).ptt || !s.canSpeak || fixingMic) return;
+  if (document.hidden && !byTap) return;
+  const pub = r.localParticipant.getTrackPublication(Track.Source.Microphone);
+  const t = pub?.track?.mediaStreamTrack;
+  // `muted` here is the browser cutting the source (not our mute, which only disables it)
+  // only a mic we had that stopped (never one that wasn't allowed: no asking again and again)
+  const dead = !!pub && (!t || t.readyState === "ended" || t.muted);
+  if (!dead) {
+    if (s.micStopped) vset({ micStopped: false });
+    return;
+  }
+  fixingMic = true;
+  try {
+    await setMic(r, false);
+    await setMic(r, true);
+    const t2 = r.localParticipant.getTrackPublication(Track.Source.Microphone)?.track?.mediaStreamTrack;
+    vset({ micStopped: !t2 || t2.readyState === "ended" });
+  } catch {
+    vset({ micStopped: true });
+  } finally {
+    fixingMic = false;
+  }
+}
+/** The bar's "Turn it back on" (a tap is what Safari wants). */
+export const restartMic = () => checkMic(true);
+document.addEventListener("visibilitychange", () => !document.hidden && setTimeout(() => checkMic(), 400));
+window.addEventListener("focus", () => setTimeout(() => checkMic(), 400));
+setInterval(() => checkMic(), 5000);

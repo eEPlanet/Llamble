@@ -99,9 +99,13 @@ useCalls.subscribe((s, prev) => {
   } else stopLoop();
 });
 
+// the call we started (only the person who rang is offered a voicemail for who didn't come)
+let rang: string | null = null;
+
 /** Call a DM or a party: join its call and ring the others. */
 export async function startCall(channelId: string, opts: { urgent?: boolean } = {}) {
   const { joinVoice, useVoice } = await import("./voice");
+  rang = channelId;
   // the call screen opens straight away ("Calling…") while the call connects
   useCalls.setState({ outgoing: { channel_id: channelId, at: Date.now() }, view: true, answering: null, missed: null });
   if (useVoice.getState().channelId !== channelId) await joinVoice(channelId);
@@ -156,6 +160,15 @@ export async function acceptCall() {
   }
   const { joinVoice } = await import("./voice");
   joinVoice(c.channel_id); // joining is the answer: the server stops the ring everywhere
+  // never got in (20 s, like the server): stop "Connecting…" and show it as a missed call
+  setTimeout(async () => {
+    const { useVoice, leaveVoice } = await import("./voice");
+    const v = useVoice.getState();
+    const stuck = (v.channelId === c.channel_id && v.status !== "connected") || (!v.channelId && useCalls.getState().view && !useCalls.getState().outgoing);
+    if (!stuck) return;
+    if (v.channelId === c.channel_id) leaveVoice();
+    useCalls.setState({ view: false, missed: { channel_id: c.channel_id, from: c.from } });
+  }, 20_000);
 }
 
 export function declineCall() {
@@ -233,6 +246,7 @@ async function hangUpIfAlone(channelId: string): Promise<boolean> {
 export async function moveCall(to: string) {
   const { joinVoice, useVoice } = await import("./voice");
   if (useVoice.getState().channelId === to || useCalls.getState().moving === to) return;
+  if (rang && rang === useVoice.getState().channelId) rang = to; // still the call we started
   useCalls.setState({ moving: to });
   try {
     await joinVoice(to);
@@ -273,24 +287,26 @@ import("./voice").then(({ useVoice, leaveVoice }) => {
     return !!v.channelId && Object.values(useStore.getState().voiceStates).some((x) => x.channel_id === v.channelId && x.user_id !== me);
   };
   // who joined the DM/party call we're in, so hanging up can offer the others a voicemail
-  let session: { cid: string; joined: Set<string> } | null = null;
+  let session: { cid: string; joined: Set<string>; started: boolean } | null = null;
   const tick = () => {
     const v = useVoice.getState();
     const s = useCalls.getState();
     const me = useStore.getState().me?.id;
     if (v.channelId && v.status === "connected") {
-      if (!session || session.cid !== v.channelId) session = { cid: v.channelId, joined: new Set() };
+      if (!session || session.cid !== v.channelId) session = { cid: v.channelId, joined: new Set(), started: rang === v.channelId };
       for (const x of Object.values(useStore.getState().voiceStates)) if (x.channel_id === v.channelId && x.user_id !== me) session.joined.add(x.user_id);
     }
     if (s.moving) return; // going straight on into the new party's call
     if (!v.channelId && session) {
       const done = session;
       session = null;
+      if (rang === done.cid) rang = null;
       const ch = useStore.getState().channels[done.cid];
       if (ch?.kind === "party" && ch.unsaved) {
         // the call's own party, not kept yet: keep it or delete it
         useCalls.setState({ keepParty: ch.id });
-      } else if (ch && (ch.kind === "dm" || ch.kind === "party") && done.joined.size > 0) {
+      } else if (ch && (ch.kind === "dm" || ch.kind === "party") && done.joined.size > 0 && done.started) {
+        // only whoever started the call is offered a voicemail for the people who didn't come
         const missing = (ch.recipients ?? []).map((r) => r.id).filter((id) => id !== me && !done.joined.has(id));
         if (missing.length) useCalls.setState({ missedSome: { channel_id: done.cid, users: missing } });
       }

@@ -140,6 +140,8 @@ m = {
                "spectate": {"allowed": True, "modes": ["feed"]}, "options": []},
               # rated Mature: off on this Llamble until the Master Admin allows it
               {"id": "grim", "name": "Grim", "slots": {"min": 1, "max": 4}, "rating": "m", "server": "dedicated",
+               "spectate": {"allowed": True, "modes": ["feed"]}, "options": []},
+              {"id": "xxx", "name": "After Dark", "slots": {"min": 1, "max": 4}, "rating": "ao", "genres": ["party"], "server": "dedicated",
                "spectate": {"allowed": True, "modes": ["feed"]}, "options": []}],
     "client": {"web": "client/web/index.html"},
     "server": {"type": "dedicated", "protocol": "llamble-rt/1", "builds": {"linux-x64": "server/linux/dot-server"}, "rt": {"input_hz": 20, "snap_hz": 10}, "warm": "on_start"},
@@ -446,6 +448,9 @@ lobbies_here = lambda t, c: ok(requests.get(B + "/api/games/lobbies", headers=H(
 def listed(t, e, lid):
     e.clear(); call(t, {"op": "list_lobbies", "filters": {}})
     return any(l["id"] == lid for l in e.wait(lambda m: m["op"] == "lobby_list", "list")["lobbies"])
+def entry(t, e, lid):
+    e.clear(); call(t, {"op": "list_lobbies", "filters": {}})
+    return next((l for l in e.wait(lambda m: m["op"] == "lobby_list", "list")["lobbies"] if l["id"] == lid), None)
 def lobby_of(e, pred=lambda l: True, what="lobby"):
     return e.wait(lambda m: m["op"] == "lobby" and m["lobby"] and pred(m["lobby"]), what)["lobby"]
 for t in (A, W, X, Y, Z):
@@ -472,14 +477,15 @@ D = lobby_of(ew)
 DID = D["id"]
 assert [m["user"] for m in D["members"]] == [WID], "nobody is pulled in"
 assert D["origin"]["kind"] == "dm" and D["origin"]["channel"] == dm and D["origin"]["guild"] is None, D["origin"]
-assert D["join"] == "call" and D["join_options"] == ["call", "invite", "open"] and D["privacy"] == "open", D
+assert D["join"] == "members" and D["join_options"] == ["members", "call", "invite", "open"] and D["privacy"] == "open", D
 a = ex.got("GAME_ASK", lambda d: d["lobby"] == DID)
 assert a["kind"] == "bring" and a["from"] == WID and a["game_name"] == "Plain" and a["channel"] == dm and a["id"], a
 assert call(X, {"op": "join", "id": DID})["ok"], "xena says Join"
 assert lobby_of(ex)["id"] == DID
 assert ex.route(lambda m: True, "x's route")["room"] == "main", "the call is their voice"
-assert call(Y, {"op": "join", "id": DID})["code"] == "call_only", "locked to the call"
-assert not listed(Y, ey, DID), "yuri may not join: not in his list"
+assert call(Y, {"op": "join", "id": DID})["code"] == "members_only", "for the DM's people"
+ye = entry(Y, ey, DID)
+assert ye and not ye["can_join"] and ye["can_ask"] and ye["origin"] == {"kind": "private"}, ("yuri sees it, may ask; the DM stays private", ye)
 assert requests.get(f"{B}/api/games/lobbies/{DID}", headers=H(Y)).status_code == 404
 assert requests.post(B + "/api/games/invite", headers=H(X), json={"lobby": DID, "users": [YID]}).status_code == 400, "only the host invites more"
 ok(requests.post(B + "/api/games/invite", headers=H(W), json={"lobby": DID, "users": [YID]}))
@@ -565,7 +571,8 @@ time.sleep(0.3)
 assert not any(k in ("GAME_PULLED", "GAME_ASK") for k, _ in ex.hub) and len(lobby_of(ew)["members"]) == 1, "nobody is pulled in or asked"
 here = lobbies_here(X, room)
 assert [l["id"] for l in here] == [VID] and here[0]["can_join"] and here[0]["can_watch"] and here[0]["package"] == PK and here[0]["game_name"] == "Plain", here
-assert lobbies_here(Y, room) == [] and not listed(Y, ey, VID), "yuri isn't in the voice room"
+yh = lobbies_here(Y, room)
+assert [(l["id"], l["can_join"], l["can_ask"]) for l in yh] == [(VID, False, True)], ("yuri isn't in the voice room: he may ask", yh)
 assert call(Y, {"op": "join", "id": VID})["code"] == "call_only"
 voice_in(Y, room)
 assert [l["id"] for l in lobbies_here(Y, room)] == [VID], "in the room: the Join button"
@@ -578,7 +585,9 @@ assert ez.route(lambda m: m["lobby"] == VID and m["room"] == "lobby", "z gets th
 # anyone in this server: yuri may; olga (not in it) may not, unless invited
 assert call(W, {"op": "set_join", "join": "open"})["code"] == "bad_join", "a voice room's lobby: the room, the server or invites"
 assert call(W, {"op": "set_join", "join": "server"})["ok"]
-assert listed(Y, ey, VID) and not listed(O, eo, VID)
+assert entry(Y, ey, VID)["can_join"]
+oe = entry(O, eo, VID)
+assert not oe["can_join"] and oe["can_ask"] and oe["origin"] == {"kind": "private"}, ("olga sees it but not which server", oe)
 assert call(O, {"op": "join", "id": VID})["code"] == "server_only"
 assert requests.get(f"{B}/api/games/lobbies/{VID}", headers=H(O)).status_code == 404
 assert call(Y, {"op": "join", "id": VID})["ok"]; call(Y, {"op": "leave"})
@@ -600,7 +609,7 @@ assert call(bea, {"op": "join", "id": VID})["code"] == "banned"
 # invite only
 assert call(W, {"op": "set_join", "join": "invite"})["ok"]
 assert call(Y, {"op": "join", "id": VID})["code"] == "invite_only"
-assert not listed(Y, ey, VID)
+assert entry(Y, ey, VID)["can_ask"]
 assert call(W, {"op": "set_join", "join": "call"})["ok"]
 # kids join like anyone else (the game's rating and their guardian's limit apply)
 voice_in(K, room)
@@ -675,6 +684,29 @@ assert call(Y, {"op": "join", "id": G3})["ok"], "asked: invited"
 assert ey.route(lambda m: m["lobby"] == G3, "y's route")["game_room"] is True
 for t in (W, Y): call(t, {"op": "leave"}); voice_out(t)
 
+# ---- a party's game button, from its chat (nobody in its call): a lobby for the party's
+# members, each asked; someone in the party who isn't friends with anyone sees it and joins;
+# someone outside it sees it (not the party's name) and may ask
+devin = ok(requests.post(B + "/api/auth/register", json={"invite": inv, "username": "devin", "password": "pass-word-123"}))["token"]
+DVID = me(devin); ed = Ear(devin)
+fam = ok(requests.post(B + "/api/parties", headers=H(W), json={"user_ids": [XID, DVID], "name": "Dad and Devin"}))["id"]
+for e in (ew, ex, ed): e.clear()
+assert call(W, {"op": "host", "game": "plain", "origin": fam})["ok"], "from the chat: no call needed"
+FL = lobby_of(ew, lambda l: l["origin"]["channel"] == fam)
+assert FL["join"] == "members" and FL["origin"]["kind"] == "party", FL
+assert ed.got("GAME_ASK", lambda d: d["lobby"] == FL["id"])["kind"] == "bring", "devin is asked"
+assert ex.got("GAME_ASK", lambda d: d["lobby"] == FL["id"])["kind"] == "bring"
+de = entry(devin, ed, FL["id"])
+assert de["can_join"] and de["origin"]["name"] == "Dad and Devin", de
+assert [l["id"] for l in ok(requests.get(f"{B}/api/games/lobbies?channel={fam}", headers=H(devin)))["lobbies"]] == [FL["id"]], "the party's game button"
+assert call(devin, {"op": "join", "id": FL["id"]})["ok"], "devin joins (no friends needed)"
+call(devin, {"op": "leave"})
+oe = entry(O, eo, FL["id"])
+assert oe and not oe["can_join"] and oe["can_ask"] and oe["origin"] == {"kind": "private"}, oe
+assert call(O, {"op": "join", "id": FL["id"]})["code"] == "members_only"
+assert call(O, {"op": "host", "game": "plain", "origin": fam})["code"] == "not_in_call", "not in the party: no"
+call(W, {"op": "leave"})
+
 # ---- ratings: the Master Admin's highest (Teen by default) and a guardian's per kid
 games_of = lambda t: [g["id"] for p in ok(requests.get(B + "/api/games", headers=H(t)))["packages"] if p["id"] == PK for g in p["games"]]
 assert "grim" not in games_of(W) and "plain" in games_of(W), "Mature is off by default"
@@ -683,7 +715,7 @@ assert requests.put(B + "/api/admin/settings", headers=H(A), json={"games_max_ra
 ok(requests.put(B + "/api/admin/settings", headers=H(A), json={"games_max_rating": "ao"}))
 assert "grim" in games_of(W)
 rate = {g["id"]: g["rating"] for p in ok(requests.get(B + "/api/games", headers=H(W)))["packages"] if p["id"] == PK for g in p["games"]}
-assert rate == {"race": "e", "plain": "e", "grim": "m"}, rate
+assert rate == {"race": "e", "plain": "e", "grim": "m", "xxx": "ao"}, rate
 ew.clear()
 assert call(W, {"op": "host", "game": "grim"})["ok"]
 GR = lobby_of(ew, lambda l: l["game"] == "grim")["id"]
@@ -697,4 +729,17 @@ ok(requests.post(f"{B}/api/kids/{KID}/settings", headers=H(A), json={"games_max_
 assert "grim" in games_of(K)
 assert call(K, {"op": "join", "id": GR})["ok"]
 call(K, {"op": "leave"}); call(W, {"op": "leave"})
+# Adults only: hidden from lists unless someone turns them on (and never for kids)
+ew.clear()
+assert call(W, {"op": "host", "game": "xxx"})["ok"]
+AO = lobby_of(ew, lambda l: l["game"] == "xxx")["id"]
+call(W, {"op": "set_join", "join": "open"})
+assert entry(X, ex, AO) is None, "Adults only: hidden by default"
+ex.clear(); call(X, {"op": "list_lobbies", "filters": {"adult": True}})
+assert any(l["id"] == AO for l in ex.wait(lambda m: m["op"] == "lobby_list", "list")["lobbies"]), "turned on: shown"
+assert not any(l["id"] == AO for l in ok(requests.get(B + "/api/games/lobbies", headers=H(X)))["lobbies"])
+assert any(l["id"] == AO for l in ok(requests.get(B + "/api/games/lobbies?adult=true", headers=H(X)))["lobbies"])
+ek.clear(); call(K, {"op": "list_lobbies", "filters": {"adult": True}})
+assert not any(l["id"] == AO for l in ek.wait(lambda m: m["op"] == "lobby_list", "list")["lobbies"]), "never for a kid"
+call(W, {"op": "leave"})
 print("games voice ok")

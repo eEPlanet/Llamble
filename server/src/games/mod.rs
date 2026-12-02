@@ -387,7 +387,7 @@ pub async fn list(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json
             .filter(|g| rating_rank(rating_of(g)) <= max_rank)
             .map(|g| {
                 json!({
-                    "id": g["id"], "name": g["name"], "blurb": g["blurb"], "slots": g["slots"], "options": g["options"], "bots": g["bots"], "rating": rating_of(&g),
+                    "id": g["id"], "name": g["name"], "blurb": g["blurb"], "slots": g["slots"], "options": g["options"], "bots": g["bots"], "rating": rating_of(&g), "genres": g["genres"],
                     "competitive": g["competitive"].as_bool().unwrap_or(false), "rotations": lobby::rotations(&g),
                     "spectate_modes": lobby::spectate_modes(&g), "stats": stats::stat_defs(&g),
                     "achievements": g["achievements"].as_array().map(|a| a.len()).unwrap_or(0), "levels": g["levels"].is_object(),
@@ -566,13 +566,16 @@ pub async fn get_lobby(State(state): State<Shared>, auth: AuthUser, Path(id): Pa
 #[derive(Deserialize)]
 pub struct LobbiesQ {
     pub channel: Option<String>,
+    /// show Adults only games' lobbies (off unless they turned it on)
+    #[serde(default)]
+    pub adult: bool,
 }
 
-/// Lobbies you may join or watch, in every game here; `?channel=` only those started from that
-/// call or voice room (its Join buttons).
+/// Lobbies on this Llamble, in every game here (see `lobby::visible`); `?channel=` only those
+/// started from that call, chat or voice room (its Join buttons).
 pub async fn lobbies(State(state): State<Shared>, auth: AuthUser, Query(q): Query<LobbiesQ>) -> ApiResult<Json<Value>> {
     require_enabled(&state)?;
-    Ok(Json(json!({ "lobbies": lobby::lobbies_for(&state, &auth, q.channel.as_deref()).await })))
+    Ok(Json(json!({ "lobbies": lobby::lobbies_for(&state, &auth, q.channel.as_deref(), q.adult).await })))
 }
 
 // ---------------------------------------------------------------- licenses

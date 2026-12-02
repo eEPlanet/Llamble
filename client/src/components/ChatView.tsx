@@ -10,6 +10,7 @@ import { MessageItem } from "./MessageItem";
 import { userMenu } from "./Sidebar";
 import { joinVoice, useVoice } from "../voice";
 import { hangUp, showCallScreen, startCall, urgentCall } from "../calls";
+import { ChatGameButton } from "./GameHub";
 import { CallTimer } from "./Calls";
 
 const EMPTY: Message[] = [];
@@ -93,6 +94,7 @@ export function ChatView({ channel }: { channel: Channel }) {
             <Icon name="phone" size={16} /> {inPartyVoice ? `Join call (${inPartyVoice} in)` : "Call"}
           </button>
         )}
+        {(channel.kind === "dm" || party) && !otherUser?.is_bot && <ChatGameButton channelId={channel.id} />}
         {(channel.guild_id || party) && (
           <button className={"icon-btn" + (memberListOpen ? " on" : "")} title="Member list" onClick={() => (localStorage.setItem("llamble.memberList", memberListOpen ? "0" : "1"), useStore.setState({ memberListOpen: !memberListOpen }))}>
             <Icon name="users" size={20} />

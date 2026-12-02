@@ -196,7 +196,7 @@ class Ear:
                 m = json.loads(ws.recv())
             except Exception:
                 return
-            if m.get("t") in ("GAME", "GAME_INVITE"):
+            if m.get("t") in ("GAME", "GAME_INVITE", "GAME_ASK"):
                 self.ev.append(m)
     def close(self):
         self.alive = False; self.ws.close()
@@ -549,11 +549,16 @@ ez.wait(lambda m: m["op"] == "lobby" and m["lobby"]["settings"]["spectate_modes"
 assert call(Z, {"op": "watch", "of": 0})["ok"]
 for t in (W, X, Y, Z): call(t, {"op": "leave"})
 
-# ---- invite only, hidden, kids
+# ---- invite only, hidden (only on your own copy), kids
+ew.ev.clear()
 call(W, {"op": "host", "game": "ttt", "privacy": "hidden"})
-LID2 = ew.wait(lambda m: m["op"] == "lobby" and m["lobby"]["privacy"] == "hidden", "hidden")["lobby"]["id"]
+L2 = ew.wait(lambda m: m["op"] == "lobby" and m["lobby"]["members"], "invite only")["lobby"]
+LID2 = L2["id"]
+assert L2["privacy"] == "invite", ("a free game isn't your own copy: it shows in lists", L2["privacy"])
+assert call(W, {"op": "set_privacy", "privacy": "hidden"})["code"] == "hide_own_copy"
 ex.clear(); call(X, {"op": "list_lobbies", "filters": {}})
-assert ex.wait(lambda m: m["op"] == "lobby_list", "list")["lobbies"] == [], "hidden lobbies aren't listed"
+li2 = [l for l in ex.wait(lambda m: m["op"] == "lobby_list", "list")["lobbies"] if l["id"] == LID2]
+assert li2 and not li2[0]["can_join"] and li2[0]["can_ask"], "everyone sees it, and may ask to join"
 assert call(X, {"op": "join", "id": LID2})["code"] == "invite_only"
 ok(requests.post(B + "/api/games/invite", headers=H(W), json={"lobby": LID2, "users": [XID]}))
 end = time.time() + 3
@@ -579,14 +584,30 @@ assert li["join"] == "open" and li["can_join"] and li["can_watch"] and li["origi
 assert call(W, {"op": "set_join", "join": "server"})["code"] == "bad_join", "no server here"
 assert call(W, {"op": "set_join", "join": "call"})["code"] == "bad_join", "no call here"
 assert call(W, {"op": "set_join", "join": "invite"})["ok"]
-assert L3["id"] not in lst(X, ex), "invite only: not in others' lists"
+li = lst(X, ex)[L3["id"]]
+assert not li["can_join"] and li["can_ask"] and li["rating"] in ("e", "t"), "invite only: listed, Ask to join"
 assert requests.get(f"{B}/api/games/lobbies/{L3['id']}", headers=H(X)).status_code == 404
 assert call(X, {"op": "join", "id": L3["id"]})["code"] == "invite_only"
-assert ok(requests.get(B + "/api/games/lobbies", headers=H(X)))["lobbies"] == []
+assert [l["can_ask"] for l in ok(requests.get(B + "/api/games/lobbies", headers=H(X)))["lobbies"] if l["id"] == L3["id"]] == [True]
+# "Ask to join": the host gets Let in / No; let in, they're invited and told
+ew.ev.clear(); ex.ev.clear()
+assert call(X, {"op": "ask_join", "id": L3["id"]})["ok"]
+assert call(X, {"op": "ask_join", "id": L3["id"]})["code"] == "asked", "once a minute"
+end = time.time() + 3
+while not any(e["t"] == "GAME_ASK" for e in ew.ev) and time.time() < end: time.sleep(0.05)
+req = next(e["d"] for e in ew.ev if e["t"] == "GAME_ASK")
+assert req["kind"] == "join_request" and req["from"] == XID and req["lobby"] == L3["id"], req
+assert call(Y, {"op": "let_in", "user": XID})["code"] in ("not_host", "no_lobby")
+assert call(W, {"op": "let_in", "user": YID})["code"] == "not_asked"
+assert call(W, {"op": "let_in", "user": XID})["ok"]
+end = time.time() + 3
+while not any(e["t"] == "GAME_ASK" for e in ex.ev) and time.time() < end: time.sleep(0.05)
+assert next(e["d"] for e in ex.ev if e["t"] == "GAME_ASK")["kind"] == "let_in"
+assert call(X, {"op": "join", "id": L3["id"]})["ok"], "let in: invited"
+call(X, {"op": "leave"})
 ex.ev.clear(); call(X, {"op": "quick_match", "game": "ttt"})
 assert ex.wait(lambda m: m["op"] == "lobby" and m["lobby"]["members"], "x's own lobby")["lobby"]["id"] != L3["id"], "quick match only finds open lobbies"
 call(X, {"op": "leave"})
-ok(requests.post(B + "/api/games/invite", headers=H(W), json={"lobby": L3["id"], "users": [XID]}))
 assert lst(X, ex)[L3["id"]]["can_join"], "invited: listed, and may join"
 assert [l["id"] for l in ok(requests.get(B + "/api/games/lobbies", headers=H(X)))["lobbies"]] == [L3["id"]]
 assert lst(W, ew)[L3["id"]], "the host sees their own"
@@ -604,7 +625,7 @@ assert call(KT, {"op": "join", "id": L3["id"]})["ok"]
 call(KT, {"op": "leave"}); call(W, {"op": "leave"})
 ek.ev.clear()
 assert call(KT, {"op": "host", "game": "ttt", "join": "open"})["ok"]
-KL = ek.wait(lambda m: m["op"] == "lobby" and m["lobby"]["members"], "kid's lobby")["lobby"]
+KL = ek.wait(lambda m: m["op"] == "lobby" and m["lobby"]["members"] and m["lobby"]["host"] == KID, "kid's lobby")["lobby"]
 assert KL["join"] == "open", "a kid's lobby is like anyone's"
 assert KL["id"] in lst(X, ex)
 call(KT, {"op": "leave"})

@@ -128,8 +128,9 @@ d = wait(ea, "CALL_NO_SHOW", secs=25); assert d == {"channel_id": dm, "by": b_id
 assert 19 < time.time() - t0 < 24
 time.sleep(max(0, 31 - (time.time() - t0)))  # well past the 30 s ring: never called missed
 assert not [e for e in ea + eb if e[0] == "CALL_RING_END"], (ea, eb)
-assert msgs().count("📞 Missed call") == 2, msgs()
-print("Answer counts on the tap: no voicemail, no missed call; never connecting tells the caller after 20 s")
+# they never got in and nobody else did either: a missed call for them in the chat
+assert msgs().count("📞 Missed call") == 3, msgs()
+print("Answer counts on the tap: no voicemail while connecting; never connecting tells the caller after 20 s and leaves a missed call")
 
 # 4d. tap Answer, then the call connects: nobody's told anything else
 ok(requests.post(f"{B}/api/voice/leave", headers=H(A))); time.sleep(0.3)

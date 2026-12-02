@@ -7,7 +7,7 @@ import { useEffect, useState } from "react";
 import { api, media as mediaSrc } from "../api";
 import { usePeopleName } from "../store";
 import { openServersSeen } from "./Discover";
-import { GameAsks, GameFrame, GameHubButtons, GameHubView, GameInvitePicker, GameInvites, GamesPage, StartLobbySheet } from "./GameHub";
+import { GameAsks, GameFrame, GameHubButtons, GameHubView, GameInvitePicker, GameInvites, GameLauncher, GamesPage, StartLobbySheet } from "./GameHub";
 import { isGameHub } from "../gamehub";
 import { can, canInvite, currentChannelId, homeOf, isMessages, isUnread, onEvent, openFriend, openGuildView, openHome, openMessages, selectChannel, showMobileNav, useStore } from "../store";
 import { isPhone, useIsPhone, wireSwipe } from "../phone";
@@ -196,6 +196,7 @@ export function Shell() {
       <GameInvites />
       <GameAsks />
       <StartLobbySheet />
+      <GameLauncher />
       <GameInvitePicker />
       <CallScreens />
       <UrgentAlert />

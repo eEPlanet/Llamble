@@ -4,17 +4,21 @@
 // - bring_move: the same, and its voice instead of the call
 // - move: (already in the lobby) "...move this call to his lobby voice. OK / Stay in the call"
 // - call_move: from another call: join the lobby and move to its voice
+// - join_request: (to the host) someone asked to join their lobby: Let in / No
+// - let_in: (to who asked) the host let them in: their app joins (no question)
+// - still_here: (to everyone in an idle lobby) "Still here?": I'm here / Leave
 // They show as a small strip in Llamble (never a pop-up over a game). With Llamble in the
 // background the phone says it out loud and shows a notification with the two answers; on a PC
 // playing another game, a small box shows on top of it. No answer in about 20 s = Not now.
 import { create } from "zustand";
 import { androidSend, isAndroidApp, onAndroid } from "./android";
-import { call, gameName, joinLobby } from "./gamehub";
+import { call, gameName, joinLobby, leaveLobby } from "./gamehub";
+import { toast } from "./ui";
 import { setGameVoiceWanted } from "./gamevoice";
 import { leaveVoice } from "./voice";
 
 export type GameAsk = {
-  id: string; kind: "bring" | "bring_move" | "move" | "call_move"; lobby: string; package: string; game: string; game_name?: string;
+  id: string; kind: "bring" | "bring_move" | "move" | "call_move" | "join_request" | "let_in" | "still_here"; lobby: string; package: string; game: string; game_name?: string;
   from: string; from_name: string; channel: string | null; at: number;
 };
 
@@ -28,18 +32,30 @@ const timers = new Map<string, ReturnType<typeof setTimeout>>();
 export function askText(a: GameAsk): string {
   const game = a.game_name || gameName(a.package, a.game);
   if (a.kind === "move") return `${a.from_name} wants to move this call to the ${game} lobby voice.`;
+  if (a.kind === "join_request") return `${a.from_name} wants to join your ${game} lobby.`;
+  if (a.kind === "still_here") return `Still here? The ${game} lobby closes in 2 minutes unless someone answers.`;
   if (a.kind === "bring") return `${a.from_name} wants to bring you into the ${game} lobby.`;
   return `${a.from_name} wants to bring you into the ${game} lobby and its voice.`;
 }
 
 export function askButtons(a: GameAsk): [string, string] {
+  if (a.kind === "join_request") return ["Let in", "No"];
+  if (a.kind === "still_here") return ["I'm here", "Leave"];
   return a.kind === "move" ? ["OK", "Stay in the call"] : ["Join", "Not now"];
 }
 
 export function onGameAsk(d: Omit<GameAsk, "at">) {
+  if (d.kind === "let_in") {
+    // the host let us in: join right away
+    toast(`${d.from_name} let you in`);
+    joinLobby(d.package, d.lobby);
+    return;
+  }
   const a: GameAsk = { ...d, at: Date.now() };
   useAsks.setState((s) => ({ asks: [...s.asks.filter((x) => x.lobby !== a.lobby || x.kind !== a.kind), a].slice(-5) }));
-  timers.set(a.id, setTimeout(() => answerAsk(a.id, false), ASK_MS));
+  // no answer in time = Not now ("Still here?" waits until the lobby closes; the server decides)
+  const wait = a.kind === "still_here" ? 120_000 : a.kind === "join_request" ? 60_000 : ASK_MS;
+  timers.set(a.id, setTimeout(() => (a.kind === "still_here" ? dropAsk(a.id) : answerAsk(a.id, false)), wait));
   surface(a);
 }
 
@@ -50,7 +66,16 @@ export async function answerAsk(id: string, yes: boolean) {
   timers.delete(id);
   useAsks.setState((s) => ({ asks: s.asks.filter((x) => x.id !== id) }));
   unsurface(id);
+  if (a?.kind === "still_here") {
+    if (yes) await call(a.package, { op: "still_here" });
+    else leaveLobby();
+    return;
+  }
   if (!a || !yes) return;
+  if (a.kind === "join_request") {
+    await call(a.package, { op: "let_in", user: a.from });
+    return;
+  }
   if (a.kind === "move") {
     await call(a.package, { op: "voice_back", on: false });
     return;
@@ -63,6 +88,21 @@ export async function answerAsk(id: string, yes: boolean) {
     await leaveVoice();
     setGameVoiceWanted(a.lobby);
   }
+}
+
+/** Take a question away without answering it ("Still here?" once someone answered). */
+export function dropAsk(id: string) {
+  clearTimeout(timers.get(id));
+  timers.delete(id);
+  useAsks.setState((s) => ({ asks: s.asks.filter((x) => x.id !== id) }));
+  unsurface(id);
+}
+
+/** "Still here?" for the lobby we're in (and taking it away when someone answered). */
+export function onStillHere(package_: string, lobby: string, game: string, ask: boolean) {
+  const old = useAsks.getState().asks.find((x) => x.kind === "still_here" && x.lobby === lobby);
+  if (old) dropAsk(old.id);
+  if (ask) onGameAsk({ id: "still-" + lobby + "-" + Date.now(), kind: "still_here", lobby, package: package_, game, from: "", from_name: "", channel: null });
 }
 
 // ---------------------------------------------------------------- when Llamble isn't in front
