@@ -807,6 +807,26 @@ while next(p for p in ok(requests.get(B + "/api/games", headers=H(W)))["packages
 ok(requests.post(B + "/api/games/licenses/L3", headers=H(Z), json={"action": "offer"}))
 ok(requests.post(B + "/api/games/licenses/L3", headers=H(A), json={"action": "decline"}))
 assert ("zane@example.com", "test-paid") not in fake_store.lends
+# the store is told which purchase (someone may own several packs of one game)
+assert fake_store.lend_calls[-1] == {"purchase": "L3", "slug": "test-paid"}, fake_store.lend_calls[-1]
+# kinds from an older store: worked out from the seats
+kinds = {l["id"]: l["license_kind"] for l in ok(requests.get(B + "/api/games/licenses", headers=H(Z)))["licenses"] if l["mine"]}
+assert kinds == {"L3": "seats"}, kinds
+assert next(l for l in ok(requests.get(B + "/api/games/licenses", headers=H(Y)))["licenses"] if l["id"] == "L2")["license_kind"] == "personal"
+# unlimited seats (a newer store says the kind): lent and accepted, everyone here can play
+fake_store.own("zane@example.com", "test-paid", "L5", seats=0, min_seats=2, kind="unlimited")
+ok(requests.post(B + "/api/games/account/refresh", headers=H(Z)))
+l5 = next(l for l in ok(requests.get(B + "/api/games/licenses", headers=H(Z)))["licenses"] if l["id"] == "L5")
+assert l5["license_kind"] == "unlimited" and l5["unlimited"] and l5["lent"] is None, l5
+ok(requests.post(B + "/api/games/licenses/L5", headers=H(Z), json={"action": "offer"}))
+ok(requests.post(B + "/api/games/licenses/L5", headers=H(A), json={"action": "accept"}))
+assert next(p for p in ok(requests.get(B + "/api/games", headers=H(W)))["packages"] if p["id"] == PP)["seats"]["total"] >= 1_000_000
+ok(requests.post(B + "/api/games/licenses/L5", headers=H(Z), json={"action": "take_back"}))
+assert next(p for p in ok(requests.get(B + "/api/games", headers=H(W)))["packages"] if p["id"] == PP)["seats"]["total"] == 2
+# a personal copy from a newer store can't be lent, even with seats for guests
+fake_store.own("yuri@example.com", "test-paid", "L2", seats=2, min_seats=2, kind="personal")
+ok(requests.post(B + "/api/games/account/refresh", headers=H(Y)))
+assert requests.post(B + "/api/games/licenses/L2", headers=H(Y), json={"action": "offer"}).status_code == 400
 # unlinking: the boss's licenses go (and his lent pack goes back to him)
 for t in (W, X, Y, Z, A): call(t, {"op": "leave"}, PP)
 assert fake_store.lends.get(("boss@example.com", "test-paid"))

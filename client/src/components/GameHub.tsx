@@ -2180,7 +2180,7 @@ function OfferedSeats() {
       {list.map((l) => (
         <div key={l.id} className="perm-row">
           <span className="grow">
-            {l.owner_name}: {l.seats} seats of {pkg(l.package)?.name ?? l.package}
+            {l.owner_name}: {l.unlimited ? "unlimited seats" : `${l.seats} seats`} of {pkg(l.package)?.name ?? l.package}
           </span>
           <button className="btn small" onClick={() => api(`/api/games/licenses/${l.id}`, { body: { action: "accept" } }).then(load).then(loadGames)}>
             Accept
@@ -2271,14 +2271,23 @@ export function MyLicenses() {
         <div key={l.id} className="game-row">
           <div className="grow">
             {pkg(l.package)?.name ?? l.package}
+            <span className="muted small"> · {licenseName(l)}</span>
             {l.legacy && <span className="muted small"> · older license file</span>}
             <div className="muted small">
-              {l.lent === "instance"
-                ? `${l.seats} seats lent to everyone here`
-                : `${l.min_seats > 1 ? `You and ${l.min_seats - 1} other${l.min_seats > 2 ? "s" : ""}` : "Just you"}${l.lent === "offered" ? ` · ${l.seats} seats offered to this Llamble` : ""}${l.lent_elsewhere ? ` · ${l.seats} seats lent to another Llamble` : ""}`}
+              {l.license_kind === "personal"
+                ? l.min_seats > 1
+                  ? `You and ${l.min_seats - 1} guest${l.min_seats > 2 ? "s" : ""} in your own games`
+                  : "Just you"
+                : l.lent === "instance"
+                  ? `Lent to everyone here: ${seatsText(l)}`
+                  : l.lent === "offered"
+                    ? `Offered to this Llamble: ${seatsText(l)}`
+                    : l.lent_elsewhere
+                      ? "Lent to another Llamble"
+                      : "Not lent: lend it here so people can play"}
             </div>
           </div>
-          {l.seats > 1 && !l.lent && !l.lent_elsewhere && (
+          {l.license_kind !== "personal" && !l.lent && !l.lent_elsewhere && (
             <button className="btn small secondary" onClick={() => act(l.id, "offer")}>
               Lend to this Llamble
             </button>
@@ -2292,6 +2301,17 @@ export function MyLicenses() {
       ))}
     </div>
   );
+}
+
+/** "Personal copy", "10-seat pack", "Unlimited seats" */
+function licenseName(l: any): string {
+  if (l.license_kind === "unlimited") return "Unlimited seats";
+  if (l.license_kind === "seats") return `${l.seats}-seat pack`;
+  return "Personal copy";
+}
+
+function seatsText(l: any): string {
+  return l.unlimited ? "everyone, no seat limit" : `${l.seats} seats`;
 }
 
 /** My Settings → Llamble account: link your own llamble.com account here, refresh, unlink. */

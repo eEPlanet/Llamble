@@ -261,10 +261,17 @@ pub async fn sync(state: &Shared, uid: &str) -> Result<(), String> {
             continue;
         }
         let min_seats = p["min_seats"].as_i64().unwrap_or(1).clamp(1, 1000);
-        let seats = p["seats"].as_i64().unwrap_or(min_seats).clamp(min_seats, 100_000);
+        // what kind it is: a personal copy (never lent: its owner and their guests), a seat pack,
+        // or unlimited seats (everyone here while it's lent). Older stores only sent seats.
+        let kind = p["license_kind"].as_str().unwrap_or(if p["seats"].as_i64().unwrap_or(1) > 1 { "seats" } else { "personal" }).to_string();
+        let seats = match kind.as_str() {
+            "unlimited" => UNLIMITED_SEATS,
+            "seats" => p["seats"].as_i64().unwrap_or(min_seats).clamp(1, 100_000),
+            _ => min_seats,
+        };
         // the store's word on lending: lent here keeps the offer (or the approval); not lent
-        // here means it was taken back (or never lent)
-        let lent_here = it["lent"].as_str() == Some("here");
+        // here means it was taken back (or never lent). Personal copies are never lent.
+        let lent_here = it["lent"].as_str() == Some("here") && kind != "personal";
         let lent: Option<String> = if lent_here { Some(held.and_then(|(_, l)| l).unwrap_or_else(|| "offered".into())) } else { None };
         let elsewhere = it["lent"].as_str() == Some("elsewhere");
         let _ = sqlx::query("INSERT OR REPLACE INTO game_licenses (id, package_id, owner_kind, owner_id, seats, min_seats, lent_to, data, added_at, source, elsewhere) VALUES (?, ?, 'user', ?, ?, ?, ?, ?, ?, 'account', ?)")
@@ -298,9 +305,14 @@ pub async fn sync(state: &Shared, uid: &str) -> Result<(), String> {
 }
 
 /// Tell the store about a seat pack: "lend" (offered here) or "take-back" (taken back or declined).
-pub async fn store_lend(state: &Shared, owner: &str, slug: &str, what: &str) -> ApiResult<()> {
+/// `purchase`: the store's purchase id (the license id); someone can own several packs of one
+/// game, so the store needs to know which one. (`slug` is for older stores.)
+/// Seats an "unlimited seats" license counts as (no real limit).
+pub const UNLIMITED_SEATS: i64 = 1_000_000;
+
+pub async fn store_lend(state: &Shared, owner: &str, purchase: &str, slug: &str, what: &str) -> ApiResult<()> {
     let t = member_token(state, owner).await.ok_or_else(|| AppError::bad("That person's Llamble account isn't linked here any more"))?;
-    let r = store::http().post(format!("{}/api/member/{what}", store::store_url())).bearer_auth(t).json(&json!({ "slug": slug })).send().await.map_err(|_| AppError::bad("Couldn't reach the Llamble Store"))?;
+    let r = store::http().post(format!("{}/api/member/{what}", store::store_url())).bearer_auth(t).json(&json!({ "purchase": purchase, "slug": slug })).send().await.map_err(|_| AppError::bad("Couldn't reach the Llamble Store"))?;
     if r.status().is_success() {
         return Ok(());
     }

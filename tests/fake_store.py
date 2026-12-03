@@ -16,6 +16,7 @@ linked = {"on": False}
 seen_link = {}  # what the last /link carried
 owned = {}  # store account (email) -> {slug: {lid, package, seats, min_seats}}
 lends = {}  # (account, slug) -> the instance ID it's lent to
+lend_calls = []  # the bodies Llamble sent to lend / take back
 members = {}  # member token -> {member, account}
 codes = {}  # one-time code -> member token
 next_account = {"email": ""}  # who "signs in" at the next /link/member
@@ -55,14 +56,18 @@ def license(lid, package, seats=1, min_seats=1, for_="personal", free=False, key
     return {"payload": payload, "sig": base64.b64encode(key.sign(payload.encode())).decode(), "key": PUB}
 
 
-def own(account, slug, lid, seats=1, min_seats=1):
-    """The store account owns a copy (seats > 1: a seat pack) of a game."""
-    owned.setdefault(account, {})[slug] = {"lid": lid, "package": products[slug]["package"], "seats": seats, "min_seats": min_seats}
+def own(account, slug, lid, seats=1, min_seats=1, kind=None):
+    """The store account owns a copy (seats > 1: a seat pack) of a game. `kind`: "personal",
+    "seats" or "unlimited" (the newer store says which; left out, like an older store)."""
+    owned.setdefault(account, {})[slug] = {"lid": lid, "package": products[slug]["package"], "seats": seats, "min_seats": min_seats, "kind": kind}
 
 
-def member_license(lid, slug, package, seats, min_seats, account, member, key=KEY):
-    payload = json.dumps({"v": 1, "license": lid, "product": slug, "package": package, "seats": seats, "min_seats": min_seats, "for": "personal",
-                          "free": False, "account": account, "instance": seen_link.get("id"), "member": member})
+def member_license(lid, slug, package, seats, min_seats, account, member, key=KEY, kind=None):
+    p = {"v": 1, "license": lid, "product": slug, "package": package, "seats": seats, "min_seats": min_seats, "for": "personal",
+         "free": False, "account": account, "instance": seen_link.get("id"), "member": member}
+    if kind:
+        p.update({"license_kind": kind, "unlimited": kind == "unlimited"})
+    payload = json.dumps(p)
     return {"payload": payload, "sig": base64.b64encode(key.sign(payload.encode())).decode(), "key": PUB}
 
 
@@ -140,7 +145,7 @@ class H(BaseHTTPRequestHandler):
                 at = lends.get((m["account"], slug))
                 items.append({"slug": slug, "package": o["package"], "seats": o["seats"], "min_seats": o["min_seats"], "pack": o["seats"] > 1,
                               "lent": None if at is None else ("here" if at == seen_link.get("id") else "elsewhere"),
-                              "license": member_license(o["lid"], slug, o["package"], o["seats"], o["min_seats"], m["account"], m["member"])})
+                              "license": member_license(o["lid"], slug, o["package"], o["seats"], o["min_seats"], m["account"], m["member"], kind=o.get("kind"))})
             return self.reply({"account": m["account"], "items": items})
         if u.path == "/api/instance/library":
             return self.reply({"items": []}) if self.authed() else self.reply({"error": "no"}, 401)
@@ -157,6 +162,7 @@ class H(BaseHTTPRequestHandler):
             m = members.get((self.headers.get("Authorization") or "")[7:])
             if not m or not linked["on"]: return self.reply({"error": "not linked"}, 401)
             k = (m["account"], body.get("slug"))
+            if u.path in ("/api/member/lend", "/api/member/take-back"): lend_calls.append(dict(body))
             if u.path == "/api/member/lend":
                 if lends.get(k) not in (None, seen_link.get("id")): return self.reply({"error": "Those seats are lent to another Llamble"}, 409)
                 lends[k] = seen_link.get("id"); return self.reply({"ok": True, "lent": "here"})

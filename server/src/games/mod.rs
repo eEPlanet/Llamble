@@ -686,21 +686,24 @@ pub async fn save_license(state: &Shared, lic: &Value, p: &Value, owner: Option<
 /// before accounts could be linked: "legacy").
 pub async fn licenses(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json<Value>> {
     require_enabled(&state)?;
-    let rows: Vec<(String, String, String, Option<String>, i64, i64, Option<String>, String, i64)> =
-        sqlx::query_as("SELECT id, package_id, owner_kind, owner_id, seats, min_seats, lent_to, source, elsewhere FROM game_licenses WHERE owner_id = ? OR (? AND (owner_kind = 'instance' OR lent_to IS NOT NULL)) ORDER BY added_at DESC")
+    let rows: Vec<(String, String, String, Option<String>, i64, i64, Option<String>, String, i64, String)> =
+        sqlx::query_as("SELECT id, package_id, owner_kind, owner_id, seats, min_seats, lent_to, source, elsewhere, data FROM game_licenses WHERE owner_id = ? OR (? AND (owner_kind = 'instance' OR lent_to IS NOT NULL)) ORDER BY added_at DESC")
             .bind(&auth.id)
             .bind(approver(&state, &auth))
             .fetch_all(&state.db)
             .await?;
     let mut out = vec![];
-    for (id, package, kind, owner, seats, min_seats, lent, source, elsewhere) in rows {
+    for (id, package, kind, owner, seats, min_seats, lent, source, elsewhere, data) in rows {
+        // a personal copy, a seat pack or unlimited seats (older licenses: by their seats)
+        let payload = serde_json::from_str::<Value>(&data).ok().and_then(|l| l["payload"].as_str().and_then(|p| serde_json::from_str::<Value>(p).ok())).unwrap_or(Value::Null);
+        let license_kind = payload["license_kind"].as_str().map(str::to_string).unwrap_or_else(|| if seats > 1 { "seats".into() } else { "personal".into() });
         let name = match &owner {
             Some(o) => sqlx::query_scalar::<_, String>("SELECT COALESCE(NULLIF(display_name, ''), username) FROM users WHERE id = ?").bind(o).fetch_optional(&state.db).await?.unwrap_or_default(),
             None => String::new(),
         };
         out.push(json!({
             "id": id, "package": package, "kind": kind, "mine": owner.as_deref() == Some(auth.id.as_str()), "owner_name": name, "seats": seats, "min_seats": min_seats,
-            "lent": lent, "source": source, "legacy": source == "file", "lent_elsewhere": elsewhere != 0,
+            "license_kind": license_kind, "unlimited": license_kind == "unlimited", "lent": lent, "source": source, "legacy": source == "file", "lent_elsewhere": elsewhere != 0,
         }));
     }
     Ok(Json(json!({ "licenses": out })))
@@ -731,14 +734,19 @@ pub async fn lend(State(state): State<Shared>, auth: AuthUser, Path(id): Path<St
         _ => return Err(AppError::forbidden()),
     };
     if source == "account" {
-        if r.action == "offer" && seats <= 1 {
-            return Err(AppError::bad("That's a copy for one person, not a seat pack"));
+        let payload = serde_json::from_str::<Value>(&data).ok().and_then(|l| l["payload"].as_str().and_then(|p| serde_json::from_str::<Value>(p).ok())).unwrap_or(Value::Null);
+        let personal = match payload["license_kind"].as_str() {
+            Some(k) => k == "personal",
+            None => seats <= 1,
+        };
+        if r.action == "offer" && personal {
+            return Err(AppError::bad("That's a copy for one person, not seats to lend"));
         }
-        let slug = serde_json::from_str::<Value>(&data).ok().and_then(|l| l["payload"].as_str().and_then(|p| serde_json::from_str::<Value>(p).ok())).and_then(|p| p["product"].as_str().map(str::to_string)).unwrap_or_default();
+        let slug = payload["product"].as_str().unwrap_or_default().to_string();
         let owner = owner.clone().unwrap_or_default();
         match r.action.as_str() {
-            "offer" => account::store_lend(&state, &owner, &slug, "lend").await?,
-            "take_back" | "decline" => account::store_lend(&state, &owner, &slug, "take-back").await?,
+            "offer" => account::store_lend(&state, &owner, &id, &slug, "lend").await?,
+            "take_back" | "decline" => account::store_lend(&state, &owner, &id, &slug, "take-back").await?,
             _ => {}
         }
     }
