@@ -3,7 +3,7 @@
 // invite picker, and the staff settings.
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { api, session } from "../api";
+import { api, media, session } from "../api";
 import { useStore } from "../store";
 import { openModal, toast } from "../ui";
 import {
@@ -13,7 +13,7 @@ import {
 import { answerAsk, askButtons, askText, useAsks } from "../gameask";
 import { setGameVoiceWanted, useGameVoice } from "../gamevoice";
 import { leaveVoice, useVoice } from "../voice";
-import { Icon, Toggle } from "./common";
+import { Avatar, Icon, Toggle } from "./common";
 
 function TRow({ on, onChange, label }: { on: boolean; onChange: (v: boolean) => void; label: string }) {
   return (
@@ -1039,82 +1039,221 @@ function WatchArea({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
   );
 }
 
+/** A stat value the way the game describes it: time (seconds) as m:ss, percent, or a number with
+ *  its unit ("12 wins"). */
+export function fmtStat(v: number, def?: { format?: string; unit?: string; name?: string } | null): string {
+  if (v == null || !isFinite(v)) return "–";
+  const f = def?.format;
+  if (f === "time") {
+    const t = Math.max(0, Math.round(v));
+    const h = Math.floor(t / 3600);
+    const m = Math.floor((t % 3600) / 60);
+    const sec = String(t % 60).padStart(2, "0");
+    return h ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`;
+  }
+  const n = Number.isInteger(v) ? v.toLocaleString() : Number(v).toLocaleString(undefined, { maximumFractionDigits: 1 });
+  if (f === "percent") return `${n}%`;
+  return def?.unit ? `${n} ${def.unit}` : n;
+}
+
+function Moved({ m }: { m: number | "new" | null | undefined }) {
+  if (m === "new") return <span className="lb-moved new" title="New on the board this week">NEW</span>;
+  if (typeof m !== "number" || m === 0) return <span className="lb-moved same" title="Same place as a week ago">–</span>;
+  return (
+    <span className={"lb-moved " + (m > 0 ? "up" : "down")} title={`${m > 0 ? "Up" : "Down"} ${Math.abs(m)} since last week`}>
+      {m > 0 ? "▲" : "▼"}
+      {Math.abs(m)}
+    </span>
+  );
+}
+
+function Seg<T extends string>({ value, options, onChange }: { value: T; options: [T, string][]; onChange: (v: T) => void }) {
+  return (
+    <div className="lb-seg">
+      {options.map(([k, label]) => (
+        <button key={k} className={k === value ? "on" : ""} onClick={() => onChange(k)}>
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 /** A game's leaderboards (this Llamble) and your achievements, on its card in Home → Games. */
 function GameStats({ p, g }: { p: GamePackage; g: GameInfo }) {
   const [tab, setTab] = useState<"board" | "ach">("board");
   const [stat, setStat] = useState<string>("");
   const [mode, setMode] = useState<string>("");
+  const [period, setPeriod] = useState<"all" | "month" | "week">("all");
+  const [scope, setScope] = useState<"everyone" | "friends">("everyone");
   const [board, setBoard] = useState<any>(null);
   const [ach, setAch] = useState<any[] | null>(null);
   const base = `/api/games/stats/${encodeURIComponent(p.id)}`;
   useEffect(() => {
-    const q = new URLSearchParams({ game: g.id, ...(stat ? { stat } : {}), ...(mode ? { mode } : {}) });
+    const q = new URLSearchParams({ game: g.id, period, scope, ...(stat ? { stat } : {}), ...(mode ? { mode } : {}) });
     api(`${base}/leaderboard?${q}`).then(setBoard).catch(() => setBoard({ rows: [], stats: [], modes: [] }));
-  }, [p.id, g.id, stat, mode]);
+  }, [p.id, g.id, stat, mode, period, scope]);
   useEffect(() => {
-    if (tab === "ach") api(`${base}/achievements/@me`).then((r) => setAch(r.achievements.filter((a: any) => a.game === g.id))).catch(() => setAch([]));
-  }, [tab, p.id, g.id]);
-  const statName = (id: string) => board?.stats?.find((s: any) => s.id === id)?.name ?? id;
+    api(`${base}/achievements/@me`).then((r) => setAch(r.achievements.filter((a: any) => a.game === g.id))).catch(() => setAch([]));
+  }, [p.id, g.id]);
+  const def = board?.stat_def ?? board?.stats?.find((s: any) => s.id === board?.stat);
+  const rows: any[] = board?.rows ?? [];
+  const podium = rows.filter((r) => r.rank <= 3).slice(0, 3);
+  const rest = rows.filter((r) => !podium.includes(r));
+  const me = board?.me && !rows.some((r) => r.me) ? board.me : null;
+  const got = ach?.filter((a) => a.unlocked).length ?? 0;
+  const hasAch = (g.achievements ?? 0) > 0 || (ach?.length ?? 0) > 0;
+  const Row = ({ r }: { r: any }) => (
+    <div className={"lb-row" + (r.me ? " me" : "")}>
+      <span className="lb-rank">{r.rank}</span>
+      <Avatar user={{ id: r.user, username: r.name, display_name: r.name, avatar_file_id: r.avatar } as any} size={32} />
+      <span className="grow lb-name">
+        {r.me ? "You" : r.name}
+        {r.level ? <span className="lb-level">Lv {r.level}</span> : null}
+      </span>
+      {period === "all" && <Moved m={r.moved} />}
+      <span className="lb-value">{fmtStat(r.value, def)}</span>
+    </div>
+  );
   return (
     <div className="game-stats">
       <div className="watch-tabs">
         <button className={"watch-tab" + (tab === "board" ? " on" : "")} onClick={() => setTab("board")}>
           Leaderboards
         </button>
-        {(g.achievements ?? 0) > 0 && (
+        {hasAch && (
           <button className={"watch-tab" + (tab === "ach" ? " on" : "")} onClick={() => setTab("ach")}>
-            Achievements
+            Achievements {ach ? `${got}/${ach.length}` : ""}
           </button>
         )}
       </div>
       {tab === "board" && board && (
-        <>
-          <div className="lobby-filters">
-            <select value={board.stat} onChange={(e) => setStat(e.target.value)}>
-              {(board.stats ?? []).map((s: any) => (
-                <option key={s.id} value={s.id}>
-                  {s.name || s.id}
-                </option>
-              ))}
-            </select>
-            {board.modes?.length > 0 && (
-              <select value={mode} onChange={(e) => setMode(e.target.value)}>
-                <option value="">Every mode</option>
-                {board.modes.map((m: string) => (
-                  <option key={m} value={m}>
-                    {m}
-                  </option>
-                ))}
-              </select>
-            )}
+        <div className="lb">
+          <div className="lb-chips">
+            {(board.stats ?? []).map((s: any) => (
+              <button key={s.id} className={"lb-chip" + (s.id === board.stat ? " on" : "")} onClick={() => setStat(s.id)}>
+                {s.name || s.id}
+              </button>
+            ))}
           </div>
-          {board.rows.length === 0 && <p className="muted small">Nobody here has played {g.name} yet.</p>}
-          {board.rows.map((r: any) => (
-            <div key={r.user} className="board-row">
-              <span className="board-rank">{r.rank}</span>
-              <span className="grow">
-                {r.name}
-                {r.level ? <span className="muted small"> · level {r.level}</span> : null}
-              </span>
-              <span className="bold" title={statName(board.stat)}>
-                {Number.isInteger(r.value) ? r.value : Number(r.value).toFixed(1)}
-              </span>
+          {board.modes?.length > 0 && (
+            <div className="lb-chips small">
+              <button className={"lb-chip" + (mode === "" ? " on" : "")} onClick={() => setMode("")}>
+                Every mode
+              </button>
+              {board.modes.map((m: string) => (
+                <button key={m} className={"lb-chip" + (mode === m ? " on" : "")} onClick={() => setMode(m)}>
+                  {m}
+                </button>
+              ))}
             </div>
+          )}
+          <div className="lb-filters">
+            <Seg value={scope} onChange={setScope} options={[["everyone", "Everyone"], ["friends", "Friends"]]} />
+            <Seg value={period} onChange={setPeriod} options={[["all", "All time"], ["month", "This month"], ["week", "This week"]]} />
+          </div>
+          {rows.length === 0 && (
+            <div className="lb-empty">
+              <Icon name="trophy" size={28} />
+              <p className="muted small">{scope === "friends" ? "None of your friends here have played yet." : period === "all" ? `Nobody here has played ${g.name} yet.` : "No games in this stretch yet."}</p>
+            </div>
+          )}
+          {podium.length > 0 && (
+            <div className="lb-podium">
+              {[podium[1], podium[0], podium[2]].map((r, i) =>
+                r ? (
+                  <div key={r.user} className={`lb-step place-${r.rank}` + (r.me ? " me" : "")}>
+                    <div className="lb-medal">{r.rank}</div>
+                    <Avatar user={{ id: r.user, username: r.name, display_name: r.name, avatar_file_id: r.avatar } as any} size={r.rank === 1 ? 64 : 52} />
+                    <div className="lb-step-name">{r.me ? "You" : r.name}</div>
+                    <div className="lb-step-value">{fmtStat(r.value, def)}</div>
+                    {period === "all" && <Moved m={r.moved} />}
+                    <div className="lb-block" />
+                  </div>
+                ) : (
+                  <div key={"empty" + i} className="lb-step empty" />
+                ),
+              )}
+            </div>
+          )}
+          {rest.map((r) => (
+            <Row key={r.user} r={r} />
           ))}
-        </>
+          {me && (
+            <>
+              <div className="lb-gap">⋯</div>
+              <Row r={me} />
+            </>
+          )}
+          {board.players > 0 && (
+            <p className="muted small lb-foot">
+              {board.players} {board.players === 1 ? "player" : "players"} {scope === "friends" ? "among you and your friends" : "on this Llamble"}
+              {period === "all" ? " · arrows show the change since last week" : ""}
+            </p>
+          )}
+        </div>
       )}
       {tab === "ach" && ach && (
-        <div className="game-list">
-          {ach.map((a) => (
-            <div key={a.id} className={"game-row" + (a.unlocked ? "" : " locked")}>
-              <span className="grow">{a.name || a.id}</span>
-              <span className="muted small">{a.unlocked ? `Unlocked ${new Date(a.unlocked_at).toLocaleDateString()}` : "Locked"}</span>
+        <div className="ach">
+          <div className="ach-summary">
+            <span>
+              <b>{got}</b> of {ach.length} unlocked
+            </span>
+            <div className="ach-bar">
+              <div style={{ width: `${ach.length ? (got / ach.length) * 100 : 0}%` }} />
             </div>
-          ))}
+          </div>
+          <div className="ach-grid">
+            {[...ach]
+              .sort((a, b) => Number(b.unlocked) - Number(a.unlocked) || (b.unlocked_at ?? 0) - (a.unlocked_at ?? 0) || prog(b) - prog(a))
+              .map((a) => (
+                <div key={a.id} className={"ach-card" + (a.unlocked ? " got" : " locked") + (a.hidden && !a.unlocked ? " secret" : "")}>
+                  <div className="ach-pic">
+                    {a.picture ? <img src={media(a.picture)} alt="" draggable={false} /> : <Icon name={a.hidden && !a.unlocked ? "lock" : "trophy"} size={26} />}
+                    {!a.unlocked && a.picture && (
+                      <span className="ach-lock">
+                        <Icon name="lock" size={14} />
+                      </span>
+                    )}
+                  </div>
+                  <div className="ach-body">
+                    <div className="ach-name">{a.name || a.id}</div>
+                    {a.description && <div className="ach-desc">{a.description}</div>}
+                    {!a.unlocked && a.progress && (
+                      <div className="ach-prog">
+                        <div className="ach-bar small">
+                          <div style={{ width: `${prog(a) * 100}%` }} />
+                        </div>
+                        <span>
+                          {fmtStat(Math.min(a.progress.value, a.progress.target), { format: a.progress.format })} / {fmtStat(a.progress.target, { format: a.progress.format, unit: a.progress.unit ?? (a.progress.stat_name || "").toLowerCase() })}
+                        </span>
+                      </div>
+                    )}
+                    <div className="ach-meta">
+                      {a.unlocked ? <span className="ach-when">Unlocked {new Date(a.unlocked_at).toLocaleDateString()}</span> : <span>{a.hidden ? "Secret" : "Locked"}</span>}
+                      {a.rarity != null && (
+                        <span className={"ach-rarity" + (a.rarity > 0 && a.rarity <= 10 ? " rare" : "")} title="Share of this game's players on this Llamble who have it">
+                          {a.rarity > 0 ? `${a.rarity}% of players here${a.rarity <= 10 ? " · rare" : ""}` : "Nobody here has it yet"}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ))}
+          </div>
         </div>
       )}
     </div>
   );
+}
+
+/** How far along a locked achievement is, 0 to 1 (stat goals only). */
+function prog(a: any): number {
+  if (a.unlocked) return 1;
+  const pr = a.progress;
+  if (!pr || !pr.target) return 0;
+  if (pr.higher_is_better === false) return pr.value <= pr.target ? 1 : 0;
+  return Math.max(0, Math.min(1, pr.value / pr.target));
 }
 
 // ---------------------------------------------------------------- side panel hubs

@@ -518,6 +518,63 @@ pub async fn serve(State(state): State<Shared>, Path((token, path)): Path<(Strin
     r
 }
 
+/// Pictures a package's manifest points at (achievement pictures, store art in "media"), for
+/// Llamble's own screens: only image files the manifest names, from the active version.
+pub async fn media(State(state): State<Shared>, _auth: AuthUser, Path((package, path)): Path<(String, String)>) -> Response {
+    let bad = || (StatusCode::NOT_FOUND, "not found").into_response();
+    if path.contains("..") || path.starts_with('/') || path.contains('\\') {
+        return bad();
+    }
+    let Some((version, m)) = active(&state, &package).await else { return bad() };
+    if !media_paths(&m).iter().any(|p| p == &path) {
+        return bad();
+    }
+    let ct = match path.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "svg" => "image/svg+xml",
+        _ => return bad(),
+    };
+    let file = package_dir(&state, &package, &version).join("files").join(&path);
+    let Ok(bytes) = tokio::fs::read(&file).await else { return bad() };
+    if bytes.len() > 8 * 1024 * 1024 {
+        return bad();
+    }
+    let mut r = Response::new(Body::from(bytes));
+    let h = r.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(ct));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=86400"));
+    h.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
+    // a picture, never a page: no scripts even if someone opens an SVG directly
+    h.insert("content-security-policy", HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'; sandbox"));
+    r
+}
+
+/// Every picture path a manifest names: each game's achievement pictures, and "media" lists
+/// (package-level and per game) for art.
+pub fn media_paths(m: &Value) -> Vec<String> {
+    let mut out = vec![];
+    let mut take = |v: &Value| {
+        if let Some(s) = v.as_str() {
+            out.push(s.trim_start_matches("./").to_string());
+        }
+    };
+    for x in m["media"].as_array().into_iter().flatten() {
+        take(x);
+    }
+    for g in m["games"].as_array().into_iter().flatten() {
+        for a in g["achievements"].as_array().into_iter().flatten() {
+            take(&a["picture"]);
+        }
+        for x in g["media"].as_array().into_iter().flatten() {
+            take(x);
+        }
+    }
+    out
+}
+
 fn subtle_eq(a: &[u8], b: &[u8]) -> bool {
     a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }

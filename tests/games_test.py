@@ -38,6 +38,7 @@ def package(key, pid, paid=False, version="1.0.0", raw=False):
         "server/linux/ref": open(os.path.join(HERE, "fake_referee.py"), "rb").read(),
         "client/web/index.html": b"<!doctype html><title>ttt</title>",
         "client/web/game.pck": b"\x00pck",
+        "art/first_win.png": b"\x89PNG\r\n\x1a\nfake",
     }
     m = {
         "id": pid, "name": "Test Games", "studio": "Test", "publisher": "Test", "version": version, "protocol": 1,
@@ -53,11 +54,12 @@ def package(key, pid, paid=False, version="1.0.0", raw=False):
             {"id": "duel", "name": "Duel", "slots": {"min": 2, "max": 2, "names": ["X", "O"]}, "competitive": True,
              "spectate": {"allowed": True, "modes": ["feed", "follow"]}, "kids_ok": True, "options": [], "server": "referee",
              "stats": [{"id": "marks", "name": "Marks", "kind": "sum"}, {"id": "xp", "name": "XP", "kind": "sum"},
-                       {"id": "fastest_win", "name": "Fastest win", "kind": "min", "higher_is_better": False},
+                       {"id": "fastest_win", "name": "Fastest win", "kind": "min", "higher_is_better": False, "format": "time"},
                        {"id": "bogus", "name": "Bogus", "kind": "count"}],
-             "achievements": [{"id": "first_win", "name": "First win", "goal": {"stat": "wins", "value": 1}},
-                              {"id": "veteran", "name": "Veteran", "goal": {"stat": "games_played", "value": 100}},
-                              {"id": "three_in_a_row", "name": "Three in a row", "goal": "game"}],
+             "achievements": [{"id": "first_win", "name": "First win", "description": "Win a game", "picture": "art/first_win.png", "goal": {"stat": "wins", "value": 1}},
+                              {"id": "veteran", "name": "Veteran", "description": "Play 100 games", "goal": {"stat": "games_played", "value": 100}},
+                              {"id": "three_in_a_row", "name": "Three in a row", "goal": "game"},
+                              {"id": "secret_one", "name": "Hidden thing", "description": "Never shown until unlocked", "goal": "game", "hidden": True}],
              "levels": {"stat": "xp", "per_level": 50}}],
         "client": {"web": "client/web/index.html"},
         "server": {"type": "native", "protocol": "referee-jsonl/1", "builds": {"linux-x64": "server/linux/ref"}},
@@ -533,6 +535,34 @@ assert us["totals"]["wins"] == 7 and us["totals"]["games_played"] == 8 and us["l
 assert len(us["matches"]) == 8 and us["matches"][0]["verified"]
 ach = {a["id"]: a for a in ok(requests.get(f"{B}/api/games/stats/{P}/achievements/{WID}", headers=H(X)))["achievements"]}
 assert ach["first_win"]["unlocked"] and ach["three_in_a_row"]["unlocked"] and not ach["veteran"]["unlocked"]
+# details: description, picture (served from the package), progress toward stat goals, rarity, secrets
+fwa, vet, sec = ach["first_win"], ach["veteran"], ach["secret_one"]
+assert fwa["description"] == "Win a game" and fwa["picture"] == f"/api/games/media/{P}/art/first_win.png", fwa
+pic = requests.get(B + fwa["picture"], headers=H(X))
+assert pic.status_code == 200 and pic.headers["content-type"] == "image/png" and pic.content.startswith(b"\x89PNG"), pic.status_code
+assert "sandbox" in pic.headers["content-security-policy"]
+assert requests.get(f"{B}/api/games/media/{P}/server/linux/ref", headers=H(X)).status_code == 404, "only pictures the manifest names"
+assert requests.get(f"{B}/api/games/media/{P}/client/web/index.html", headers=H(X)).status_code == 404
+assert requests.get(f"{B}/api/games/media/{P}/art/first_win.png").status_code == 401, "signed in only"
+assert vet["progress"]["value"] == 8 and vet["progress"]["target"] == 100 and vet["progress"]["stat"] == "games_played", vet
+assert 0 < fwa["rarity"] <= 100 and vet["rarity"] == 0
+assert sec["hidden"] and sec["name"] == "Secret achievement" and "Never shown" not in json.dumps(sec) and sec["picture"] is None, sec
+mine = ok(requests.get(f"{B}/api/games/stats/{P}/achievements/@me", headers=H(W)))
+assert mine["total"] == 4 and mine["unlocked"] == 2, (mine["total"], mine["unlocked"])
+# boards: your own row, pictures, this week / this month, friends only, how far people moved
+assert lb["rows"][0]["me"] is False and lb["me"]["user"] == XID and lb["me"]["rank"] == 2 and "avatar" in lb["rows"][0], lb["me"]
+assert lb["players"] == 4 and lb["period"] == "all" and lb["stat_def"]["id"] == "wins"
+assert all(r["moved"] == "new" for r in lb["rows"]), "everyone's matches are from this week"
+wk = ok(requests.get(f"{B}/api/games/stats/{P}/leaderboard", headers=H(X), params={"game": "duel", "stat": "wins", "period": "week"}))
+assert {r["user"]: r["value"] for r in wk["rows"]} == wins and wk["rows"][0]["moved"] is None, wk["rows"]
+mo = ok(requests.get(f"{B}/api/games/stats/{P}/leaderboard", headers=H(X), params={"game": "duel", "stat": "fastest_win", "period": "month"}))
+assert mo["rows"][0]["value"] == 5 and mo["stat_def"]["format"] == "time"
+fr = ok(requests.get(f"{B}/api/games/stats/{P}/leaderboard", headers=H(X), params={"game": "duel", "stat": "wins", "scope": "friends"}))
+assert [r["user"] for r in fr["rows"]] == [XID] and fr["rows"][0]["rank"] == 1, "no friends yet: just you"
+ok(requests.post(f"{B}/api/friends", headers=H(X), json={"username": "wren"}))
+ok(requests.put(f"{B}/api/friends/{XID}", headers=H(W)))
+fr = ok(requests.get(f"{B}/api/games/stats/{P}/leaderboard", headers=H(X), params={"game": "duel", "stat": "wins", "scope": "friends"}))
+assert [r["user"] for r in fr["rows"]] == [WID, XID], fr["rows"]
 
 # ---- the ways to watch (the game's modes; the host turns them on and off)
 call(Z, {"op": "join", "id": DL, "spectate": True})

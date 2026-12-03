@@ -1,8 +1,10 @@
 //! Stats, leaderboards and achievements, for this instance.
 //!
 //! A game's manifest declares its stats and achievements:
-//!   "stats": [{"id": "captures", "name": "Captures", "kind": "sum" | "max" | "min" | "count", "higher_is_better": true}]
-//!   "achievements": [{"id": "first_win", "name": "First win", "picture": "...", "goal": {"stat": "wins", "value": 1} | "game"}]
+//!   "stats": [{"id": "captures", "name": "Captures", "kind": "sum" | "max" | "min" | "count", "higher_is_better": true,
+//!              "format": "number" | "time" | "percent", "unit": "captures"}]   (time = seconds)
+//!   "achievements": [{"id": "first_win", "name": "First win", "description": "Win a game", "picture": "art/first_win.png",
+//!                     "goal": {"stat": "wins", "value": 1} | "game", "hidden": false}]
 //!   "levels": {"stat": "xp", "per_level": 100}   (optional: levels from an xp stat)
 //! The referee's outcome may carry per-player stats {"stats": {"0": {"captures": 3}}} and
 //! unlocks {"unlocks": {"0": ["perfect_game"]}} (only for "game" goals; Llamble checks the rest).
@@ -235,7 +237,8 @@ pub async fn record_match(state: &Shared, m: &Value, package: &str, game: &str, 
                 .execute(&state.db)
                 .await;
             if r.map(|r| r.rows_affected() > 0).unwrap_or(false) {
-                events.push(json!({ "op": "achievement", "game": game, "id": aid, "name": a["name"], "picture": a["picture"] }));
+                let pic = a["picture"].as_str().map(|p| format!("/api/games/media/{}/{}", package, p.trim_start_matches("./")));
+                events.push(json!({ "op": "achievement", "game": game, "id": aid, "name": a["name"], "description": a["description"], "picture": pic }));
             }
         }
         let lvl = gi["levels"]["stat"].as_str().and_then(|s| totals.get(s)).and_then(|t| t.as_f64()).and_then(|t| level(&gi, t));
@@ -253,6 +256,10 @@ pub struct BoardQ {
     pub stat: Option<String>,
     pub mode: Option<String>,
     pub limit: Option<i64>,
+    /// "all" (default), "month" (last 30 days) or "week" (last 7 days)
+    pub period: Option<String>,
+    /// "everyone" (default) or "friends" (you and your friends)
+    pub scope: Option<String>,
 }
 
 fn pick_game(m: &Value, game: Option<&str>) -> ApiResult<Value> {
@@ -262,8 +269,71 @@ fn pick_game(m: &Value, game: Option<&str>) -> ApiResult<Value> {
     }
 }
 
-/// A leaderboard: one game, one stat, one mode (or all modes), for this instance.
-pub async fn leaderboard(State(state): State<Shared>, _auth: AuthUser, Path(package): Path<String>, Query(q): Query<BoardQ>) -> ApiResult<Json<Value>> {
+const DAY_MS: i64 = 24 * 3600 * 1000;
+
+/// One stat's standings from the match records, for matches that ended in [since, until).
+/// (All-time totals live in game_stats; this is for a time window, and for "a week ago".)
+async fn board_from_matches(state: &Shared, package: &str, game: &str, mode: &str, d: &Value, since: i64, until: i64) -> Vec<(String, f64)> {
+    let stat = d["id"].as_str().unwrap_or("");
+    let x = "json_extract(p.stats, ?)";
+    // CAST: the match records hold whole numbers, and the board reads REALs
+    let agg = match kind(d) {
+        "max" => format!("CAST(MAX({x}) AS REAL)"),
+        "min" => format!("CAST(MIN({x}) AS REAL)"),
+        "count" => format!("CAST(SUM(CASE WHEN {x} != 0 THEN 1 ELSE 0 END) AS REAL)"),
+        _ => format!("CAST(SUM({x}) AS REAL)"),
+    };
+    let sql = format!(
+        "SELECT p.user_id, {agg} AS v FROM game_match_players p JOIN game_matches m ON m.id = p.match_id \
+         WHERE m.package_id = ? AND m.game = ? AND (? = '' OR m.mode = ?) AND m.ended_at >= ? AND m.ended_at < ? \
+         AND json_extract(p.stats, ?) IS NOT NULL GROUP BY p.user_id"
+    );
+    let path = format!("$.\"{}\"", stat.replace('"', ""));
+    sqlx::query_as::<_, (String, Option<f64>)>(&sql)
+        .bind(&path)
+        .bind(package)
+        .bind(game)
+        .bind(mode)
+        .bind(mode)
+        .bind(since)
+        .bind(until)
+        .bind(&path)
+        .fetch_all(&state.db)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(u, v)| v.map(|v| (u, v)))
+        .collect()
+}
+
+/// Sort best first and give ranks; ties share a rank (1, 2, 2, 4).
+fn ranked(mut rows: Vec<(String, f64)>, higher: bool) -> Vec<(usize, String, f64)> {
+    rows.sort_by(|a, b| {
+        let o = a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal);
+        if higher {
+            o.reverse()
+        } else {
+            o
+        }
+    });
+    let mut out = vec![];
+    let mut last: Option<f64> = None;
+    let mut rank = 0;
+    for (i, (u, v)) in rows.into_iter().enumerate() {
+        if last != Some(v) {
+            rank = i + 1;
+            last = Some(v);
+        }
+        out.push((rank, u, v));
+    }
+    out
+}
+
+/// A leaderboard: one game, one stat, one mode (or all modes), for this instance; everyone or
+/// just you and your friends; all time, the last 30 days or the last 7. Each row has the
+/// person's picture and level; all-time boards also say how far each person moved this week.
+/// Your own row comes back too ("me"), even when you're not in the top rows.
+pub async fn leaderboard(State(state): State<Shared>, auth: AuthUser, Path(package): Path<String>, Query(q): Query<BoardQ>) -> ApiResult<Json<Value>> {
     super::require_enabled(&state)?;
     let (_, m) = super::active(&state, &package).await.ok_or_else(AppError::not_found)?;
     let gi = pick_game(&m, q.game.as_deref())?;
@@ -271,26 +341,85 @@ pub async fn leaderboard(State(state): State<Shared>, _auth: AuthUser, Path(pack
     let defs = stat_defs(&gi);
     let stat = q.stat.clone().unwrap_or_else(|| gi["levels"]["stat"].as_str().map(String::from).unwrap_or("wins".into()));
     let d = def(&defs, &stat).cloned().ok_or_else(|| AppError::bad("No such stat"))?;
-    let limit = q.limit.unwrap_or(50).clamp(1, 200);
-    let order = if higher_better(&d) { "DESC" } else { "ASC" };
+    let limit = q.limit.unwrap_or(50).clamp(1, 200) as usize;
     let mode = q.mode.clone().unwrap_or_default();
-    let sql = format!(
-        "SELECT s.user_id, COALESCE(NULLIF(u.display_name, ''), u.username), {} AS v FROM game_stats s JOIN users u ON u.id = s.user_id \
-         WHERE s.package_id = ? AND s.game = ? AND s.stat = ? AND (? = '' OR s.mode = ?) GROUP BY s.user_id ORDER BY v {order} LIMIT ?",
-        agg(&d).replace("value", "s.value")
-    );
-    let rows: Vec<(String, String, f64)> = sqlx::query_as(&sql).bind(&package).bind(&game).bind(&stat).bind(&mode).bind(&mode).bind(limit).fetch_all(&state.db).await?;
+    let period = match q.period.as_deref() {
+        Some("week") => "week",
+        Some("month") => "month",
+        _ => "all",
+    };
+    let friends_only = q.scope.as_deref() == Some("friends");
+    let now = now_ms();
+    let rows: Vec<(String, f64)> = if period == "all" {
+        let sql = format!("SELECT user_id, {} AS v FROM game_stats WHERE package_id = ? AND game = ? AND stat = ? AND (? = '' OR mode = ?) GROUP BY user_id", agg(&d));
+        sqlx::query_as::<_, (String, Option<f64>)>(&sql)
+            .bind(&package)
+            .bind(&game)
+            .bind(&stat)
+            .bind(&mode)
+            .bind(&mode)
+            .fetch_all(&state.db)
+            .await?
+            .into_iter()
+            .filter_map(|(u, v)| v.map(|v| (u, v)))
+            .collect()
+    } else {
+        let since = now - if period == "week" { 7 } else { 30 } * DAY_MS;
+        board_from_matches(&state, &package, &game, &mode, &d, since, i64::MAX).await
+    };
+    let keep: Option<Vec<String>> = if friends_only {
+        let mut f: Vec<String> = sqlx::query_scalar("SELECT other_id FROM friends WHERE user_id = ? AND state = 'friend'").bind(&auth.id).fetch_all(&state.db).await?;
+        f.push(auth.id.clone());
+        Some(f)
+    } else {
+        None
+    };
+    let filter = |rows: Vec<(String, f64)>| -> Vec<(String, f64)> {
+        match &keep {
+            Some(k) => rows.into_iter().filter(|(u, _)| k.contains(u)).collect(),
+            None => rows,
+        }
+    };
+    let higher = higher_better(&d);
+    let board = ranked(filter(rows), higher);
+    // all time: where everyone stood a week ago, from the matches before then
+    let before: Option<Vec<(usize, String, f64)>> = if period == "all" {
+        Some(ranked(filter(board_from_matches(&state, &package, &game, &mode, &d, 0, now - 7 * DAY_MS).await), higher))
+    } else {
+        None
+    };
     let lvl_def = gi["levels"]["stat"].as_str().and_then(|s| def(&defs, s)).cloned();
     let mut out = vec![];
-    for (i, (uid, name, v)) in rows.into_iter().enumerate() {
+    let mut me = Value::Null;
+    for (rank, uid, v) in board.iter() {
+        let top = out.len() < limit;
+        let mine = *uid == auth.id;
+        if !top && !mine {
+            continue;
+        }
+        let who: Option<(String, Option<String>)> = sqlx::query_as("SELECT COALESCE(NULLIF(display_name, ''), username), avatar_file_id FROM users WHERE id = ?").bind(uid).fetch_optional(&state.db).await?;
+        let (name, avatar) = who.unwrap_or_default();
         let lvl = match &lvl_def {
-            Some(ld) => total(&state, &uid, &package, &game, ld).await.and_then(|t| level(&gi, t)),
+            Some(ld) => total(&state, uid, &package, &game, ld).await.and_then(|t| level(&gi, t)),
             None => None,
         };
-        out.push(json!({ "rank": i + 1, "user": uid, "name": name, "value": v, "level": lvl }));
+        let moved = before.as_ref().map(|b| match b.iter().find(|(_, u, _)| u == uid) {
+            Some((r, _, _)) => json!(*r as i64 - *rank as i64),
+            None => json!("new"),
+        });
+        let row = json!({ "rank": rank, "user": uid, "name": name, "avatar": avatar, "value": v, "level": lvl, "moved": moved, "me": mine });
+        if mine {
+            me = row.clone();
+        }
+        if top {
+            out.push(row);
+        }
     }
     let modes: Vec<String> = sqlx::query_scalar("SELECT DISTINCT mode FROM game_stats WHERE package_id = ? AND game = ? AND mode != '' ORDER BY mode").bind(&package).bind(&game).fetch_all(&state.db).await?;
-    Ok(Json(json!({ "game": game, "stat": stat, "mode": mode, "stats": defs, "modes": modes, "rows": out, "verified": true })))
+    Ok(Json(json!({
+        "game": game, "stat": stat, "stat_def": d, "mode": mode, "period": period, "scope": if friends_only { "friends" } else { "everyone" },
+        "stats": defs, "modes": modes, "rows": out, "me": me, "players": board.len(), "verified": true
+    })))
 }
 
 #[derive(Deserialize)]
@@ -344,20 +473,48 @@ pub async fn user_stats(State(state): State<Shared>, auth: AuthUser, Path((packa
     Ok(Json(json!({ "user": uid, "package": package, "games": games })))
 }
 
-/// A person's achievements in a package's games (locked ones too, so the list shows goals).
+/// A person's achievements in a package's games, locked ones too: picture, description, how
+/// close they are (for stat goals), when they unlocked it, and how rare it is here (the share
+/// of this game's players on this Llamble who have it). Secret ones ("hidden": true) show no
+/// name, description or picture until unlocked.
 pub async fn achievements(State(state): State<Shared>, auth: AuthUser, Path((package, uid)): Path<(String, String)>) -> ApiResult<Json<Value>> {
     super::require_enabled(&state)?;
     let uid = who(&auth, &uid);
     let (_, m) = super::active(&state, &package).await.ok_or_else(AppError::not_found)?;
     let got: Vec<(String, String, i64)> = sqlx::query_as("SELECT game, achievement, unlocked_at FROM game_achievements WHERE user_id = ? AND package_id = ?").bind(&uid).bind(&package).fetch_all(&state.db).await?;
+    let counts: Vec<(String, String, i64)> = sqlx::query_as("SELECT game, achievement, COUNT(*) FROM game_achievements WHERE package_id = ? GROUP BY game, achievement").bind(&package).fetch_all(&state.db).await?;
+    let media = |p: &Value| p.as_str().map(|p| format!("/api/games/media/{}/{}", package, p.trim_start_matches("./")));
     let mut out = vec![];
     for gi in m["games"].as_array().cloned().unwrap_or_default() {
-        let game = gi["id"].as_str().unwrap_or("");
+        let game = gi["id"].as_str().unwrap_or("").to_string();
+        let defs = stat_defs(&gi);
+        let players: i64 = sqlx::query_scalar("SELECT COUNT(DISTINCT user_id) FROM game_stats WHERE package_id = ? AND game = ?").bind(&package).bind(&game).fetch_one(&state.db).await.unwrap_or(0);
         for a in gi["achievements"].as_array().cloned().unwrap_or_default() {
             let Some(aid) = a["id"].as_str() else { continue };
-            let at = got.iter().find(|(g, x, _)| g == game && x == aid).map(|(_, _, t)| *t);
-            out.push(json!({ "game": game, "id": aid, "name": a["name"], "picture": a["picture"], "goal": a["goal"], "unlocked": at.is_some(), "unlocked_at": at }));
+            let at = got.iter().find(|(g, x, _)| *g == game && x == aid).map(|(_, _, t)| *t);
+            let have = counts.iter().find(|(g, x, _)| *g == game && x == aid).map(|(_, _, n)| *n).unwrap_or(0);
+            let rarity = if players > 0 { Some(((have as f64 / players as f64) * 1000.0).round() / 10.0) } else { None };
+            let secret = a["hidden"].as_bool().unwrap_or(false) && at.is_none();
+            // how close: a stat goal shows your total against the target
+            let mut progress = Value::Null;
+            if let Value::Object(g) = &a["goal"] {
+                let st = g.get("stat").and_then(|s| s.as_str()).unwrap_or("");
+                if let (Some(d), Some(target)) = (def(&defs, st), g.get("value").and_then(|v| v.as_f64())) {
+                    let have = total(&state, &uid, &package, &game, d).await.unwrap_or(0.0);
+                    progress = json!({ "stat": st, "stat_name": d["name"], "value": have, "target": target, "higher_is_better": higher_better(d), "format": d["format"], "unit": d["unit"] });
+                }
+            }
+            if secret {
+                out.push(json!({ "game": game, "id": aid, "hidden": true, "name": "Secret achievement", "description": "Keep playing to find it.", "picture": null, "progress": null, "unlocked": false, "unlocked_at": null, "rarity": rarity }));
+                continue;
+            }
+            out.push(json!({
+                "game": game, "id": aid, "name": a["name"], "description": a["description"], "picture": media(&a["picture"]),
+                "goal": a["goal"], "progress": progress, "hidden": a["hidden"].as_bool().unwrap_or(false),
+                "unlocked": at.is_some(), "unlocked_at": at, "rarity": rarity
+            }));
         }
     }
-    Ok(Json(json!({ "user": uid, "package": package, "achievements": out })))
+    let unlocked = out.iter().filter(|a| a["unlocked"] == true).count();
+    Ok(Json(json!({ "user": uid, "package": package, "achievements": out, "unlocked": unlocked, "total": out.len() })))
 }

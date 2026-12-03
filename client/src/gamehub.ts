@@ -287,7 +287,7 @@ export function onGameEvent(t: string, d: any) {
       break;
     case "achievement":
       // the game shows its own when it's open
-      if (!frameOpenFor(d.package)) toast(`Achievement unlocked: ${msg.name || msg.id}`);
+      if (!frameOpenFor(d.package)) toast(`🏆 Achievement unlocked: ${msg.name || msg.id}${msg.description ? ` · ${msg.description}` : ""}`);
       break;
     case "standings":
       useGames.setState({ standings: { session: msg.session, rows: msg.rows || [] } });
