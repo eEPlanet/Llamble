@@ -284,6 +284,7 @@ pub async fn link_done(State(state): State<Shared>, Query(q): Query<LinkedQ>) ->
     super::announce(&state).await;
     let online = state.hub.online_users();
     state.hub.send_users(&online, "CONFIG_UPDATE", &json!({ "games": { "on": true } }));
+    super::account::sync_lends(&state).await;
     done_page("Linked", "This Llamble is linked to your Llamble account, and games are on. You can close this and go back to Llamble.")
 }
 
@@ -318,7 +319,8 @@ pub async fn browse(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Js
         .cloned()
         .unwrap_or_default()
         .into_iter()
-        .filter(|i| i["kind"] == "game")
+        // games, and add-ons for them (installed beside their base game)
+        .filter(|i| i["kind"] == "game" || i["kind"] == "addon")
         .map(|mut i| {
             let here = i["package"].as_str().map(|p| installed.iter().any(|x| x == p)).unwrap_or(false);
             i["installed"] = json!(here);

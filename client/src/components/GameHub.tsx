@@ -41,9 +41,63 @@ function modesOf(s: Record<string, any>): string[] {
 function seatText(p: GamePackage): string {
   if (p.free) return "Free";
   const parts: string[] = [];
-  if ((p.seats.total ?? 0) > 0) parts.push(`${p.seats.open ?? 0} of ${p.seats.total} seats open`);
+  if ((p.seats.total ?? 0) >= 1_000_000) parts.push("unlimited seats");
+  else if ((p.seats.total ?? 0) > 0) parts.push(`${p.seats.open ?? 0} of ${p.seats.total} seats open`);
+  if (p.seats.reserved) parts.push(`${p.seats.reserved} reserved${p.seats.idle_shared ? ` (${p.seats.idle_shared} shared while idle)` : ""}`);
+  if (p.seats.my_reserved) parts.push("one is yours");
   if (p.seats.personal) parts.push("you have your own copy");
   return parts.length ? parts.join(" · ") : "Not owned here";
+}
+
+/** The game's add-ons in its hub: which come with it, which you own, the seats lent here. */
+function AddonsLine({ p }: { p: GamePackage }) {
+  const list = (p.addons ?? []).filter((a) => a.installed || a.mine);
+  if (!list.length) return null;
+  return (
+    <div className="muted small game-addons">
+      Add-ons:{" "}
+      {list.map((a, i) => (
+        <span key={a.id}>
+          {i > 0 && ", "}
+          {a.name}
+          {a.included ? " (comes with the game)" : a.free ? " (free)" : a.mine ? " (yours)" : a.unlimited ? " (unlimited seats here)" : a.pool ? ` (${a.pool} seat${a.pool === 1 ? "" : "s"} here)` : " (no seats here)"}
+          {!a.installed && " · not on this Llamble yet"}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/** A lobby's add-ons: the host turns them on or off; one is only on in a match if everyone
+ * playing is covered (their own copy, included, free, or a seat lent here). */
+function LobbyAddons({ lobby, send, host, playing }: { lobby: Lobby; send: (m: Record<string, any>) => void; host: boolean; playing: boolean }) {
+  const list = lobby.addons ?? [];
+  if (!list.length) return null;
+  const active = lobby.addons_active ?? [];
+  return (
+    <div className="lobby-addons">
+      <h4>Add-ons</h4>
+      {list.map((a) => (
+        <div key={a.id} className="perm-row">
+          <span className="grow">
+            {a.name}
+            <span className="muted small">
+              {a.included ? " · comes with the game" : a.free ? " · free" : ""}
+              {playing && active.includes(a.id) ? " · on in this match" : ""}
+              {a.on && !playing && (a.ready ? (a.need ? ` · ${a.need} use${a.need === 1 ? "s" : ""} a seat lent here` : " · everyone has it") : ` · ${a.why}: ${a.uncovered.join(", ")} don't have it`)}
+            </span>
+          </span>
+          {host && !playing ? (
+            <button className={"btn small" + (a.on ? "" : " secondary")} onClick={() => send({ op: "set_addon", id: a.id, on: !a.on })}>
+              {a.on ? "On" : "Off"}
+            </button>
+          ) : (
+            <span className="muted small">{a.on ? "On" : "Off"}</span>
+          )}
+        </div>
+      ))}
+    </div>
+  );
 }
 
 /** Who may join a lobby without an invite, in words (the call or voice room it started from). */
@@ -185,6 +239,13 @@ export function GameHubView({ scope }: { scope: string }) {
         <Icon name="gamepad" size={26} /> {p.name}
       </h1>
       <div className="muted small">{seatText(p)}</div>
+      {!!p.seats.lends?.length && (
+        <div className="muted small game-lends">
+          Lent here:{" "}
+          {p.seats.lends.map((l) => `${l.mine ? "you" : l.owner_name} (${l.unlimited ? "unlimited" : `${l.seats} seat${l.seats === 1 ? "" : "s"}`}${l.reserved ? `, ${l.reserved} reserved` : ""})`).join(", ")}
+        </div>
+      )}
+      <AddonsLine p={p} />
       {lobby ? (
         <LobbySpace lobby={lobby} p={p} />
       ) : (
@@ -195,6 +256,7 @@ export function GameHubView({ scope }: { scope: string }) {
                 {p.games.map((x) => (
                   <option key={x.id} value={x.id}>
                     {x.name}
+                    {x.addon ? ` (add-on: ${p.addons?.find((a) => a.id === x.addon)?.name ?? x.addon})` : ""}
                   </option>
                 ))}
               </select>
@@ -502,6 +564,7 @@ function LobbySpace({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
           Hosted by a player: {(lobby as any).hosting.host_name || "someone here"}'s PC runs this game. Casual stats count; it isn't a ranked match.
         </div>
       )}
+      <LobbyAddons lobby={lobby} send={send} host={host} playing={playing} />
       {host && !playing && <HostSettings lobby={lobby} info={info} send={send} />}
       <div className="lobby-chat">
         {chat.length === 0 && <div className="muted small">{me?.spectator ? "Spectators chat with each other here." : "Chat with the lobby."}</div>}
@@ -2210,32 +2273,63 @@ function ServerLogs({ id }: { id: string }) {
   );
 }
 
-/** Seat packs members offered to this Llamble: accept them (or not). */
+/** Lends to this Llamble: approve or decline new ones; what's lent here now. */
 function OfferedSeats() {
   const [list, setList] = useState<any[]>([]);
-  const load = () => api("/api/games/licenses").then((r) => setList(r.licenses.filter((l: any) => l.lent === "offered" && !l.mine)));
+  const load = () => api("/api/games/licenses").then((r) => setList(r.licenses.filter((l: any) => l.lent && !l.mine)));
   useEffect(() => {
     load();
   }, []);
   if (!list.length) return null;
+  const pending = list.filter((l) => l.lent === "offered");
+  const lent = list.filter((l) => l.lent === "instance");
+  const decide = (id: string, action: string) =>
+    api(`/api/games/licenses/${id}`, { body: { action } })
+      .then(load)
+      .then(loadGames)
+      .catch((e: any) => toast(e.message, "error"));
   return (
     <>
-      <h3>Seats offered to this Llamble</h3>
-      {list.map((l) => (
+      {pending.length > 0 && <h3>Seats offered to this Llamble</h3>}
+      {pending.map((l) => (
         <div key={l.id} className="perm-row">
           <span className="grow">
-            {l.owner_name}: {l.unlimited ? "unlimited seats" : `${l.seats} seats`} of {pkg(l.package)?.name ?? l.package}
+            {l.owner_name}: {l.unlimited ? "unlimited seats" : `${l.seats_here ?? l.seats} seats`} of {pkgName(l)}
           </span>
-          <button className="btn small" onClick={() => api(`/api/games/licenses/${l.id}`, { body: { action: "accept" } }).then(load).then(loadGames)}>
+          <button className="btn small" onClick={() => decide(l.id, "accept")}>
             Accept
           </button>
-          <button className="btn small secondary" onClick={() => api(`/api/games/licenses/${l.id}`, { body: { action: "decline" } }).then(load)}>
+          <button className="btn small secondary" onClick={() => decide(l.id, "decline")}>
             Decline
           </button>
         </div>
       ))}
+      {lent.length > 0 && <h3>Lent to this Llamble</h3>}
+      {lent.map((l) => (
+        <div key={l.id} className="perm-row">
+          <span className="grow">
+            {l.owner_name}: {l.unlimited ? "unlimited seats" : `${l.seats_here} seats`} of {pkgName(l)}
+            <span className="muted small"> · {lendState(l)}</span>
+          </span>
+        </div>
+      ))}
     </>
   );
+}
+
+function pkgName(l: any): string {
+  const base = l.addon_of ? pkg(l.addon_of)?.name ?? l.addon_of : null;
+  const name = pkg(l.package)?.name ?? l.product ?? l.package;
+  return base ? `${name} (add-on for ${base})` : name;
+}
+
+/** "In use here", "1 seat going back after the current match", "Revoked: ends after the current match" */
+function lendState(l: any): string {
+  if (l.revoking) return "revoked by the store: ends when the matches on it end";
+  if (l.state === "returning" && l.want === 0) return "being taken back when the matches on it end";
+  if (l.state === "returning" && l.want != null) return `going down to ${l.want} seats when the matches on them end`;
+  if (l.state === "growing") return "more seats coming once they're free elsewhere";
+  return typeof l.reserved === "number" && l.reserved ? `${l.reserved} reserved by its owner` : "shared, first come";
 }
 
 /** Home → Games → Get games: the store's games. Staff add them; everyone else suggests them. */
@@ -2284,10 +2378,12 @@ export function GetGames() {
   );
 }
 
-/** Your games here: the ones from your linked Llamble account (and older license files), offer a seat pack to this Llamble, take it back. */
+/** Your games here: the ones from your linked Llamble account (and older license files): lend a
+ * seat pack (or part of it) to this Llamble, move seats, reserve seats for people, take it back. */
 export function MyLicenses() {
   const [list, setList] = useState<any[]>([]);
   const [acct, setAcct] = useState<any>(null);
+  const [open, setOpen] = useState<string | null>(null);
   const load = () => {
     api("/api/games/licenses").then((r) => setList(r.licenses.filter((l: any) => l.mine))).catch(() => {});
     api("/api/games/account").then(setAcct).catch(() => {});
@@ -2295,8 +2391,8 @@ export function MyLicenses() {
   useEffect(() => {
     load();
   }, []);
-  const act = (id: string, action: string) =>
-    api(`/api/games/licenses/${id}`, { body: { action } })
+  const act = (id: string, body: Record<string, any>) =>
+    api(`/api/games/licenses/${id}`, { body })
       .then(load)
       .then(loadGames)
       .catch((e: any) => toast(e.message, "error"));
@@ -2312,10 +2408,11 @@ export function MyLicenses() {
       )}
       {list.length === 0 && <p className="muted small">Nothing here yet.</p>}
       {list.map((l) => (
-        <div key={l.id} className="game-row">
+        <div key={l.id} className="game-row license-row">
           <div className="grow">
-            {pkg(l.package)?.name ?? l.package}
+            {pkgName(l)}
             <span className="muted small"> · {licenseName(l)}</span>
+            {l.bundle && <span className="muted small"> · from a bundle</span>}
             {l.legacy && <span className="muted small"> · older license file</span>}
             <div className="muted small">
               {l.license_kind === "personal"
@@ -2323,26 +2420,77 @@ export function MyLicenses() {
                   ? `You and ${l.min_seats - 1} guest${l.min_seats > 2 ? "s" : ""} in your own games`
                   : "Just you"
                 : l.lent === "instance"
-                  ? `Lent to everyone here: ${seatsText(l)}`
+                  ? `Lent here: ${l.unlimited ? "everyone, no seat limit" : `${l.seats_here ?? l.seats} of ${l.seats} seats`} · ${lendState(l)}`
                   : l.lent === "offered"
-                    ? `Offered to this Llamble: ${seatsText(l)}`
+                    ? `Offered to this Llamble: ${l.unlimited ? "unlimited seats" : `${l.seats_here ?? l.seats} seats`} (waiting for an admin)`
                     : l.lent_elsewhere
-                      ? "Lent to another Llamble"
+                      ? `Lent to another Llamble${multi(l) ? ": lend the rest here too" : ""}`
                       : "Not lent: lend it here so people can play"}
+              {multi(l) && ` · up to ${l.instances === "unlimited" ? "any number of" : l.instances} Llambles at once`}
             </div>
+            {open === l.id && <LendEditor l={l} act={act} close={() => setOpen(null)} />}
           </div>
-          {l.license_kind !== "personal" && !l.lent && !l.lent_elsewhere && (
-            <button className="btn small secondary" onClick={() => act(l.id, "offer")}>
+          {l.license_kind !== "personal" && !l.lent && (!l.lent_elsewhere || multi(l)) && (
+            <button className="btn small secondary" onClick={() => (l.license_kind === "seats" ? setOpen(open === l.id ? null : l.id) : act(l.id, { action: "offer" }))}>
               Lend to this Llamble
             </button>
           )}
+          {l.lent && l.license_kind === "seats" && (
+            <button className="btn small secondary" onClick={() => setOpen(open === l.id ? null : l.id)}>
+              Seats…
+            </button>
+          )}
           {l.lent && (
-            <button className="btn small secondary" onClick={() => act(l.id, "take_back")}>
+            <button className="btn small secondary" onClick={() => act(l.id, { action: "take_back" })}>
               Take back
             </button>
           )}
         </div>
       ))}
+    </div>
+  );
+}
+
+function multi(l: any): boolean {
+  return l.instances === "unlimited" || Number(l.instances) > 1;
+}
+
+/** A seat pack's seats here: how many are lent here, and (only for its owner) who has a
+ * reserved seat and whether others may use them while they're idle. */
+function LendEditor({ l, act, close }: { l: any; act: (id: string, body: Record<string, any>) => Promise<any>; close: () => void }) {
+  const [n, setN] = useState<number>(l.seats_here ?? l.seats);
+  const reserved: any[] = Array.isArray(l.reserved) ? l.reserved : [];
+  const [names, setNames] = useState(reserved.map((r) => r.username).join(", "));
+  const [share, setShare] = useState(!!l.share_idle);
+  const lent = !!l.lent;
+  return (
+    <div className="lend-editor">
+      <label>
+        Seats on this Llamble (of {l.seats})
+        <input type="number" min={1} max={l.seats} value={n} onChange={(e) => setN(Number(e.target.value))} />
+      </label>
+      <div className="muted small">The seats are a total across every Llamble you lend this pack to. Seats in use move once the match using them ends.</div>
+      {!lent ? (
+        <button className="btn small" onClick={() => act(l.id, { action: "offer", seats: n }).then(close)}>
+          Lend {n} seat{n === 1 ? "" : "s"}
+        </button>
+      ) : (
+        <>
+          <button className="btn small" disabled={n === l.seats_here} onClick={() => act(l.id, { action: "seats", seats: n })}>
+            Move seats
+          </button>
+          <h4>Reserved seats</h4>
+          <div className="muted small">People you name here (you too) always have a seat; the rest are shared, first come. Only you can change this.</div>
+          <input placeholder="usernames, separated by commas" value={names} onChange={(e) => setNames(e.target.value)} />
+          <TRow on={share} onChange={setShare} label="Let others use my reserved seats when idle (they get them back when that match ends)" />
+          <button
+            className="btn small"
+            onClick={() => act(l.id, { action: "reserve", users: names.split(/[\s,]+/).filter(Boolean), share_idle: share })}
+          >
+            Save reserved seats
+          </button>
+        </>
+      )}
     </div>
   );
 }

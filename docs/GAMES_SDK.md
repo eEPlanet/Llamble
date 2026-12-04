@@ -206,10 +206,22 @@ All of this is done by the **client app and the instance**. The game itself neve
 - **Where licenses come from:** each member links their own Llamble account on the instance (My
   Settings → Llamble account). The instance then gets that member's games and seat packs as
   store-signed personal licenses: when they link, when they press Refresh, and every 6 hours.
-  Nothing paid belongs to the instance itself. A member lends a seat pack to the instance (an
-  approver accepts it) and can take it back any time, from Llamble or from their account on the
-  store; a pack is lent to one instance at a time. License files are no longer added by hand
-  (ones added before still count, shown as older license files).
+  Nothing paid belongs to the instance itself: everything is a person's, lent. A seat pack has a
+  number of Llambles it can be lent to at once and a total of seats shared across them (2
+  Llambles, 10 seats: 3 here, 7 there). The member lends part (or all) of it here, this
+  instance's approver approves each lend, and the member moves seats or takes it back any time,
+  from Llamble or from their account on the store. Seats in use are never moved or taken: they go
+  back when the match using them ends, then Llamble releases them to the store. The same goes
+  for a license the store revokes. License files are no longer added by hand (ones added before
+  still count, shown as older license files).
+- **Reserved seats:** on each Llamble, only the pack's owner (not admins) names people (themselves
+  too) with a seat that's always theirs; the rest are shared, first come. Reserved seats are never
+  in the shared line. With "Let others use my reserved seats when idle", someone else may use an
+  idle one; its person gets it back when that match ends, never mid-game.
+- **Add-ons** have their own licenses of the same kinds and are lent the same way; the seats lent
+  for an add-on add up into one pool per Llamble. An add-on is on in a match only if every player
+  is covered (their own copy, it comes with the game, it's free, or a pool seat), checked at
+  match start; the host picks add-ons in the lobby (see the SDK's LOBBY_PROTOCOL.md).
 
 ## 9. Server changes (Rust)
 

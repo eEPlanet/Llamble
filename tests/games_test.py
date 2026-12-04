@@ -706,8 +706,10 @@ assert [(l["id"], l["source"], l["legacy"]) for l in mine] == [("L2", "account",
 # the boss lends a 2-seat pack to this Llamble (the store records it); accepted, it's 2 seats for everyone
 link_account(A, "boss@example.com")
 ok(requests.post(B + "/api/games/licenses/L1", headers=H(A), json={"action": "offer"}))
-assert fake_store.lends[("boss@example.com", "test-paid")] == fake_store.seen_link["id"]
+LLID = fake_store.seen_link["id"]
+assert fake_store.lends["L1"][LLID]["status"] == "pending", "the lend waits for this Llamble's admin"
 ok(requests.post(B + "/api/games/licenses/L1", headers=H(A), json={"action": "accept"}))
+assert fake_store.lends["L1"][LLID]["status"] == "approved" and fake_store.decide_calls[-1] == {"purchase": "L1", "approve": True}
 pk = next(p for p in ok(requests.get(B + "/api/games", headers=H(W)))["packages"] if p["id"] == PP)
 assert pk["seats"]["total"] == 2 and pk["seats"]["open"] == 2, pk["seats"]
 # the boss plays elsewhere on one of them
@@ -764,13 +766,13 @@ ex.wait(lambda m: m["op"] == "seat" and m["state"] == "waiting", "no seats left 
 # a copy for one person isn't a seat pack
 assert requests.post(B + "/api/games/licenses/L2", headers=H(Y), json={"action": "offer"}).status_code == 400
 # a pack is lent to one Llamble at a time: lent elsewhere, it can't be lent here
-fake_store.lends[("zane@example.com", "test-paid")] = "another-llamble"
+fake_store.lend_elsewhere("L3", 25)
 ok(requests.post(B + "/api/games/account/refresh", headers=H(Z)))
 zl = next(l for l in ok(requests.get(B + "/api/games/licenses", headers=H(Z)))["licenses"] if l["id"] == "L3")
 assert zl["lent_elsewhere"] and zl["lent"] is None
 r = requests.post(B + "/api/games/licenses/L3", headers=H(Z), json={"action": "offer"})
 assert r.status_code == 400 and "another Llamble" in r.text, r.text
-del fake_store.lends[("zane@example.com", "test-paid")]
+del fake_store.lends["L3"]["another-llamble"]
 # zane offers his 25-pack; until it's accepted, it's still his (2 seats)
 ok(requests.post(B + "/api/games/licenses/L3", headers=H(Z), json={"action": "offer"}))
 assert requests.post(B + "/api/games/licenses/L3", headers=H(W), json={"action": "accept"}).status_code == 403
@@ -790,25 +792,35 @@ ex.wait(lambda m: m["op"] == "seat" and m["state"] == "held", "accepted pack: se
 pk = next(p for p in ok(requests.get(B + "/api/games", headers=H(W)))["packages"] if p["id"] == PP)
 assert pk["seats"]["total"] == 27, pk["seats"]
 # zane takes it back from Llamble: the store forgets the lend, the seats go for new games
+# (people on those seats who aren't mid-game lose them now; then the take-back reaches the store)
 ok(requests.post(B + "/api/games/licenses/L3", headers=H(Z), json={"action": "take_back"}))
-assert ("zane@example.com", "test-paid") not in fake_store.lends
 pk = next(p for p in ok(requests.get(B + "/api/games", headers=H(W)))["packages"] if p["id"] == PP)
 assert pk["seats"]["total"] == 2, pk["seats"]
+end = time.time() + 6
+while fake_store.lends.get("L3", {}).get(LLID):
+    assert time.time() < end, "the take back didn't reach the store"
+    time.sleep(0.2)
 # lent again, accepted, then taken back on the store's side: the next sync (here: every 2 s) drops the seats
 ok(requests.post(B + "/api/games/licenses/L3", headers=H(Z), json={"action": "offer"}))
 ok(requests.post(B + "/api/games/licenses/L3", headers=H(A), json={"action": "accept"}))
 assert next(p for p in ok(requests.get(B + "/api/games", headers=H(W)))["packages"] if p["id"] == PP)["seats"]["total"] == 27
-del fake_store.lends[("zane@example.com", "test-paid")]
+fake_store.ask_back("L3", 0)
 end = time.time() + 8
 while next(p for p in ok(requests.get(B + "/api/games", headers=H(W)))["packages"] if p["id"] == PP)["seats"]["total"] != 2:
     assert time.time() < end, "the periodic sync didn't notice the take back"
     time.sleep(0.3)
+# nobody plays on them: released to the store, and the lend is gone
+end = time.time() + 6
+while fake_store.lends.get("L3", {}).get(LLID):
+    assert time.time() < end, "the seats weren't released"
+    time.sleep(0.2)
+assert fake_store.release_calls[-1] == {"purchase": "L3"}
 # declining an offer gives it back at the store too
 ok(requests.post(B + "/api/games/licenses/L3", headers=H(Z), json={"action": "offer"}))
 ok(requests.post(B + "/api/games/licenses/L3", headers=H(A), json={"action": "decline"}))
-assert ("zane@example.com", "test-paid") not in fake_store.lends
+assert fake_store.lends["L3"][LLID]["status"] == "declined" and fake_store.decide_calls[-1] == {"purchase": "L3", "approve": False}
 # the store is told which purchase (someone may own several packs of one game)
-assert fake_store.lend_calls[-1] == {"purchase": "L3", "slug": "test-paid"}, fake_store.lend_calls[-1]
+assert fake_store.lend_calls[-1] == {"purchase": "L3"}, fake_store.lend_calls[-1]
 # kinds from an older store: worked out from the seats
 kinds = {l["id"]: l["license_kind"] for l in ok(requests.get(B + "/api/games/licenses", headers=H(Z)))["licenses"] if l["mine"]}
 assert kinds == {"L3": "seats"}, kinds
@@ -829,9 +841,9 @@ ok(requests.post(B + "/api/games/account/refresh", headers=H(Y)))
 assert requests.post(B + "/api/games/licenses/L2", headers=H(Y), json={"action": "offer"}).status_code == 400
 # unlinking: the boss's licenses go (and his lent pack goes back to him)
 for t in (W, X, Y, Z, A): call(t, {"op": "leave"}, PP)
-assert fake_store.lends.get(("boss@example.com", "test-paid"))
+assert fake_store.lends["L1"].get(LLID)
 ok(requests.post(B + "/api/games/account/unlink", headers=H(A)))
-assert ("boss@example.com", "test-paid") not in fake_store.lends
+assert not fake_store.lends["L1"].get(LLID)
 assert not ok(requests.get(B + "/api/games/account", headers=H(A)))["linked"]
 assert not [l for l in ok(requests.get(B + "/api/games/licenses", headers=H(A)))["licenses"] if l["mine"]]
 pk = next(p for p in ok(requests.get(B + "/api/games", headers=H(W)))["packages"] if p["id"] == PP)

@@ -344,6 +344,12 @@ struct Lobby {
     reconnect_ms: Option<i64>,
     /// this match is hosted by a player (its results are marked so, even after its host is gone)
     by_player: bool,
+    /// add-ons the host turned on (included ones start on)
+    addons: Vec<String>,
+    /// the add-ons as the lobby shows them (who's covered), worked out before each push
+    addon_view: Value,
+    /// the add-ons in the match being played (everyone covered at its start)
+    addons_active: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -697,6 +703,8 @@ impl Lobby {
             "listeners": self.listeners, "competitive": self.competitive,
             "realtime": self.rt.is_some(),
             "hosting": self.hosting_json(),
+            // add-ons: which the host turned on, and whether everyone playing is covered
+            "addons": self.addon_view, "addons_active": self.addons_active,
         });
         if let Some(t) = &self.teams {
             out["teams"] = self.teams_json();
@@ -854,6 +862,7 @@ async fn push_only(state: &Shared, l: &mut Lobby) {
     if l.state != "playing" || l.late_join() {
         l.fill_from_queue(max);
     }
+    l.addon_view = addon_view(state, l, &m).await;
     for mem in l.members.iter().filter(|m| m.human()) {
         send(state, &mem.user, &l.package, json!({ "op": "lobby", "lobby": l.json(&mem.user, max) }));
     }
@@ -1108,10 +1117,137 @@ fn life_state(state: &Shared, l: &mut Lobby, changes: &[(Option<usize>, bool)]) 
     }
 }
 
+// ---------------------------------------------------------------- add-ons
+
+/// Pool seats each match in progress takes from each add-on's pool: lobby -> add-on -> seats.
+/// A match's seats go back when it ends (the ticker forgets matches that aren't playing).
+/// Lobbies playing at the last tick (a match that ended there has the store asked again).
+static PLAYING: Lazy<std::sync::Mutex<HashSet<String>>> = Lazy::new(Default::default);
+
+static ADDON_USED: Lazy<std::sync::Mutex<HashMap<String, HashMap<String, usize>>>> = Lazy::new(Default::default);
+
+/// Add-ons on in a new lobby: the ones that come with the base game (when installed here).
+async fn default_addons(state: &Shared, package: &str, m: &Value) -> Vec<String> {
+    let inc = super::licenses::included(state, package, m).await;
+    super::installed_addons(state, package).await.into_iter().map(|(id, _, _)| id).filter(|id| inc.contains(id)).collect()
+}
+
+/// How one person is covered for an add-on: "free", "included", "owns" or None (needs a pool seat).
+async fn addon_cover(state: &Shared, base: &str, base_m: &Value, addon: &str, am: &Value, uid: &str) -> Option<&'static str> {
+    if is_free(am) {
+        return Some("free");
+    }
+    if super::licenses::included(state, base, base_m).await.iter().any(|x| x == addon) {
+        return Some("included");
+    }
+    if super::licenses::owns(state, addon, uid).await {
+        return Some("owns");
+    }
+    None
+}
+
+/// Free seats in an add-on's pool right now (other matches' seats taken out).
+async fn addon_free(state: &Shared, addon: &str, but: &str) -> i64 {
+    let pool = super::licenses::addon_pool(state, addon).await;
+    let used: usize = ADDON_USED.lock().unwrap().iter().filter(|(l, _)| l.as_str() != but).map(|(_, m)| m.get(addon).copied().unwrap_or(0)).sum();
+    pool - used as i64
+}
+
+/// Who plays this match (people in slots).
+fn match_players(l: &Lobby) -> Vec<(String, String)> {
+    l.members.iter().filter(|x| x.human() && !x.spectator && x.slot.is_some()).map(|x| (x.user.clone(), x.name.clone())).collect()
+}
+
+/// The lobby's add-ons as it shows them: every add-on here for this game, on or off, and for
+/// the ones that are on, whether everyone playing is covered (and if not, why).
+async fn addon_view(state: &Shared, l: &Lobby, m: &Value) -> Value {
+    let mut out = vec![];
+    let players = match_players(l);
+    for (id, _, am) in super::installed_addons(state, &l.package).await {
+        if !super::licenses::accepts(m, &am) {
+            continue;
+        }
+        let mut need = vec![];
+        for (u, n) in &players {
+            if addon_cover(state, &l.package, m, &id, &am, u).await.is_none() {
+                need.push(n.clone());
+            }
+        }
+        let free = addon_free(state, &id, &l.id).await;
+        let short = (need.len() as i64 - free).max(0);
+        let included = super::licenses::included(state, &l.package, m).await.contains(&id);
+        let provides = &am["provides"];
+        out.push(json!({
+            "id": id, "name": am["name"], "on": l.addons.contains(&id), "included": included, "free": is_free(&am),
+            "kind": if provides["games"].is_array() { "games" } else { "content" }, "provides": provides,
+            "games": provides["games"].as_array().map(|g| g.iter().map(|x| json!({ "id": x["id"], "name": x["name"] })).collect::<Vec<_>>()).unwrap_or_default(),
+            // pool seats the players without their own copy need, and how many are free
+            "need": need.len(), "pool_free": free.max(0), "short": short, "ready": short == 0,
+            "uncovered": if short > 0 { json!(need) } else { json!([]) },
+            "why": if short > 0 { json!(format!("{short} more {} needed", if short == 1 { "seat" } else { "seats" })) } else { Value::Null },
+        }));
+    }
+    json!(out)
+}
+
+/// The add-ons on for this match, and the pool seats they take: an add-on is on only if every
+/// player is covered (owns it, it's free or included, or a pool seat is free now). Not enough
+/// seats: the start is refused, saying so (play without it, fewer players, or wait).
+async fn addons_for_match(state: &Shared, l: &Lobby, m: &Value) -> Result<HashMap<String, usize>, (String, String)> {
+    let mut take = HashMap::new();
+    let installed = super::installed_addons(state, &l.package).await;
+    for id in &l.addons {
+        let Some((_, _, am)) = installed.iter().find(|(x, _, _)| x == id) else { continue };
+        let mut need = 0usize;
+        for (u, _) in match_players(l) {
+            if addon_cover(state, &l.package, m, id, am, &u).await.is_none() {
+                need += 1;
+            }
+        }
+        let free = addon_free(state, id, &l.id).await;
+        if need as i64 > free {
+            let short = need as i64 - free.max(0);
+            let name = am["name"].as_str().unwrap_or(id);
+            return Err(err(
+                "addon_seats",
+                &format!("Not enough seats for {name}: {short} more needed. Play without it, with fewer players, or wait (anyone can buy or lend more)."),
+            ));
+        }
+        take.insert(id.clone(), need);
+    }
+    Ok(take)
+}
+
+fn take_addon_seats(l: &mut Lobby, take: HashMap<String, usize>) {
+    let mut ids: Vec<String> = take.keys().cloned().collect();
+    ids.sort();
+    l.addons_active = ids;
+    ADDON_USED.lock().unwrap().insert(l.id.clone(), take);
+}
+
+/// The match's add-ons for its referee or game server: id, version, and where its files are
+/// (server-only content ships only to the game server).
+async fn addons_payload(state: &Shared, l: &Lobby) -> Value {
+    let mut out = vec![];
+    for (id, v, am) in super::installed_addons(state, &l.package).await {
+        if l.addons_active.contains(&id) {
+            out.push(json!({ "id": id, "version": v, "provides": am["provides"], "dir": super::package_dir(state, &id, &v).join("files").to_string_lossy() }));
+        }
+    }
+    json!(out)
+}
+
+/// Is this add-on on in a match this person is in (their client may load its files)?
+pub async fn addon_in_my_match(uid: &str, addon: &str) -> bool {
+    let g = G.lock().await;
+    g.by_user.get(uid).and_then(|id| g.lobbies.get(id)).map(|l| l.addons_active.iter().any(|a| a == addon) || l.addons.iter().any(|a| a == addon)).unwrap_or(false)
+}
+
 // ---------------------------------------------------------------- seats
 
+/// Seats in the shared line (reserved seats are never in it).
 async fn instance_seats(state: &Shared, package: &str) -> i64 {
-    sqlx::query_scalar::<_, i64>("SELECT COALESCE(SUM(seats), 0) FROM game_licenses WHERE package_id = ? AND (owner_kind = 'instance' OR lent_to = 'instance')").bind(package).fetch_one(&state.db).await.unwrap_or(0)
+    super::licenses::shared_seats(state, package).await
 }
 
 /// Your own license for a package (not yet accepted by the instance): (id, minimum seats).
@@ -1130,19 +1266,78 @@ async fn has_personal(state: &Shared, package: &str, uid: &str) -> bool {
     personal(state, package, uid).await.is_some()
 }
 
-
-
 fn instance_used(g: &Games, package: &str) -> i64 {
     let held = g.lobbies.values().filter(|l| l.package == package).flat_map(|l| l.members.iter()).filter(|m| m.seat.as_deref() == Some("instance")).count() as i64;
     let reserved = g.waiting.get(package).map(|q| q.iter().filter(|w| w.offer_kind.as_deref() == Some("instance")).count() as i64).unwrap_or(0);
     held + reserved
 }
 
-/// A seat for this person, if one is free: an instance seat first, then their own license,
-/// then a guest seat on the license of someone in the same lobby.
+/// Who holds a reserved seat ("reserved:<lid>:<uid>" by its person, "borrowed:<lid>:<uid>"
+/// by someone else while its person is idle), if anyone.
+fn reserved_holder(g: &Games, package: &str, lid: &str, person: &str) -> Option<(String, String)> {
+    let a = format!("reserved:{lid}:{person}");
+    let b = format!("borrowed:{lid}:{person}");
+    let held = g
+        .lobbies
+        .values()
+        .filter(|l| l.package == package)
+        .flat_map(|l| l.members.iter().map(move |m| (l, m)))
+        .find(|(_, m)| m.seat.as_deref() == Some(a.as_str()) || m.seat.as_deref() == Some(b.as_str()))
+        .map(|(l, m)| (l.id.clone(), m.user.clone()));
+    // offered to someone in line (kept for them meanwhile)
+    held.or_else(|| {
+        g.waiting.get(package)?.iter().find(|w| w.offer_kind.as_deref() == Some(a.as_str()) || w.offer_kind.as_deref() == Some(b.as_str())).map(|w| (String::new(), w.user.clone()))
+    })
+}
+
+/// Is this member in the middle of a match (playing in a slot, or in a running tournament)?
+/// Seats are never taken from someone mid-game.
+fn mid_game(l: &Lobby, m: &Member) -> bool {
+    (l.state == "playing" && m.slot.is_some() && !m.spectator) || l.tournament_on()
+}
+
+/// An idle reserved seat others may use (its pack owner turned on idle sharing).
+async fn borrowable(state: &Shared, g: &Games, package: &str, uid: &str) -> Option<String> {
+    for l in super::licenses::lends(state, package).await {
+        if !l.share_idle {
+            continue;
+        }
+        for person in l.reserved_seats() {
+            // idle: its person isn't in a lobby of this game
+            let here = g.by_user.get(&person).and_then(|id| g.lobbies.get(id)).map(|x| x.package == package).unwrap_or(false)
+                || g.waiting.get(package).map(|q| q.iter().any(|w| w.user == person)).unwrap_or(false);
+            if person == uid || here {
+                continue;
+            }
+            if reserved_holder(g, package, &l.id, &person).is_none() {
+                return Some(format!("borrowed:{}:{person}", l.id));
+            }
+        }
+    }
+    None
+}
+
+/// A seat for this person, if one is free: their reserved seat first, then a shared seat,
+/// then their own license, then an idle reserved seat someone shares, then a guest seat on
+/// the license of someone in the same lobby.
 async fn acquire(state: &Shared, g: &mut Games, package: &str, m: &Value, uid: &str, lobby: Option<&str>) -> Option<String> {
     if is_free(m) {
         return Some("free".into());
+    }
+    // their own reserved seat (the pack owner named them); someone borrowing it gives it back
+    // now unless they're mid-game (then at the end of their match)
+    if let Some(lid) = super::licenses::reserved_for(state, package, uid).await {
+        match reserved_holder(g, package, &lid, uid) {
+            None => return Some(format!("reserved:{lid}:{uid}")),
+            Some((blid, borrower)) if borrower != uid => {
+                let busy = g.lobbies.get(&blid).and_then(|l| l.member(&borrower).map(|m| mid_game(l, m))).unwrap_or(true);
+                if !busy {
+                    take_seat(state, g, &blid, &borrower, "The person this reserved seat belongs to is back").await;
+                    return Some(format!("reserved:{lid}:{uid}"));
+                }
+            }
+            _ => {}
+        }
     }
     // a seat offered to them from the line
     if let Some(q) = g.waiting.get_mut(package) {
@@ -1161,6 +1356,9 @@ async fn acquire(state: &Shared, g: &mut Games, package: &str, m: &Value, uid: &
             return Some(mine);
         }
     }
+    if let Some(b) = borrowable(state, g, package, uid).await {
+        return Some(b);
+    }
     // a guest on a license someone in this lobby owns (board games: they and one other)
     if let Some(l) = lobby.and_then(|id| g.lobbies.get(id)) {
         let owners: Vec<String> = l.members.iter().filter(|x| x.human() && x.user != uid).map(|x| x.user.clone()).collect();
@@ -1175,6 +1373,97 @@ async fn acquire(state: &Shared, g: &mut Games, package: &str, m: &Value, uid: &
         }
     }
     None
+}
+
+/// Someone's seat ends (not mid-game): out of their slot, into the line.
+async fn take_seat(state: &Shared, g: &mut Games, lid: &str, uid: &str, why: &str) {
+    let Some(l) = g.lobbies.get_mut(lid) else { return };
+    let package = l.package.clone();
+    let Some(mem) = l.member_mut(uid) else { return };
+    mem.seat = None;
+    mem.waiting = true;
+    mem.slot = None;
+    mem.ready = false;
+    send(state, uid, &package, json!({ "op": "notice", "code": "seat_ended", "text": why }));
+    push_lobby(state, l).await;
+    enqueue(state, g, &package, uid, Some(lid.to_string()));
+}
+
+/// Seats that no longer exist end at the end of the match, never mid-game: seats on a revoked
+/// or taken-back license, shared seats over what's lent now, reserved seats no longer reserved,
+/// borrowed seats whose person wants them back (or idle sharing turned off). Then a revoked
+/// license nobody plays on any more is reported free to the store.
+async fn settle(state: &Shared, g: &mut Games, package: &str) {
+    let m = match super::active(state, package).await {
+        Some((_, m)) => m,
+        None => return,
+    };
+    if is_free(&m) {
+        return;
+    }
+    let holders: Vec<(String, String, String, bool, i64)> = g
+        .lobbies
+        .values()
+        .filter(|l| l.package == package)
+        .flat_map(|l| l.members.iter().filter(|x| x.human()).map(move |x| (l, x)))
+        .filter_map(|(l, x)| x.seat.clone().map(|s| (l.id.clone(), x.user.clone(), s, mid_game(l, x), x.joined)))
+        .collect();
+    let mut drop: Vec<(String, String, &'static str)> = vec![];
+    // waiting people whose reserved seat someone borrowed
+    let mut waiting_people: HashSet<String> = g.lobbies.values().filter(|l| l.package == package).flat_map(|l| l.members.iter()).filter(|x| x.waiting && !x.spectator).map(|x| x.user.clone()).collect();
+    waiting_people.extend(g.waiting.get(package).map(|q| q.iter().map(|w| w.user.clone()).collect::<Vec<_>>()).unwrap_or_default());
+    for (lid, uid, seat, busy, _) in &holders {
+        if *busy {
+            continue;
+        }
+        let parts: Vec<&str> = seat.splitn(3, ':').collect();
+        let gone = match parts.as_slice() {
+            ["reserved", l, p] => !super::licenses::reserved_valid(state, package, l, p, false).await,
+            ["borrowed", l, p] => !super::licenses::reserved_valid(state, package, l, p, true).await || waiting_people.contains(*p),
+            ["personal", l] | ["guest", l] => !super::licenses::license_ok(state, l).await,
+            _ => false,
+        };
+        if gone {
+            let why = if seat.starts_with("borrowed") { "The reserved seat you were using went back to its person" } else { "The seat you were using was taken back" };
+            drop.push((lid.clone(), uid.clone(), why));
+        }
+    }
+    // more shared seats held than lent now: the newest holders who aren't mid-game go first
+    let total = instance_seats(state, package).await;
+    let mut shared: Vec<&(String, String, String, bool, i64)> = holders.iter().filter(|h| h.2 == "instance").collect();
+    let mut over = shared.len() as i64 - total;
+    shared.sort_by_key(|h| -h.4);
+    for h in shared {
+        if over <= 0 {
+            break;
+        }
+        if !h.3 {
+            drop.push((h.0.clone(), h.1.clone(), "The seat you were using was taken back"));
+            over -= 1;
+        }
+    }
+    for (lid, uid, why) in drop {
+        take_seat(state, g, &lid, &uid, why).await;
+        // another seat may be free for them right away
+        let mf = m.clone();
+        if let Some(seat) = acquire(state, g, package, &mf, &uid, Some(&lid)).await {
+            dequeue(g, &uid);
+            seat_waiter(state, g, package, &uid, &seat).await;
+        }
+    }
+    offer_seats(state, g, package).await;
+    // seats the store asked back (moved, taken back, revoked) that no match uses any more:
+    // release them
+    let held_shared = instance_used(g, package);
+    if held_shared <= total {
+        for l in super::licenses::giving_back(state, package).await {
+            let prefix = format!(":{}:", l.id);
+            let holders = g.lobbies.values().flat_map(|x| x.members.iter()).filter(|x| x.seat.as_deref().map(|s| s.contains(&prefix)).unwrap_or(false)).count();
+            if holders <= l.reserved_seats().len() {
+                super::account::queue_release(&l.id);
+            }
+        }
+    }
 }
 
 fn enqueue(state: &Shared, g: &mut Games, package: &str, uid: &str, lobby: Option<String>) {
@@ -1205,6 +1494,30 @@ async fn offer_seats(state: &Shared, g: &mut Games, package: &str) {
             seat_waiter(state, g, package, &w.user, "free").await;
         }
         return;
+    }
+    // people in line whose reserved seat is free, or who can use an idle reserved seat
+    let line: Vec<(String, bool)> = g.waiting.get(package).map(|q| q.iter().filter(|w| w.offer_kind.is_none()).map(|w| (w.user.clone(), w.lobby.is_some())).collect()).unwrap_or_default();
+    for (u, in_lobby) in line {
+        let mut seat = None;
+        if let Some(lid) = super::licenses::reserved_for(state, package, &u).await {
+            if reserved_holder(g, package, &lid, &u).is_none() {
+                seat = Some(format!("reserved:{lid}:{u}"));
+            }
+        }
+        if seat.is_none() && instance_used(g, package) >= instance_seats(state, package).await {
+            seat = borrowable(state, g, package, &u).await;
+        }
+        if let Some(seat) = seat {
+            if in_lobby {
+                dequeue(g, &u);
+                seat_waiter(state, g, package, &u, &seat).await;
+            } else if let Some(w) = g.waiting.get_mut(package).and_then(|q| q.iter_mut().find(|w| w.user == u)) {
+                // not in a lobby yet: offered (kept for them) until they host or join
+                w.offer_kind = Some(seat);
+                w.offered_until = Some(now_ms() + OFFER_MS);
+                send(state, &u, package, json!({ "op": "seat", "state": "offered", "countdown": OFFER_MS / 1000 }));
+            }
+        }
     }
     let auto = state.s().game_waitlist_autojoin;
     loop {
@@ -1258,6 +1571,20 @@ async fn seat_waiter(state: &Shared, g: &mut Games, package: &str, uid: &str, ki
 pub async fn seats_changed(state: &Shared, package: &str) {
     let mut g = G.lock().await;
     offer_seats(state, &mut g, package).await;
+    settle(state, &mut g, package).await;
+}
+
+/// Would taking this lend away now take a seat from someone? (Its shared seats are more than
+/// the idle ones, or someone holds one of its reserved seats.)
+pub async fn lend_in_use(state: &Shared, package: &str, lid: &str) -> bool {
+    let g = G.lock().await;
+    let Some(l) = super::licenses::lends(state, package).await.into_iter().find(|l| l.id == lid) else { return false };
+    let prefix = format!(":{lid}:");
+    if g.lobbies.values().flat_map(|x| x.members.iter()).any(|x| x.seat.as_deref().map(|s| s.contains(&prefix)).unwrap_or(false)) {
+        return true;
+    }
+    let idle = (instance_seats(state, package).await - instance_used(&g, package)).max(0);
+    l.shared().min(super::licenses::UNLIMITED_SEATS) > idle && instance_used(&g, package) > 0
 }
 
 pub async fn seat_summary(state: &Shared, package: &str, m: &Value, uid: &str) -> Value {
@@ -1267,7 +1594,30 @@ pub async fn seat_summary(state: &Shared, package: &str, m: &Value, uid: &str) -
     let g = G.lock().await;
     let total = instance_seats(state, package).await;
     let used = instance_used(&g, package);
-    json!({ "free": false, "total": total, "used": used, "open": (total - used).max(0), "personal": has_personal(state, package, uid).await })
+    // reserved seats (not in the shared line), and each lend's seats here, for the game hub
+    let lends = super::licenses::lends(state, package).await;
+    let mut lent = vec![];
+    let mut reserved = 0;
+    let mut reserved_used = 0;
+    let mut idle_shared = 0;
+    for l in &lends {
+        let rs = l.reserved_seats();
+        reserved += rs.len() as i64;
+        for p in &rs {
+            if reserved_holder(&g, package, &l.id, p).is_some() {
+                reserved_used += 1;
+            } else if l.share_idle {
+                idle_shared += 1;
+            }
+        }
+        let name: String = sqlx::query_scalar("SELECT COALESCE(NULLIF(display_name, ''), username) FROM users WHERE id = ?").bind(&l.owner).fetch_optional(&state.db).await.ok().flatten().unwrap_or_default();
+        lent.push(json!({ "license": l.id, "owner_name": name, "seats": if l.unlimited { Value::Null } else { json!(l.seats) }, "unlimited": l.unlimited, "reserved": rs.len(), "share_idle": l.share_idle, "mine": l.owner == uid }));
+    }
+    let my_reserved = lends.iter().any(|l| l.reserved_seats().iter().any(|u| u == uid));
+    json!({
+        "free": false, "total": total, "used": used, "open": (total - used).max(0), "personal": has_personal(state, package, uid).await,
+        "reserved": reserved, "reserved_used": reserved_used, "idle_shared": idle_shared, "my_reserved": my_reserved, "lends": lent,
+    })
 }
 
 pub async fn activity(package: &str) -> (usize, usize) {
@@ -1450,7 +1800,32 @@ async fn add_member(state: &Shared, g: &mut Games, l_id: &str, uid: &str, specta
     let name = display_name(state, uid).await;
     let l = g.lobbies.get_mut(l_id).unwrap();
     let max = slots_max(&m, &game);
-    let slot = if !spectator && seat.is_some() && (l.state != "playing" || l.late_join()) { l.free_slot(max) } else { None };
+    let mut slot = if !spectator && seat.is_some() && (l.state != "playing" || l.late_join()) { l.free_slot(max) } else { None };
+    // a match running with add-ons: someone not covered for one may watch, not play
+    if slot.is_some() && l.state == "playing" && !l.addons_active.is_empty() {
+        let (actives, lid_) = (l.addons_active.clone(), l.id.clone());
+        let installed = super::installed_addons(state, &package).await;
+        let mut pool = vec![];
+        for a in actives {
+            let Some((_, _, am)) = installed.iter().find(|(x, _, _)| *x == a) else { continue };
+            if addon_cover(state, &package, &m, &a, am, uid).await.is_none() {
+                let mine = ADDON_USED.lock().unwrap().get(&lid_).and_then(|x| x.get(&a).copied()).unwrap_or(0) as i64;
+                if addon_free(state, &a, &lid_).await - mine <= 0 {
+                    slot = None;
+                }
+                pool.push(a);
+            }
+        }
+        // covered from the pool: they take a seat from it for this match
+        if slot.is_some() {
+            let mut used = ADDON_USED.lock().unwrap();
+            let e = used.entry(lid_).or_default();
+            for a in pool {
+                *e.entry(a).or_insert(0) += 1;
+            }
+        }
+    }
+    let l = g.lobbies.get_mut(l_id).unwrap();
     let waiting = !spectator && seat.is_none();
     let slot = if in_tournament { None } else { slot };
     l.members.push(Member {
@@ -1719,7 +2094,7 @@ fn start_msg(l: &Lobby, mem: &Member, max: usize) -> Value {
     let slot = if mem.spectator { None } else { mem.slot };
     let mut msg = json!({
         "op": "start", "session": l.table, "slot": slot, "here": slot.map(|s| vec![s]).unwrap_or_default(),
-        "slots": names, "options": l.options,
+        "slots": names, "options": l.options, "addons": l.addons_active,
     });
     if let Some(c) = &l.rt {
         // the rates the match runs at here (the admin's tick rate, or the game's recommended ones)
@@ -1790,6 +2165,8 @@ async fn start_game(state: &Shared, l: &mut Lobby) -> CallResult {
         return Err(err("not_ready", "Not everyone is ready"));
     }
     l.teams_ready()?;
+    // add-ons: on only if everyone playing is covered (checked here, never by the game)
+    let addons = addons_for_match(state, l, &m).await?;
     // where it runs: this Llamble, a player's PC, or (later) someone else's server
     let (plan, relay_only) = plan_for(state, l, &m).await?;
     if plan.player() && l.tournament_on() {
@@ -1802,6 +2179,7 @@ async fn start_game(state: &Shared, l: &mut Lobby) -> CallResult {
         hosting::Plan::Coordinated => ensure_host(state, l, &m, "coordinated", relay_only, &[]).await?,
     }
     l.by_player = plan.player();
+    take_addon_seats(l, addons);
     l.host_wait = None;
     l.forfeit_due = None;
     if plan == hosting::Plan::Coordinated {
@@ -1824,6 +2202,9 @@ async fn start_game(state: &Shared, l: &mut Lobby) -> CallResult {
     }
     let table = new_id();
     let mut req = json!({ "op": "create", "table": table, "game": l.game, "options": referee_options(&l.options), "with_views": true });
+    if !l.addons_active.is_empty() {
+        req["addons"] = addons_payload(state, l).await;
+    }
     // games with teams: which slots make a team, and each slot's role
     if let (Some(t), Some(r)) = (l.teams_used(), l.roles_map()) {
         req["teams"] = t;
@@ -1878,7 +2259,7 @@ fn rt_slots(l: &Lobby, max: usize) -> Value {
 /// What the game server needs to know about watching.
 fn rt_settings(l: &Lobby) -> Value {
     let g = |k: &str| l.settings.get(k).cloned().unwrap_or(Value::Null);
-    json!({ "spectators": g("spectators"), "free_look": g("free_look"), "delay_s": g("delay_s"), "spectate_modes": g("spectate_modes") })
+    json!({ "spectators": g("spectators"), "free_look": g("free_look"), "delay_s": g("delay_s"), "spectate_modes": g("spectate_modes"), "addons": l.addons_active })
 }
 
 /// Start (or rematch) a real-time game: a new match on the game server (`create` with the
@@ -2701,6 +3082,18 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
                 forfeit_due: None,
                 reconnect_ms: gi["reconnect_s"].as_i64().map(|x| x.clamp(10, 600) * 1000),
                 by_player: false,
+                addons: {
+                    // a game an add-on brings: that add-on is on
+                    let mut a = default_addons(state, package, &m).await;
+                    if let Some(x) = gi["addon"].as_str() {
+                        if !a.iter().any(|y| y == x) {
+                            a.push(x.to_string());
+                        }
+                    }
+                    a
+                },
+                addon_view: json!([]),
+                addons_active: vec![],
             };
             if held {
                 rt::hold(state, package, &version);
@@ -3270,6 +3663,38 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
             x.slot = None;
             x.sit_out = true;
             x.ready = false;
+            push_lobby(state, l).await;
+        }
+        "set_addon" => {
+            // the host turns an add-on on or off for the next match (everyone playing must be
+            // covered when it starts; the game never decides that)
+            let l = g.lobbies.get_mut(&id).unwrap();
+            if l.host != uid {
+                return Err(err("not_host", "Only the host does that"));
+            }
+            if l.state == "playing" {
+                return Err(err("playing", "Wait for this game to end"));
+            }
+            let a = msg["id"].as_str().unwrap_or("").to_string();
+            let on = msg["on"].as_bool().unwrap_or(true);
+            let installed = super::installed_addons(state, package).await;
+            let Some((_, _, am)) = installed.iter().find(|(x, _, _)| *x == a) else {
+                return Err(err("no_addon", "That add-on isn't on this Llamble"));
+            };
+            if !super::licenses::accepts(&m, am) {
+                return Err(err("no_addon", "This game doesn't take that add-on"));
+            }
+            if !on && game_of(&m, &l.game).and_then(|x| x["addon"].as_str()) == Some(a.as_str()) {
+                return Err(err("addon_game", "This lobby's game comes with that add-on"));
+            }
+            l.addons.retain(|x| *x != a);
+            if on {
+                l.addons.push(a);
+            }
+            let host = l.host.clone();
+            for x in l.members.iter_mut().filter(|x| x.human() && x.user != host) {
+                x.ready = false;
+            }
             push_lobby(state, l).await;
         }
         "set_rotation" => {
@@ -3865,6 +4290,29 @@ async fn tick(state: &Shared) {
         for (_, u, msg) in due {
             send(state, &u, &l.package, msg);
         }
+    }
+    // seats that ended (revoked, taken back, a reserved seat's person back) leave at the end
+    // of each match; revoked licenses nobody plays on are reported free
+    if TICKS.load(std::sync::atomic::Ordering::Relaxed) % 5 == 0 {
+        let mut pkgs: HashSet<String> = g.lobbies.values().map(|l| l.package.clone()).collect();
+        for p in super::licenses::packages_giving_back(state).await {
+            pkgs.insert(p);
+        }
+        for p in pkgs {
+            settle(state, &mut g, &p).await;
+        }
+    }
+    // add-on pool seats go back when a match ends; a match ended: ask the store for this
+    // Llamble's lends again (seats asked back may be released now)
+    {
+        let playing: HashSet<String> = g.lobbies.values().filter(|l| l.state == "playing").map(|l| l.id.clone()).collect();
+        ADDON_USED.lock().unwrap().retain(|id, _| playing.contains(id));
+        let mut last = PLAYING.lock().unwrap();
+        if last.iter().any(|id| !playing.contains(id)) {
+            let st = state.clone();
+            tokio::spawn(async move { super::account::sync_lends(&st).await });
+        }
+        *last = playing;
     }
     // offers nobody took in time go to the back of the line
     let packages: Vec<String> = g.waiting.keys().cloned().collect();

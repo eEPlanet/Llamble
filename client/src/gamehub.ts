@@ -54,6 +54,8 @@ export type GameInfo = {
   bots?: { fill?: boolean; levels?: number[]; level_names?: string[] } | null;
   /** age rating: e, e10, t, m, ao */
   rating?: string;
+  /** a game an add-on brings (its id) */
+  addon?: string | null;
   /** game types the studio picked (racing, board, party...) */
   genres?: string[] | null;
 };
@@ -61,8 +63,27 @@ export type GamePackage = {
   id: string; version: string; name: string; studio?: string; publisher?: string; web: boolean; free: boolean;
   /** the client builds it has: web, windows-x64, macos, linux-x64 */
   builds?: string[];
-  games: GameInfo[]; seats: { free: boolean; total?: number; used?: number; open?: number; personal?: boolean };
+  games: GameInfo[];
+  /** shared seats (total, used, open), your own copy, reserved seats (never in the shared line),
+   * idle reserved seats their owners share, and each lend's seats here */
+  seats: {
+    free: boolean; total?: number; used?: number; open?: number; personal?: boolean;
+    reserved?: number; reserved_used?: number; idle_shared?: number; my_reserved?: boolean;
+    lends?: { license: string; owner_name: string; seats: number | null; unlimited: boolean; reserved: number; share_idle: boolean; mine: boolean }[];
+  };
   playing: number; lobbies: number;
+  /** its add-ons: installed here (or owned), included with the game, your own copy, the pool's seats here */
+  addons?: GameAddon[];
+};
+export type GameAddon = {
+  id: string; name: string; installed: boolean; included: boolean; free?: boolean; kind?: "content" | "games"; mine?: boolean;
+  /** seats lent here, added up (null with unlimited) */
+  pool?: number | null; unlimited?: boolean;
+};
+/** An add-on in a lobby: on or off (the host's choice), and whether everyone playing is covered. */
+export type LobbyAddon = {
+  id: string; name: string; on: boolean; included: boolean; free: boolean; kind: "content" | "games";
+  need: number; pool_free: number; short: number; ready: boolean; uncovered: string[]; why: string | null;
 };
 export type LobbyMember = {
   user: string; name: string; slot: number | null; spectator: boolean; ready: boolean; bot?: boolean; level?: number; away: boolean; waiting: boolean;
@@ -104,6 +125,8 @@ export type Lobby = {
   competitive?: boolean;
   /** the game's voice rules (team voice) */
   voice?: { in_game: string; spectators: string; lobby: string; dead?: string; dead_options?: string[] };
+  /** add-ons for this game, and the ones in the match being played */
+  addons?: LobbyAddon[]; addons_active?: string[];
 };
 export type LobbyTeam = { index: number; name: string; slots: number[]; captain: string | null };
 export type TeamRole = { id: string; name: string; required: boolean; bot: boolean; help?: string };

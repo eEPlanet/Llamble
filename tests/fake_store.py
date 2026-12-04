@@ -1,6 +1,9 @@
 # A stand-in for the Llamble Store, for the Games tests: linking an instance, the catalog,
 # free games added with one call, store-signed packages, and members linking their own
 # accounts (their games and seat packs as signed licenses, lending, taking back, unlinking).
+# Lends follow the store contract "licenses, lends, seat packs, revokes and add-ons" (v2):
+# one lend per (purchase, Llamble), approved by that Llamble, seats a total across Llambles,
+# seats asked back (`want`) or revoked until the Llamble releases them; add-ons (`addon_of`).
 # Start it with start(port).
 import base64, hashlib, io, json, threading, zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -14,9 +17,12 @@ TOKEN = "fake-instance-token"
 products = {}  # slug -> {title, package (id), version, free, min_seats, seats, bytes}
 linked = {"on": False}
 seen_link = {}  # what the last /link carried
-owned = {}  # store account (email) -> {slug: {lid, package, seats, min_seats}}
-lends = {}  # (account, slug) -> the instance ID it's lent to
+owned = {}  # store account (email) -> {purchase: {slug, package, seats, min_seats, kind, instances, addon_of, includes}}
+lends = {}  # purchase -> {llamble id: {seats, requested, status, want, state}}
 lend_calls = []  # the bodies Llamble sent to lend / take back
+decide_calls = []  # the instance's approve / decline calls
+release_calls = []  # the instance's releases
+revoked = set()  # revoked purchases (gone from the member's list; lends "revoking")
 members = {}  # member token -> {member, account}
 codes = {}  # one-time code -> member token
 next_account = {"email": ""}  # who "signs in" at the next /link/member
@@ -56,17 +62,76 @@ def license(lid, package, seats=1, min_seats=1, for_="personal", free=False, key
     return {"payload": payload, "sig": base64.b64encode(key.sign(payload.encode())).decode(), "key": PUB}
 
 
-def own(account, slug, lid, seats=1, min_seats=1, kind=None):
-    """The store account owns a copy (seats > 1: a seat pack) of a game. `kind`: "personal",
-    "seats" or "unlimited" (the newer store says which; left out, like an older store)."""
-    owned.setdefault(account, {})[slug] = {"lid": lid, "package": products[slug]["package"], "seats": seats, "min_seats": min_seats, "kind": kind}
+def own(account, slug, lid, seats=1, min_seats=1, kind=None, instances=1, addon_of=None, includes=None, package=None):
+    """The store account owns a purchase `lid` (seats > 1: a seat pack) of a product. `kind`:
+    "personal", "seats" or "unlimited" (the newer store says which; left out, like an older store).
+    `instances`: how many Llambles a pack may be lent to at once (seats are a total across them)."""
+    for a in owned.values():  # a purchase belongs to one account
+        a.pop(lid, None)
+    owned.setdefault(account, {})[lid] = {"slug": slug, "lid": lid, "package": package or products[slug]["package"], "seats": seats, "min_seats": min_seats, "kind": kind,
+                                         "instances": instances, "addon_of": addon_of, "includes": includes or []}
 
 
-def member_license(lid, slug, package, seats, min_seats, account, member, key=KEY, kind=None):
+def owner_of(lid):
+    for acct, items in owned.items():
+        if lid in items:
+            return acct, items[lid]
+    return None, None
+
+
+def kind_of(o):
+    return o.get("kind") or ("seats" if o["seats"] > 1 else "personal")
+
+
+def lent_total(lid, but=None):
+    return sum(l["seats"] if l["status"] == "approved" else (l.get("requested") or 0) for i, l in lends.get(lid, {}).items() if i != but)
+
+
+def lend_elsewhere(lid, seats, llamble="another-llamble", status="approved"):
+    """The owner lent seats of this purchase to another Llamble."""
+    lends.setdefault(lid, {})[llamble] = {"seats": seats, "requested": seats, "status": status, "want": None, "state": "lent"}
+
+
+def ask_back(lid, want, llamble=None):
+    """The owner lowers (or takes back: 0) the seats at a Llamble on the store's site: the
+    Llamble gives them back once no match uses them (release)."""
+    l = lends[lid][llamble or seen_link.get("id")]
+    if l["status"] != "approved":
+        if want == 0:
+            del lends[lid][llamble or seen_link.get("id")]
+        else:
+            l["requested"] = want
+        return
+    l["want"] = want
+    l["state"] = "returning"
+
+
+def revoke(lid):
+    """Staff revoke a purchase (a refund, a chargeback): gone from the member's list; its lends
+    are "revoking" until each Llamble releases them."""
+    revoked.add(lid)
+    for l in lends.get(lid, {}).values():
+        l["state"] = "revoking"
+    if not lends.get(lid):
+        finish_revoke(lid)
+
+
+def finish_revoke(lid):
+    acct, _ = owner_of(lid)
+    if acct:
+        owned[acct].pop(lid, None)
+    lends.pop(lid, None)
+
+
+def member_license(lid, slug, package, seats, min_seats, account, member, key=KEY, kind=None, instances=1, addon_of=None, includes=None):
     p = {"v": 1, "license": lid, "product": slug, "package": package, "seats": seats, "min_seats": min_seats, "for": "personal",
          "free": False, "account": account, "instance": seen_link.get("id"), "member": member}
     if kind:
-        p.update({"license_kind": kind, "unlimited": kind == "unlimited"})
+        p.update({"license_kind": kind, "unlimited": kind == "unlimited", "instances": instances, "seats_total": seats if kind == "seats" else None})
+    if addon_of:
+        p["addon_of"] = addon_of
+    if includes:
+        p["includes"] = includes
     payload = json.dumps(p)
     return {"payload": payload, "sig": base64.b64encode(key.sign(payload.encode())).decode(), "key": PUB}
 
@@ -140,13 +205,44 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/api/member/licenses":
             m = members.get((self.headers.get("Authorization") or "")[7:])
             if not m or not linked["on"]: return self.reply({"error": "not linked"}, 401)
+            here = seen_link.get("id")
             items = []
-            for slug, o in owned.get(m["account"], {}).items():
-                at = lends.get((m["account"], slug))
-                items.append({"slug": slug, "package": o["package"], "seats": o["seats"], "min_seats": o["min_seats"], "pack": o["seats"] > 1,
-                              "lent": None if at is None else ("here" if at == seen_link.get("id") else "elsewhere"),
-                              "license": member_license(o["lid"], slug, o["package"], o["seats"], o["min_seats"], m["account"], m["member"], kind=o.get("kind"))})
+            for lid, o in owned.get(m["account"], {}).items():
+                if lid in revoked:
+                    continue  # revoked purchases are never listed
+                ls = lends.get(lid, {})
+                mine = ls.get(here)
+                lent = None
+                if mine and mine["status"] == "approved": lent = "here"
+                elif mine and mine["status"] == "pending": lent = "pending"
+                elif any(i != here for i in ls): lent = "elsewhere"
+                k = kind_of(o)
+                items.append({"purchase": lid, "slug": o["slug"], "package": o["package"], "kind": k, "instances": o["instances"],
+                              "seats_total": o["seats"] if k == "seats" else None, "seats": o["seats"], "min_seats": o["min_seats"],
+                              "pack": o["seats"] > 1, "unlimited": k == "unlimited", "lendable": k != "personal",
+                              "addon_of": o["addon_of"], "includes": o["includes"], "lent": lent,
+                              "lends": [{"llamble": "here" if i == here else "elsewhere", "seats": l["seats"], "status": l["status"], "want": l["want"]} for i, l in ls.items()],
+                              "license": member_license(lid, o["slug"], o["package"], o["seats"], o["min_seats"], m["account"], m["member"], kind=o.get("kind"),
+                                                        instances=o["instances"], addon_of=o["addon_of"], includes=o["includes"])})
             return self.reply({"account": m["account"], "items": items})
+        if u.path == "/api/instance/lends":
+            if not self.authed(): return self.reply({"error": "no"}, 401)
+            here = seen_link.get("id")
+            items = []
+            for lid, ls in lends.items():
+                l = ls.get(here)
+                if not l: continue
+                acct, o = owner_of(lid)
+                if not o: continue
+                member = next((mm["member"] for mm in members.values() if mm["account"] == acct), None)
+                k = kind_of(o)
+                st = l["state"]
+                if l["status"] == "pending": st = "pending"
+                elif l["status"] == "declined": st = "declined"
+                items.append({"purchase": lid, "slug": o["slug"], "package": o["package"], "addon_of": o["addon_of"], "kind": k, "instances": o["instances"],
+                              "seats_total": o["seats"] if k == "seats" else None, "member": member, "status": l["status"],
+                              "seats": (None if k == "unlimited" else l["seats"]) if l["status"] == "approved" else 0, "requested": l["requested"], "want": l["want"], "state": st})
+            return self.reply({"items": items})
         if u.path == "/api/instance/library":
             return self.reply({"items": []}) if self.authed() else self.reply({"error": "no"}, 401)
         if u.path.startswith("/api/instance/package/"):
@@ -161,16 +257,40 @@ class H(BaseHTTPRequestHandler):
         if u.path.startswith("/api/member/") and u.path != "/api/member/exchange":
             m = members.get((self.headers.get("Authorization") or "")[7:])
             if not m or not linked["on"]: return self.reply({"error": "not linked"}, 401)
-            k = (m["account"], body.get("slug"))
+            here = seen_link.get("id")
+            lid = body.get("purchase") or next((p for p, o in owned.get(m["account"], {}).items() if o["slug"] == body.get("slug")), None)
             if u.path in ("/api/member/lend", "/api/member/take-back"): lend_calls.append(dict(body))
             if u.path == "/api/member/lend":
-                if lends.get(k) not in (None, seen_link.get("id")): return self.reply({"error": "Those seats are lent to another Llamble"}, 409)
-                lends[k] = seen_link.get("id"); return self.reply({"ok": True, "lent": "here"})
+                o = owned.get(m["account"], {}).get(lid)
+                if not o or lid in revoked: return self.reply({"error": "Not yours"}, 404)
+                k = kind_of(o)
+                if k == "personal": return self.reply({"error": "That's a copy for one person"}, 400)
+                ls = lends.setdefault(lid, {})
+                if here not in ls and o["instances"] != "unlimited" and len(ls) >= o["instances"]:
+                    return self.reply({"error": "Those seats are lent to another Llamble" if o["instances"] == 1 else f"That pack is lent to {o['instances']} Llambles already"}, 409)
+                cur = ls.get(here)
+                if k == "unlimited":
+                    n = None
+                else:
+                    free = o["seats"] - lent_total(lid, but=here)
+                    n = body.get("seats")
+                    if n is None: n = free
+                    if n > free or n < 1: return self.reply({"error": f"Only {free} seats of that pack aren't lent elsewhere"}, 409)
+                if cur and cur["status"] == "approved":
+                    if n is not None and n < cur["seats"]:
+                        cur["want"] = n; cur["state"] = "returning"
+                    else:
+                        cur["seats"] = n; cur["requested"] = n; cur["want"] = None; cur["state"] = "lent"
+                    return self.reply({"ok": True, "lent": "here", "seats": cur["seats"], "purchase": lid, "kind": k})
+                ls[here] = {"seats": 0, "requested": n, "status": "pending", "want": None, "state": "pending"}
+                return self.reply({"ok": True, "lent": "pending", "seats": n, "purchase": lid, "kind": k})
             if u.path == "/api/member/take-back":
-                if lends.get(k) == seen_link.get("id"): del lends[k]
+                lends.get(lid, {}).pop(here, None)
+                if lid in revoked and not lends.get(lid): finish_revoke(lid)
                 return self.reply({"ok": True, "lent": None})
             if u.path == "/api/member/unlink":
-                for kk in [kk for kk, v in lends.items() if kk[0] == m["account"] and v == seen_link.get("id")]: del lends[kk]
+                for p in owned.get(m["account"], {}):
+                    lends.get(p, {}).pop(seen_link.get("id"), None)
                 members.pop((self.headers.get("Authorization") or "")[7:], None)
                 return self.reply({"ok": True})
             return self.reply({}, 404)
@@ -188,11 +308,34 @@ class H(BaseHTTPRequestHandler):
             p = products.get(body.get("slug"))
             if not p: return self.reply({"error": "No such game"}, 404)
             if not p["free"]:
-                if any(body["slug"] in owned.get(m["account"], {}) for m in members.values()):
+                if any(any(o["slug"] == body["slug"] for o in owned.get(m["account"], {}).values()) for m in members.values()):
                     return self.reply({"slug": body["slug"], "package": p["package"], "version": p["version"], "owned": False, "members": True})
                 return self.reply({"error": "This game isn't free. People here who own it link their Llamble account on this Llamble, then it can be added."}, 402)
             return self.reply({"slug": body["slug"], "package": p["package"], "version": p["version"],
                                "license": license("inst-" + body["slug"], p["package"], 0, p["min_seats"], "instance", True)})
+        if u.path == "/api/instance/lends/decide":
+            decide_calls.append(dict(body))
+            l = lends.get(body.get("purchase"), {}).get(seen_link.get("id"))
+            if not l: return self.reply({"error": "That isn't lent here"}, 404)
+            if body.get("approve"):
+                l["status"] = "approved"; l["seats"] = l["requested"]; l["state"] = "lent"
+            else:
+                l["status"] = "declined"; l["state"] = "declined"
+            return self.reply({"ok": True, "status": l["status"]})
+        if u.path == "/api/instance/lends/release":
+            release_calls.append(dict(body))
+            lid = body.get("purchase"); here = seen_link.get("id")
+            l = lends.get(lid, {}).get(here)
+            if not l or not (l["want"] is not None or l["state"] == "revoking"): return self.reply({"error": "Nothing was asked back"}, 409)
+            if l["state"] == "revoking" or l["want"] == 0:
+                del lends[lid][here]
+                seats = 0
+            else:
+                l["seats"] = l["want"]; l["requested"] = l["want"]; l["want"] = None; l["state"] = "lent"
+                seats = l["seats"]
+            done = lid in revoked and not lends.get(lid)
+            if done: finish_revoke(lid)
+            return self.reply({"ok": True, "purchase": lid, "seats": seats, "revoked": done})
         if u.path == "/api/instance/unlink":
             linked["on"] = False
             return self.reply({"ok": True})

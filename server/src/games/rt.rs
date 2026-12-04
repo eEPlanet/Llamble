@@ -1236,6 +1236,10 @@ pub async fn create_from(p: &Arc<Proc>, mid: &str, conf: &Conf, game: &str, opti
     if let Some(r) = resume {
         req["resume"] = r;
     }
+    // the match's add-ons (Llamble checked everyone is covered)
+    if let Some(a) = settings.get("addons").filter(|a| a.as_array().map(|x| !x.is_empty()).unwrap_or(false)) {
+        req["addons"] = a.clone();
+    }
     let resp = p.call(req, CALL_S).await;
     if resp["ok"].as_bool() != Some(true) {
         forget(mid);

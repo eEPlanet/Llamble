@@ -4,7 +4,8 @@
 # Bots play the first empty cell. Views: every seat sees the same board; "legal" only for
 # the seat to move (like real referees hide what isn't yours). Finished games carry per-player
 # stats (marks, xp, fastest_win) and unlock "three_in_a_row" for a winner by three in a row.
-# Teams: create's "teams" and "roles" show in every view's state (so tests can see them).
+# Teams: create's "teams" and "roles" show in every view's state (so tests can see them),
+# and so do the ids of create's "addons" (the match's add-ons).
 # Team voice: action {"type": "voice", "voice": ...} answers with voice_state (who is out) in
 # the response; {"type": "voice_event", "voice": {...}} sends a voice_state event instead.
 # Blobs: {"op": "blob"} answers share = the blob's kind when it's "all", "team" or "none"
@@ -53,6 +54,8 @@ def view(t, seat):
     st = {"cells": t["cells"], "turn": t["turn"]}
     if t.get("teams") is not None:
         st["teams"] = t["teams"]; st["roles"] = t["roles"]
+    if t.get("addons"):
+        st["addons"] = [a["id"] for a in t["addons"]]
     if t.get("blobs"):
         st["blobs"] = t["blobs"]
     if t.get("loaded"):
@@ -98,7 +101,7 @@ for line in sys.stdin:
             out({"id": rid, "ok": True, "protocol": 1, "games": ["ttt"], "tables": len(tables)})
         elif op == "create":
             t = {"cells": [None] * 9, "turn": 0, "moves": 0, "bots": {k: v for k, v in (m.get("bots") or {}).items()},
-                 "options": m.get("options") or {}, "since": time.time(), "teams": m.get("teams"), "roles": m.get("roles")}
+                 "options": m.get("options") or {}, "since": time.time(), "teams": m.get("teams"), "roles": m.get("roles"), "addons": m.get("addons")}
             made = []; play_bots(t, made); t["made"] = made
             tables[m["table"]] = t
             out(resp(t, rid, m.get("with_views")))
