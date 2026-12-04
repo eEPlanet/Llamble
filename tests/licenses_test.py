@@ -297,7 +297,7 @@ assert call(X, {"op": "set_addon", "id": "test.pack", "on": True}, PB)["code"] =
 assert call(W, {"op": "set_addon", "id": "test.pack", "on": True}, PB)["ok"]
 lob = ew.wait(lambda m: m["op"] == "lobby" and any(a["id"] == "test.pack" and a["on"] for a in m["lobby"]["addons"]) and len(m["lobby"]["members"]) == 2, "pack on")["lobby"]
 pa = next(a for a in lob["addons"] if a["id"] == "test.pack")
-assert pa["need"] == 1 and pa["pool_free"] == 1 and pa["ready"], pa
+assert pa["need"] == 1 and pa["pool_free"] == 1 and pa["ready"] and pa["owners"] == [WID], pa
 call(X, {"op": "ready", "on": True}, PB)
 ex.clear()
 assert call(W, {"op": "start"}, PB)["ok"]

@@ -1173,6 +1173,13 @@ async fn addon_view(state: &Shared, l: &Lobby, m: &Value) -> Value {
                 need.push(n.clone());
             }
         }
+        // everyone here who has it without a seat from the pool (their own, included, free)
+        let mut owners = vec![];
+        for x in l.members.iter().filter(|x| x.human()) {
+            if addon_cover(state, &l.package, m, &id, &am, &x.user).await.is_some() {
+                owners.push(x.user.clone());
+            }
+        }
         let free = addon_free(state, &id, &l.id).await;
         let short = (need.len() as i64 - free).max(0);
         let included = super::licenses::included(state, &l.package, m).await.contains(&id);
@@ -1183,7 +1190,7 @@ async fn addon_view(state: &Shared, l: &Lobby, m: &Value) -> Value {
             "games": provides["games"].as_array().map(|g| g.iter().map(|x| json!({ "id": x["id"], "name": x["name"] })).collect::<Vec<_>>()).unwrap_or_default(),
             // pool seats the players without their own copy need, and how many are free
             "need": need.len(), "pool_free": free.max(0), "short": short, "ready": short == 0,
-            "uncovered": if short > 0 { json!(need) } else { json!([]) },
+            "uncovered": if short > 0 { json!(need) } else { json!([]) }, "owners": owners,
             "why": if short > 0 { json!(format!("{short} more {} needed", if short == 1 { "seat" } else { "seats" })) } else { Value::Null },
         }));
     }

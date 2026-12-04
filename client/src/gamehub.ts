@@ -84,6 +84,8 @@ export type GameAddon = {
 export type LobbyAddon = {
   id: string; name: string; on: boolean; included: boolean; free: boolean; kind: "content" | "games";
   need: number; pool_free: number; short: number; ready: boolean; uncovered: string[]; why: string | null;
+  /** people here who have it without a seat from the pool */
+  owners?: string[];
 };
 export type LobbyMember = {
   user: string; name: string; slot: number | null; spectator: boolean; ready: boolean; bot?: boolean; level?: number; away: boolean; waiting: boolean;
