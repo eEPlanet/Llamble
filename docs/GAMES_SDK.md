@@ -218,6 +218,14 @@ All of this is done by the **client app and the instance**. The game itself neve
   too) with a seat that's always theirs; the rest are shared, first come. Reserved seats are never
   in the shared line. With "Let others use my reserved seats when idle", someone else may use an
   idle one; its person gets it back when that match ends, never mid-game.
+- **Seat order:** (1) your own personal copy, (2) a seat reserved for you, (3) a shared seat,
+  (4) someone's idle reserved seat they share, (5) a guest seat on a copy in your lobby. A
+  personal copy always wins, so a reserved seat stays free while its person plays on their own
+  copy. Reserving a seat for someone with a personal copy of that game (or add-on) here is
+  refused ("Bran has a personal copy. No need to reserve a seat for them."); if someone with a
+  reserved seat gets a copy later, the pack owner sees "Bran has a personal copy now; this seat
+  can go back to the shared seats" with a one-click give-back. Only the pack owner, while
+  reserving, learns whether someone has a personal copy, nothing else about their purchases.
 - **Add-ons** have their own licenses of the same kinds and are lent the same way; the seats lent
   for an add-on add up into one pool per Llamble. An add-on is on in a match only if every player
   is covered (their own copy, it comes with the game, it's free, or a pool seat), checked at

@@ -15,7 +15,9 @@
 //!   shared, first come. With "let others use my reserved seats when idle", someone else may
 //!   borrow an idle reserved seat; its person gets it back when that match ends, never mid-game.
 //!   Reserved seats are never in the shared line. The store keeps no reservations: they're
-//!   kept here per lend, and trimmed first when the lend's seats go down.
+//!   kept here per lend, and trimmed first when the lend's seats go down. A personal copy always
+//!   wins over a reserved seat: reserving for someone with a copy here is refused, and the owner
+//!   is told (with a one-click give-back) when someone they reserved for gets a copy later.
 //! - Add-ons: their own purchases (`addon_of`: the base game) of the same three kinds, lent the
 //!   same way; the approved seats of every add-on lend here add up into one pool per add-on.
 //!   Add-ons that come with the base game (`includes`) cover anyone covered for the base.
@@ -231,6 +233,12 @@ pub fn accepts(base: &Value, addon: &Value) -> bool {
         return true;
     }
     false
+}
+
+/// Does this person have a personal copy of this game or add-on here (synced from their linked
+/// account)? Shown only to a pack owner reserving seats, nothing else about their purchases.
+pub async fn has_copy(state: &Shared, package: &str, uid: &str) -> bool {
+    owns(state, package, uid).await
 }
 
 /// Does this person own the add-on themselves (a personal copy)?

@@ -761,8 +761,13 @@ call(Y, {"op": "join", "id": ZL}, PP)
 lob = ey.wait(lambda m: m["op"] == "lobby" and m["lobby"]["id"] == ZL and len(m["lobby"]["members"]) == 3, "yuri in")["lobby"]
 seated = [x for x in lob["members"] if not x["waiting"] and not x["spectator"]]
 assert len(seated) == 3, lob["members"]
+# (copies come first: zane plays on his own copy, wren on a shared seat, yuri on his copy) xena
+# gets the guest seat on zane's copy; vic, after her, waits
 call(X, {"op": "join", "id": ZL}, PP)
-ex.wait(lambda m: m["op"] == "seat" and m["state"] == "waiting", "no seats left for xena")
+lob = ex.wait(lambda m: m["op"] == "lobby" and m["lobby"]["id"] == ZL and any(x["user"] == XID and not x["waiting"] for x in m["lobby"]["members"]), "xena on the guest seat")["lobby"]
+ev = Ear(V)
+call(V, {"op": "join", "id": ZL}, PP)
+ev.wait(lambda m: m["op"] == "seat" and m["state"] == "waiting", "no seats left for vic")
 # a copy for one person isn't a seat pack
 assert requests.post(B + "/api/games/licenses/L2", headers=H(Y), json={"action": "offer"}).status_code == 400
 # a pack is lent to one Llamble at a time: lent elsewhere, it can't be lent here
@@ -781,14 +786,14 @@ assert any(l["id"] == "L3" and l["lent"] == "offered" and l["owner_name"] == "za
 # a sync keeps the offer (the store says it's lent here)
 ok(requests.post(B + "/api/games/account/refresh", headers=H(Z)))
 assert next(l for l in ok(requests.get(B + "/api/games/licenses", headers=H(Z)))["licenses"] if l["id"] == "L3")["lent"] == "offered"
-ex.clear()
+ev.clear()
 # a named manager approves seat packs only if the Master Admin allows it
 ok(requests.put(B + "/api/games/admin", headers=H(A), json={"managers": ["yuri"]}))
 assert requests.post(B + "/api/games/licenses/L3", headers=H(Y), json={"action": "accept"}).status_code == 403
 ok(requests.put(B + "/api/games/admin", headers=H(A), json={"managers_approve": True}))
 ok(requests.post(B + "/api/games/licenses/L3", headers=H(Y), json={"action": "accept"}))
 ok(requests.put(B + "/api/games/admin", headers=H(A), json={"managers": [], "managers_approve": False}))
-ex.wait(lambda m: m["op"] == "seat" and m["state"] == "held", "accepted pack: seats for everyone")
+ev.wait(lambda m: m["op"] == "seat" and m["state"] == "held", "accepted pack: seats for everyone")
 pk = next(p for p in ok(requests.get(B + "/api/games", headers=H(W)))["packages"] if p["id"] == PP)
 assert pk["seats"]["total"] == 27, pk["seats"]
 # zane takes it back from Llamble: the store forgets the lend, the seats go for new games
@@ -840,7 +845,7 @@ fake_store.own("yuri@example.com", "test-paid", "L2", seats=2, min_seats=2, kind
 ok(requests.post(B + "/api/games/account/refresh", headers=H(Y)))
 assert requests.post(B + "/api/games/licenses/L2", headers=H(Y), json={"action": "offer"}).status_code == 400
 # unlinking: the boss's licenses go (and his lent pack goes back to him)
-for t in (W, X, Y, Z, A): call(t, {"op": "leave"}, PP)
+for t in (W, X, Y, Z, A, V): call(t, {"op": "leave"}, PP)
 assert fake_store.lends["L1"].get(LLID)
 ok(requests.post(B + "/api/games/account/unlink", headers=H(A)))
 assert not fake_store.lends["L1"].get(LLID)

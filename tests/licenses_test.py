@@ -2,7 +2,8 @@
 # add-ons", tests/fake_store.py): a seat pack lent to several Llambles at once (seats a total
 # across them, part of it here, approved here), moving seats (never seats in use: they're
 # released when free), reserved seats only the pack owner names (never in the shared line;
-# idle sharing, given back when the borrower's match ends, never mid-game), a revoked license
+# idle sharing, given back when the borrower's match ends, never mid-game; a personal copy wins
+# over a reserved seat: no reserving for copy owners, a notice when one gets a copy), a revoked license
 # ending at the end of the match then released, and add-ons (included ones, a member's own
 # copy, pooled add-on seats, the host's choice, everyone covered or the start is refused, game
 # add-ons, the referee and start told, add-on files only for people covered).
@@ -230,6 +231,28 @@ act(Z, "Q1", {"action": "reserve", "users": ["zane", "wren"]})
 fake_store.ask_back("Q1", 1)
 until(lambda: fake_store.lends["Q1"][LL]["seats"] == 1, "released")
 until(lambda: [x["username"] for x in lic(Z, "Q1")["reserved"]] == ["zane"], "trimmed to the seats")
+
+# ---- personal copies win: someone with their own copy plays on it, never on a reserved seat
+fake_store.own("xena@example.com", "paid", "Q8", kind="personal")
+link_account(X, "xena@example.com")
+r = requests.post(B + "/api/games/licenses/Q1", headers=H(Z), json={"action": "reserve", "users": ["xena"]})
+assert r.status_code == 400 and "xena has a personal copy. No need to reserve a seat" in r.text, r.text
+# wren is reserved, then gets her own copy: zane (only him) sees a notice with a one-click give-back
+act(Z, "Q1", {"action": "reserve", "users": ["wren"]})
+fake_store.own("wren@example.com", "paid", "Q6", kind="personal")
+link_account(W, "wren@example.com")
+res = lic(Z, "Q1")["reserved"]
+assert res[0]["has_copy"] and res[0]["notice"] == "wren has a personal copy now; this seat can go back to the shared seats", res
+assert lic(A, "Q1")["reserved"] == 1, "nobody else sees anything about her purchases"
+# she plays on her copy; her reserved seat stays free
+ew.clear()
+call(W, {"op": "host", "game": "ttt"}, PP)
+ew.wait(lambda m: m["op"] == "lobby" and m["lobby"]["host"] == WID and not m["lobby"]["members"][0]["waiting"], "wren on her own copy")
+st = seats()
+assert st["reserved"] == 1 and st["reserved_used"] == 0, ("her reserved seat stays free", st)
+call(W, {"op": "leave"}, PP)
+act(Z, "Q1", {"action": "unreserve", "users": ["wren"]})
+assert lic(Z, "Q1")["reserved"] == [] and seats()["total"] == 1, "the seat is shared again"
 
 # ---- a revoked license: the match on it finishes, then it's released
 PR = "test.rev"

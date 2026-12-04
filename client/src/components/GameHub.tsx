@@ -2428,6 +2428,17 @@ export function MyLicenses() {
                       : "Not lent: lend it here so people can play"}
               {multi(l) && ` · up to ${l.instances === "unlimited" ? "any number of" : l.instances} Llambles at once`}
             </div>
+            {Array.isArray(l.reserved) &&
+              l.reserved
+                .filter((r: any) => r.notice)
+                .map((r: any) => (
+                  <div key={r.user} className="muted small">
+                    {r.notice}{" "}
+                    <button className="link-btn small" onClick={() => act(l.id, { action: "unreserve", users: [r.username] })}>
+                      Give it back
+                    </button>
+                  </div>
+                ))}
             {open === l.id && <LendEditor l={l} act={act} close={() => setOpen(null)} />}
           </div>
           {l.license_kind !== "personal" && !l.lent && (!l.lent_elsewhere || multi(l)) && (
@@ -2480,7 +2491,17 @@ function LendEditor({ l, act, close }: { l: any; act: (id: string, body: Record<
             Move seats
           </button>
           <h4>Reserved seats</h4>
-          <div className="muted small">People you name here (you too) always have a seat; the rest are shared, first come. Only you can change this.</div>
+          {reserved
+            .filter((r) => r.notice)
+            .map((r) => (
+              <div key={r.user} className="perm-row">
+                <span className="grow muted small">{r.notice}</span>
+                <button className="btn small secondary" onClick={() => act(l.id, { action: "unreserve", users: [r.username] }).then(() => setNames(reserved.filter((x) => x.user !== r.user).map((x) => x.username).join(", ")))}>
+                  Give the seat back
+                </button>
+              </div>
+            ))}
+          <div className="muted small">People you name here (you too) always have a seat; the rest are shared, first come. Someone with their own copy plays on it, so they don't need one. Only you can change this.</div>
           <input placeholder="usernames, separated by commas" value={names} onChange={(e) => setNames(e.target.value)} />
           <TRow on={share} onChange={setShare} label="Let others use my reserved seats when idle (they get them back when that match ends)" />
           <button

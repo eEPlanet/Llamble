@@ -844,6 +844,18 @@ async fn lend_json(state: &Shared, purchase: &str, me: &str) -> Option<Value> {
     .await
     .unwrap_or_default();
     let unlimited = kind == "unlimited";
+    // for the pack's owner only: who of the people they reserved for has a personal copy now
+    let mut res_out = vec![];
+    if mine {
+        for (u, un, n) in &reserved {
+            let copy = licenses::has_copy(state, &package, u).await;
+            let me_ = u == me;
+            res_out.push(json!({
+                "user": u, "username": un, "name": n, "has_copy": copy,
+                "notice": if copy { json!(if me_ { "You have a personal copy now; this seat can go back to the shared seats".to_string() } else { format!("{n} has a personal copy now; this seat can go back to the shared seats") }) } else { Value::Null },
+            }));
+        }
+    }
     Some(json!({
         "id": purchase, "package": package, "product": slug, "addon_of": addon_of, "kind": "user", "mine": mine, "owner_name": name,
         "license_kind": kind, "unlimited": unlimited, "instances": instances, "seats": total.unwrap_or(if unlimited { licenses::UNLIMITED_SEATS } else { 0 }),
@@ -855,7 +867,7 @@ async fn lend_json(state: &Shared, purchase: &str, me: &str) -> Option<Value> {
         "want": if taking != 0 { json!(0) } else { json!(want) },
         "revoking": st == "revoking", "source": "account", "legacy": false,
         // only the pack's owner sees (and sets) who has a reserved seat
-        "reserved": if mine { json!(reserved.iter().map(|(u, un, n)| json!({ "user": u, "username": un, "name": n })).collect::<Vec<_>>()) } else { json!(reserved.len()) },
+        "reserved": if mine { json!(res_out) } else { json!(reserved.len()) },
         "share_idle": share != 0,
     }))
 }
@@ -914,12 +926,13 @@ pub async fn licenses(State(state): State<Shared>, auth: AuthUser) -> ApiResult<
 
 #[derive(Deserialize)]
 pub struct LendReq {
-    /// offer | take_back | accept | decline | seats (move seats here) | reserve
+    /// offer | take_back | accept | decline | seats (move seats here) | reserve | unreserve
     pub action: String,
     /// offer and seats: how many of the pack's seats this Llamble should have
     #[serde(default)]
     pub seats: Option<i64>,
-    /// reserve: usernames of people here with a seat that's always theirs
+    /// reserve: usernames of people here with a seat that's always theirs (unreserve: whose
+    /// reserved seat goes back to the shared seats)
     #[serde(default)]
     pub users: Option<Vec<String>>,
     /// reserve: others may use reserved seats while they're idle
@@ -972,6 +985,17 @@ pub async fn lend(State(state): State<Shared>, auth: AuthUser, Path(id): Path<St
                     ids.push(uid);
                 }
             }
+            // someone with a personal copy plays on it: no seat needs reserving for them
+            let before = licenses::reserved_of(&state, &id).await;
+            for u in ids.iter().filter(|u| !before.contains(u)) {
+                if licenses::has_copy(&state, &package, u).await {
+                    if *u == auth.id {
+                        return Err(AppError::bad("You have a personal copy. No need to reserve a seat for yourself."));
+                    }
+                    let n: String = sqlx::query_scalar("SELECT COALESCE(NULLIF(display_name, ''), username) FROM users WHERE id = ?").bind(u).fetch_one(&state.db).await?;
+                    return Err(AppError::bad(format!("{n} has a personal copy. No need to reserve a seat for them.")));
+                }
+            }
             let here = if l.2 == "approved" { l.3.unwrap_or(0) } else { l.4.unwrap_or(0) };
             if ids.len() as i64 > here {
                 return Err(AppError::bad(format!("{here} seats are lent here: reserve at most {here}")));
@@ -980,6 +1004,25 @@ pub async fn lend(State(state): State<Shared>, auth: AuthUser, Path(id): Path<St
             lobby::seats_changed(&state, &package).await;
             announce(&state).await;
             return Ok(Json(json!({ "ok": true, "reserved": ids.len() })));
+        }
+        "unreserve" => {
+            // the pack owner gives one reserved seat back to the shared seats (one click on the
+            // notice when its person got a personal copy)
+            if !mine {
+                return Err(AppError::forbidden_msg("Only the person who owns the seat pack reserves its seats"));
+            }
+            let who = r.users.clone().unwrap_or_default();
+            let mut keep = licenses::reserved_of(&state, &id).await;
+            for n in who {
+                let uid: Option<String> = sqlx::query_scalar("SELECT id FROM users WHERE lower(username) = lower(?)").bind(n.trim().trim_start_matches('@')).fetch_optional(&state.db).await?;
+                if let Some(u) = uid {
+                    keep.retain(|x| *x != u);
+                }
+            }
+            licenses::set_reserved(&state, &id, &keep, None).await;
+            lobby::seats_changed(&state, &package).await;
+            announce(&state).await;
+            return Ok(Json(json!({ "ok": true, "reserved": keep.len() })));
         }
         "seats" => {
             // move seats: this Llamble should have n (the store checks the total across

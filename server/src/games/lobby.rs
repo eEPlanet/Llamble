@@ -1310,9 +1310,11 @@ async fn borrowable(state: &Shared, g: &Games, package: &str, uid: &str) -> Opti
             continue;
         }
         for person in l.reserved_seats() {
-            // idle: its person isn't in a lobby of this game
-            let here = g.by_user.get(&person).and_then(|id| g.lobbies.get(id)).map(|x| x.package == package).unwrap_or(false)
-                || g.waiting.get(package).map(|q| q.iter().any(|w| w.user == person)).unwrap_or(false);
+            // idle: its person isn't in a lobby of this game (or plays there on their own copy)
+            let on_copy = g.by_user.get(&person).and_then(|id| g.lobbies.get(id)).and_then(|x| x.member(&person)).and_then(|x| x.seat.as_deref()).map(|s| s.starts_with("personal:")).unwrap_or(false);
+            let here = !on_copy
+                && (g.by_user.get(&person).and_then(|id| g.lobbies.get(id)).map(|x| x.package == package).unwrap_or(false)
+                    || g.waiting.get(package).map(|q| q.iter().any(|w| w.user == person)).unwrap_or(false));
             if person == uid || here {
                 continue;
             }
@@ -1324,12 +1326,24 @@ async fn borrowable(state: &Shared, g: &Games, package: &str, uid: &str) -> Opti
     None
 }
 
-/// A seat for this person, if one is free: their reserved seat first, then a shared seat,
-/// then their own license, then an idle reserved seat someone shares, then a guest seat on
-/// the license of someone in the same lobby.
+/// A seat for this person, if one is free: their own copy first (a reserved seat stays free for
+/// others while its person plays on their own copy), then a seat reserved for them, then a
+/// shared seat, then an idle reserved seat someone shares, then a guest seat on the license of
+/// someone in the same lobby.
 async fn acquire(state: &Shared, g: &mut Games, package: &str, m: &Value, uid: &str, lobby: Option<&str>) -> Option<String> {
     if is_free(m) {
         return Some("free".into());
+    }
+    if let Some((lid, _)) = personal(state, package, uid).await {
+        let mine = format!("personal:{lid}");
+        let in_use = g.lobbies.values().flat_map(|l| l.members.iter()).any(|x| x.seat.as_deref() == Some(mine.as_str()));
+        if !in_use {
+            // a seat offered to them from the line goes back to it
+            if let Some(q) = g.waiting.get_mut(package) {
+                q.retain(|w| w.user != uid);
+            }
+            return Some(mine);
+        }
     }
     // their own reserved seat (the pack owner named them); someone borrowing it gives it back
     // now unless they're mid-game (then at the end of their match)
@@ -1355,13 +1369,6 @@ async fn acquire(state: &Shared, g: &mut Games, package: &str, m: &Value, uid: &
     }
     if instance_used(g, package) < instance_seats(state, package).await {
         return Some("instance".into());
-    }
-    if let Some((lid, _)) = personal(state, package, uid).await {
-        let mine = format!("personal:{lid}");
-        let in_use = g.lobbies.values().flat_map(|l| l.members.iter()).any(|x| x.seat.as_deref() == Some(mine.as_str()));
-        if !in_use {
-            return Some(mine);
-        }
     }
     if let Some(b) = borrowable(state, g, package, uid).await {
         return Some(b);
