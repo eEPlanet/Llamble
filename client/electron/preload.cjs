@@ -21,6 +21,24 @@ contextBridge.exposeInMainWorld("llambleNative", {
       return () => ipcRenderer.removeListener("native-game", h);
     },
   },
+  // player-hosted games (see electron/gamehost.cjs): hosting a match on this PC, and direct
+  // links to a player's host
+  gameHost: gamePlatform && {
+    ready: (o) => ipcRenderer.invoke("game-host-ready", o),
+    event: (d) => ipcRenderer.send("game-host-event", d),
+    link: (d) => ipcRenderer.send("game-link-event", d),
+    send: (o) => ipcRenderer.send("game-link-send", o),
+    on: (cb) => {
+      const h = (_e, v) => cb("host", v);
+      const l = (_e, v) => cb("link", v);
+      ipcRenderer.on("game-host", h);
+      ipcRenderer.on("game-link", l);
+      return () => {
+        ipcRenderer.removeListener("game-host", h);
+        ipcRenderer.removeListener("game-link", l);
+      };
+    },
+  },
   getScreenSources: () => ipcRenderer.invoke("screen-sources"),
   setScreenSource: (choice) => ipcRenderer.invoke("set-screen-source", choice),
   // instant replay (Windows): keeps the last seconds of your game; Alt+F10 saves

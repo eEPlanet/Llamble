@@ -22,6 +22,8 @@ interface Kid {
     can_delete: boolean;
     watch_party?: boolean;
     games_max_rating?: string;
+    games_host?: boolean;
+    games_always_relay?: boolean;
     quiet: { enabled: boolean; start: string; end: string; days: number[]; utc_offset_min: number };
   };
   requests: { id: string; kind: "dm" | "join"; target: any; created_at: number }[];
@@ -298,6 +300,12 @@ function KidCard({ k, open, onToggle, onChange, me }: { k: Kid; open: boolean; o
                 </option>
               ))}
             </select>
+          </Row>
+          <Row title="Can host games" desc="Some games run on a player's PC instead of the Llamble. On: this kid's PC (the Windows app) may host them.">
+            <Toggle on={!!s.games_host} onChange={(on) => set({ games_host: on })} />
+          </Row>
+          <Row title="Always use the relay in games" desc="Games hosted on someone's PC go through the Llamble instead of connecting straight to the host, so neither side sees the other's internet address.">
+            <Toggle on={!!s.games_always_relay} onChange={(on) => set({ games_always_relay: on })} />
           </Row>
           <Row title="Quiet hours" desc="No chatting or calls during these hours.">
             <Toggle on={s.quiet.enabled} onChange={(on) => setQuiet({ enabled: on })} />

@@ -332,6 +332,14 @@ declare global {
           frame?: { rt: ArrayBuffer; stream: number; reliable: boolean; seq: number };
         }) => void) => () => void;
       };
+      /** player-hosted games (electron/gamehost.cjs) */
+      gameHost?: {
+        ready: (o: { server: string }) => Promise<{ ok: boolean; platform: string | null; port: number }>;
+        event: (d: any) => void;
+        link: (d: any) => void;
+        send: (o: { match: string; msg?: any; bin?: ArrayBuffer }) => void;
+        on: (cb: (kind: "host" | "link", v: any) => void) => () => void;
+      };
       getScreenSources: () => Promise<{ id: string; name: string; kind: "screen" | "window"; thumbnail: string | null; icon: string | null }[]>;
       setScreenSource: (c: { id: string; audio: boolean }) => Promise<boolean>;
       /** one program's sound for a screen share (Windows 10 2004+); resolves to what's captured, or null */

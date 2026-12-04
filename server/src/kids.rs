@@ -53,6 +53,10 @@ pub struct KidSettings {
     pub watch_party: bool,
     /// the highest game rating this kid may see and play (e, e10, t, m, ao)
     pub games_max_rating: String,
+    /// may host player-hosted games (their PC runs the match); off until a parent allows it
+    pub games_host: bool,
+    /// player-hosted games always go through the relay for this kid
+    pub games_always_relay: bool,
 }
 
 impl Default for KidSettings {
@@ -66,6 +70,8 @@ impl Default for KidSettings {
             can_delete: false,
             watch_party: false,
             games_max_rating: "e".into(),
+            games_host: false,
+            games_always_relay: false,
         }
     }
 }

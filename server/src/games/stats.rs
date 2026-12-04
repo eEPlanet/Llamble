@@ -63,6 +63,14 @@ CREATE TABLE IF NOT EXISTS game_achievements (
     )
     .execute(&state.db)
     .await;
+    // who ran the match: "llamble" (verified) or "player" (hosted by a player)
+    let _ = sqlx::query("ALTER TABLE game_matches ADD COLUMN hosted TEXT NOT NULL DEFAULT 'llamble'").execute(&state.db).await;
+}
+
+/// Ranked play, tournaments and leaderboards with prizes: only matches a Llamble-run server
+/// verified count (none of these use unverified matches; this is the one check for them).
+pub fn counts_for_ranked(verified: bool) -> bool {
+    verified
 }
 
 const BUILT_IN: [(&str, &str); 2] = [("games_played", "Games played"), ("wins", "Wins")];
@@ -114,7 +122,12 @@ async fn total(state: &Shared, uid: &str, package: &str, game: &str, d: &Value) 
 
 /// A finished match: store it, update everyone's totals, unlock achievements. Returns the
 /// events for each person: (user, [messages]).
-pub async fn record_match(state: &Shared, m: &Value, package: &str, game: &str, mode: &str, lobby: &str, outcome: &Value, players: &[(usize, String)]) -> Vec<(String, Vec<Value>)> {
+/// `by_player`: the match was hosted on a player's PC ("hosted by a player"): stored as not
+/// verified, casual stats count, achievements too unless the studio turned them off for
+/// player-hosted matches (`"achievements_player_hosted": false`, per game or package). Ranked
+/// play, tournaments and prize leaderboards only take matches a Llamble-run server verified.
+#[allow(clippy::too_many_arguments)]
+pub async fn record_match(state: &Shared, m: &Value, package: &str, game: &str, mode: &str, lobby: &str, outcome: &Value, players: &[(usize, String)], by_player: bool) -> Vec<(String, Vec<Value>)> {
     let Some(gi) = super::game_of(m, game).cloned() else { return vec![] };
     if players.is_empty() {
         return vec![];
@@ -128,14 +141,16 @@ pub async fn record_match(state: &Shared, m: &Value, package: &str, game: &str, 
     if let Some(o) = slim.as_object_mut() {
         o.remove("unlocks");
     }
-    let _ = sqlx::query("INSERT INTO game_matches (id, package_id, game, mode, lobby, outcome, verified, ended_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?)")
+    let _ = sqlx::query("INSERT INTO game_matches (id, package_id, game, mode, lobby, outcome, verified, ended_at, hosted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
         .bind(&mid)
         .bind(package)
         .bind(game)
         .bind(&mode)
         .bind(lobby)
         .bind(slim.to_string().chars().take(8000).collect::<String>())
+        .bind(!by_player)
         .bind(now)
+        .bind(if by_player { "player" } else { "llamble" })
         .execute(&state.db)
         .await;
     let mut out = vec![];
@@ -205,7 +220,9 @@ pub async fn record_match(state: &Shared, m: &Value, package: &str, game: &str, 
                 totals.insert(d["id"].as_str().unwrap_or("").into(), json!(t));
             }
         }
-        for a in gi["achievements"].as_array().cloned().unwrap_or_default().iter().take(200) {
+        // the studio may keep achievements to Llamble-run matches
+        let achievements_on = !by_player || gi["achievements_player_hosted"].as_bool().or(m["achievements_player_hosted"].as_bool()).unwrap_or(true);
+        for a in gi["achievements"].as_array().cloned().unwrap_or_default().iter().take(200).filter(|_| achievements_on) {
             let Some(aid) = a["id"].as_str() else { continue };
             let reached = match &a["goal"] {
                 Value::String(s) if s == "game" => game_unlocks.iter().any(|u| u == aid),
@@ -242,7 +259,7 @@ pub async fn record_match(state: &Shared, m: &Value, package: &str, game: &str, 
             }
         }
         let lvl = gi["levels"]["stat"].as_str().and_then(|s| totals.get(s)).and_then(|t| t.as_f64()).and_then(|t| level(&gi, t));
-        events.insert(0, json!({ "op": "stats", "game": game, "mode": mode, "match": mine, "totals": totals, "level": lvl, "verified": true }));
+        events.insert(0, json!({ "op": "stats", "game": game, "mode": mode, "match": mine, "totals": totals, "level": lvl, "verified": !by_player, "hosted_by_player": by_player }));
         out.push((uid.clone(), events));
     }
     out
@@ -456,8 +473,8 @@ pub async fn user_stats(State(state): State<Shared>, auth: AuthUser, Path((packa
         }
         let lvl = gi["levels"]["stat"].as_str().and_then(|s| totals.get(s)).and_then(|t| t.as_f64()).and_then(|t| level(&gi, t));
         let by_mode: Vec<Value> = rows.into_iter().map(|(mode, stat, v)| json!({ "mode": mode, "stat": stat, "value": v })).collect();
-        let matches: Vec<(String, String, i64, bool, String, i64)> = sqlx::query_as(
-            "SELECT m.id, m.mode, p.slot, p.won, p.stats, m.ended_at FROM game_match_players p JOIN game_matches m ON m.id = p.match_id WHERE p.user_id = ? AND m.package_id = ? AND m.game = ? ORDER BY m.ended_at DESC LIMIT 20",
+        let matches: Vec<(String, String, i64, bool, String, i64, bool, String)> = sqlx::query_as(
+            "SELECT m.id, m.mode, p.slot, p.won, p.stats, m.ended_at, m.verified, m.hosted FROM game_match_players p JOIN game_matches m ON m.id = p.match_id WHERE p.user_id = ? AND m.package_id = ? AND m.game = ? ORDER BY m.ended_at DESC LIMIT 20",
         )
         .bind(&uid)
         .bind(&package)
@@ -466,7 +483,10 @@ pub async fn user_stats(State(state): State<Shared>, auth: AuthUser, Path((packa
         .await?;
         let matches: Vec<Value> = matches
             .into_iter()
-            .map(|(id, mode, slot, won, st, at)| json!({ "id": id, "mode": mode, "slot": slot, "won": won, "stats": serde_json::from_str::<Value>(&st).unwrap_or(Value::Null), "ended_at": at, "verified": true }))
+            .map(|(id, mode, slot, won, st, at, verified, hosted)| json!({
+                "id": id, "mode": mode, "slot": slot, "won": won, "stats": serde_json::from_str::<Value>(&st).unwrap_or(Value::Null), "ended_at": at,
+                "verified": verified, "hosted_by_player": hosted == "player", "ranked": counts_for_ranked(verified),
+            }))
             .collect();
         games.push(json!({ "game": game, "name": gi["name"], "stats": defs, "totals": totals, "by_mode": by_mode, "level": lvl, "matches": matches }));
     }

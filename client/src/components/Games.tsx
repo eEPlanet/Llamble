@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { setShowPlaying, showPlaying, useGames } from "../games";
 import { setStartFullscreen, startFullscreen } from "../gamehub";
 import { Toggle } from "./common";
+import { api } from "../api";
 
 type Custom = { enabled?: boolean; games: Record<string, string>; ignored: Record<string, boolean> };
 
@@ -15,6 +16,29 @@ export function GamesSettings() {
   const [pick, setPick] = useState("");
   const [name, setName] = useState("");
   const [full, setFull] = useState(startFullscreen());
+  const [relay, setRelay] = useState<{ always_relay: boolean; parent_relay: boolean } | null>(null);
+  useEffect(() => {
+    api("/api/games/hosting").then((r: any) => setRelay(r.me)).catch(() => {});
+  }, []);
+  // games hosted on a player's PC: straight to the host, or always through the Llamble
+  const relayRow = relay && (
+    <div className="perm-row">
+      <div>
+        <div className="bold">Always use the relay</div>
+        <div className="muted small">
+          Games hosted on someone's PC go through this Llamble instead of connecting straight to the host, so neither of you sees the other's internet address. A little slower.
+          {relay.parent_relay && " A parent turned this on for you."}
+        </div>
+      </div>
+      <Toggle
+        on={relay.always_relay || relay.parent_relay}
+        onChange={(v) => {
+          if (relay.parent_relay) return;
+          api("/api/games/hosting/me", { method: "PUT", body: JSON.stringify({ always_relay: v }) }).then(() => setRelay({ ...relay, always_relay: v }));
+        }}
+      />
+    </div>
+  );
   useEffect(() => {
     n?.custom().then(setCustom);
   }, []);
@@ -39,6 +63,7 @@ export function GamesSettings() {
       <div>
         <h2>Games</h2>
         {startFull}
+        {relayRow}
         <p className="muted">Game detection needs the Windows app.</p>
       </div>
     );
@@ -56,6 +81,7 @@ export function GamesSettings() {
     <div>
       <h2>Games</h2>
       {startFull}
+      {relayRow}
       <p className="muted small">
         Llamble notices games you have open (Steam, Epic, GOG, Xbox, EA, Ubisoft, Riot, Roblox, Minecraft and more). That lets you stream a game in one
         click from a call, and it's picked first when you share your screen or record a show. It checks every 15 seconds and nothing leaves this PC

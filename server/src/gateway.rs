@@ -18,11 +18,14 @@ pub struct GwQ {
     pub quiet: Option<u8>,
 }
 
-pub async fn upgrade(State(state): State<Shared>, Query(q): Query<GwQ>, ws: WebSocketUpgrade) -> Result<Response, crate::error::AppError> {
+pub async fn upgrade(State(state): State<Shared>, Query(q): Query<GwQ>, ip: crate::state::ClientIp, ws: WebSocketUpgrade) -> Result<Response, crate::error::AppError> {
     let token = q.access_token.ok_or_else(crate::error::AppError::unauthorized)?;
     let auth = auth_token(&state, &token).await?;
     let quiet = q.quiet == Some(1);
-    Ok(ws.max_message_size(64 * 1024).on_upgrade(move |sock| session(state, auth, sock, quiet)))
+    // the address this Llamble sees (a direct-link candidate for a player-hosted game's host)
+    let peer: Option<std::net::IpAddr> = ip.0.parse().ok();
+    // a player-hosted server's lines can be as big as its snaps (16 KB) plus framing
+    Ok(ws.max_message_size(96 * 1024).on_upgrade(move |sock| session(state, auth, sock, quiet, peer)))
 }
 
 async fn ready_payload(state: &Shared, auth: &AuthUser) -> anyhow::Result<Value> {
@@ -263,7 +266,7 @@ fn visible_status(state: &Shared, uid: &str) -> String {
     if state.hub.shown(uid) { shown_status(state, uid) } else { "offline".into() }
 }
 
-async fn session(state: Shared, auth: AuthUser, sock: WebSocket, quiet: bool) {
+async fn session(state: Shared, auth: AuthUser, sock: WebSocket, quiet: bool, peer: Option<std::net::IpAddr>) {
     let (mut sink, mut stream) = sock.split();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
 
@@ -449,6 +452,17 @@ async fn session(state: Shared, auth: AuthUser, sock: WebSocket, quiet: bool) {
                             }
                             // a real-time game's input and messages (llamble-rt/1), never through the lobby calls
                             Some("game_rt") => crate::games::rt::from_app(&state, &auth, &v).await,
+                            // player-hosted games (games/hostlink.rs): this app can host (or
+                            // connect direct), a line from the server it runs, that server
+                            // stopped, a direct link up or down, a player's direct link lost,
+                            // and a coordinated game's relayed message
+                            Some("game_host_ready") => crate::games::hostlink::ready(&auth.id, conn_id, worker_tx.clone(), &v, peer),
+                            Some("game_host_gone") => crate::games::hostlink::gone(conn_id),
+                            Some("game_host_line") => crate::games::hostlink::line(&auth.id, conn_id, &v),
+                            Some("game_host_exit") => crate::games::hostlink::exit(&auth.id, conn_id, &v),
+                            Some("game_host_direct") => crate::games::hostlink::direct(&state, &auth.id, conn_id, &v),
+                            Some("game_link_lost") => crate::games::hostlink::link_lost(&state, &auth.id, &v),
+                            Some("game_coord") => crate::games::hostlink::coord(&state, &auth.id, &v),
                             Some("job_chunk") | Some("job_tools") | Some("job_done") | Some("job_error") => crate::bot::job_event(&state, conn_id, &v),
                             _ => {}
                         }
@@ -487,6 +501,7 @@ async fn session(state: Shared, auth: AuthUser, sock: WebSocket, quiet: bool) {
     }
 
     crate::bot::worker_gone(&state, conn_id);
+    crate::games::hostlink::gone(conn_id);
     set_viewing(&state, conn_id, &auth.id, None).await;
     let was_shown = state.hub.shown(&auth.id);
     let last = state.hub.unregister(&auth.id, conn_id);

@@ -9,6 +9,8 @@
 
 pub mod account;
 pub mod blobs;
+pub mod hosting;
+pub mod hostlink;
 pub mod lobby;
 pub mod referee;
 pub mod rt;
@@ -83,6 +85,7 @@ CREATE TABLE IF NOT EXISTS game_suggestions (
     stats::init(state).await;
     rt::init(state).await;
     blobs::init(state).await;
+    hosting::init(state).await;
     voice::init(state);
     lobby::start_ticker(state.clone());
 }
@@ -377,6 +380,7 @@ pub async fn list(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json
         max_rank = max_rank.min(rating_rank(&crate::kids::settings(&state, &auth.id).await.games_max_rating));
     }
     let mut out = vec![];
+    let hmode = state.s().games_hosting;
     for (id, version, publisher) in rows {
         let Some(m) = manifest_of(&state, &id, &version).await else { continue };
         let games: Vec<Value> = m["games"]
@@ -391,6 +395,8 @@ pub async fn list(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json
                     "competitive": g["competitive"].as_bool().unwrap_or(false), "rotations": lobby::rotations(&g),
                     "spectate_modes": lobby::spectate_modes(&g), "stats": stats::stat_defs(&g),
                     "achievements": g["achievements"].as_array().map(|a| a.len()).unwrap_or(0), "levels": g["levels"].is_object(),
+                    // how it's hosted here (Llamble-run, a player's PC, or not available here)
+                    "hosting": hosting::library_state(&hmode, hosting::exception(&state, &id, g["id"].as_str().unwrap_or("")), &hosting::hosting_of(&m, g["id"].as_str().unwrap_or("")), false),
                 })
             })
             .collect();
@@ -455,6 +461,30 @@ pub async fn play_url(State(state): State<Shared>, auth: AuthUser, Path(id): Pat
     Ok(Json(json!({ "url": format!("/games/play/{token}/{entry}"), "base": format!("/games/play/{token}/"), "entry": entry, "version": version, "platform": platform })))
 }
 
+/// Where the host's app downloads the game's server build for its computer (player-hosted):
+/// a signed address like the clients', for `server:<platform>` that reads only that server
+/// build's folder (and the signed manifest to check it with). For the host only, 12 hours.
+/// (Layers 3 and 6 of the protection plan, the build sealed per license and kept locked on the
+/// host's PC, aren't wired yet: the build is checked against the store's signature only.)
+pub fn host_build_base(state: &Shared, user: &str, id: &str, version: &str, platform: &str) -> String {
+    let payload = format!("{}|{}|{}|{}|server:{}", user, id, version, now_ms() + 12 * 3600 * 1000, platform);
+    format!("/games/play/{}.{}/", B64.encode(payload.as_bytes()), sign(state, &payload))
+}
+
+/// The folders a server build lives in for `platform` (the dedicated server's, the referee's).
+fn server_dirs(m: &Value, platform: &str) -> Vec<String> {
+    let mut out = vec![];
+    for b in [&m["server"]["builds"], &m["server"]["dedicated"]["builds"]] {
+        if let Some(rel) = b[platform].as_str() {
+            let dir = rel.rfind('/').map(|i| rel[..=i].to_string()).unwrap_or_default();
+            if dir.starts_with("server/") {
+                out.push(dir);
+            }
+        }
+    }
+    out
+}
+
 /// The store's public key (the one game packages are checked with), for the desktop apps'
 /// own check of a native build. Public: it's a public key.
 pub async fn store_key(State(state): State<Shared>) -> ApiResult<Json<Value>> {
@@ -486,6 +516,13 @@ pub async fn serve(State(state): State<Shared>, Path((token, path)): Path<(Strin
     let file = if platform != "web" && (path == "llamble-game.json" || path == "llamble-game.sig") {
         // the store's signed manifest, for the desktop app's own check
         dir.join(&path)
+    } else if let Some(sp) = platform.strip_prefix("server:") {
+        // the host's app: only the server build for its computer
+        let Some(m) = manifest_of(&state, id, version).await else { return bad() };
+        if !server_dirs(&m, sp).iter().any(|d| path.starts_with(d.as_str())) {
+            return bad();
+        }
+        dir.join("files").join(&path)
     } else {
         // only this platform's client files: never the referee, never another platform's build
         let Some(m) = manifest_of(&state, id, version).await else { return bad() };

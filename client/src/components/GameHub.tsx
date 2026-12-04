@@ -130,6 +130,8 @@ export function GamesPage() {
                     {g.rating && <span className="game-rating" title="Age rating (rated by the publisher)"> {ratingName(g.rating)}</span>}
                   </div>
                   {g.blurb && <div className="muted small">{g.blurb}</div>}
+                  {(g as any).hosting?.how === "unavailable" && <div className="muted small hosting-unavailable">{(g as any).hosting.text}</div>}
+                  {(g as any).hosting?.how === "player" && <div className="muted small">Hosted by a player on the Llamble Windows app</div>}
                 </div>
                 <button className="btn" disabled={!canPlay(p)} onClick={() => startLobby(p.id, g.id, "games", "open")}>
                   Host
@@ -495,6 +497,11 @@ function LobbySpace({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
           Leave
         </button>
       </div>
+      {(lobby as any).hosting?.by === "player" && (
+        <div className="muted small lobby-hosted">
+          Hosted by a player: {(lobby as any).hosting.host_name || "someone here"}'s PC runs this game. Casual stats count; it isn't a ranked match.
+        </div>
+      )}
       {host && !playing && <HostSettings lobby={lobby} info={info} send={send} />}
       <div className="lobby-chat">
         {chat.length === 0 && <div className="muted small">{me?.spectator ? "Spectators chat with each other here." : "Chat with the lobby."}</div>}
@@ -1860,6 +1867,43 @@ export function GamesAdmin() {
           </div>
           {canToggle && <TRow on={a.enabled} onChange={(on) => put({ enabled: on })} label="Games" />}
           {canToggle && <TRow on={a.autojoin} onChange={(on) => put({ autojoin: on })} label="When a seat frees up, the next person in line joins automatically" />}
+          {canToggle && (
+            <>
+              <h3>Game hosting on this Llamble</h3>
+              <label className="perm-row">
+                <span className="grow">Where matches run</span>
+                <select className="game-hosting" value={a.hosting ?? "llamble"} onChange={(e) => put({ hosting: e.target.value })}>
+                  <option value="llamble">Llamble runs games</option>
+                  <option value="players">Players host</option>
+                  <option value="both">Both, Llamble chooses</option>
+                </select>
+              </label>
+              <p className="muted small">
+                {a.hosting === "players"
+                  ? "No game servers or referees run here. One player's PC (the Llamble Windows app) hosts each match; Llamble still runs the lobby, voice and stats, and relays for players who can't connect straight to the host."
+                  : a.hosting === "both"
+                    ? "Games run here when there's room, and on a player's PC when this Llamble is busy or the game prefers it."
+                    : "Game servers and referees run here, as always. Games that only play on a player's PC still do."}{" "}
+                Matches hosted by a player count for casual stats; tournaments need a Llamble-run server. Servers can pick a narrower setting.
+              </p>
+              <TRow on={!!a.relay_only} onChange={(on) => put({ relay_only: on })} label="Relay only: players never connect straight to a host (nobody sees another player's address)" />
+              {a.hosting === "players" && (
+                <label className="perm-row">
+                  <span className="grow">
+                    Games that may still run here
+                    <span className="muted small" style={{ display: "block" }}>
+                      Games that need a dedicated server, separated by commas (a package, or package/game)
+                    </span>
+                  </span>
+                  <input
+                    className="hosting-exceptions"
+                    defaultValue={(a.hosting_exceptions || []).join(", ")}
+                    onBlur={(e) => put({ hosting_exceptions: e.target.value.split(",").map((x) => x.trim()).filter(Boolean) })}
+                  />
+                </label>
+              )}
+            </>
+          )}
           {a.master && (
             <>
               <h3>Who else manages games</h3>

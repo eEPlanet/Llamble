@@ -83,6 +83,21 @@ pub struct ServerSettings {
     /// the highest game rating allowed here (e, e10, t, m, ao); Mature and up off by default
     #[serde(default = "default_max_rating")]
     pub games_max_rating: String,
+    /// Game hosting on this Llamble: "llamble" (referees and game servers run here), "players"
+    /// (none run here: every match is hosted on a player's PC, Llamble coordinates and relays)
+    /// or "both" (Llamble chooses). Servers may pick a narrower setting (games::hosting).
+    #[serde(default = "default_hosting")]
+    pub games_hosting: String,
+    /// player-hosted matches always go through the relay here (nobody connects direct)
+    #[serde(default)]
+    pub games_relay_only: bool,
+    /// with "players": games that may still run on this Llamble ("package" or "package/game")
+    #[serde(default)]
+    pub games_hosting_exceptions: Vec<String>,
+}
+
+fn default_hosting() -> String {
+    "llamble".into()
 }
 
 fn default_max_rating() -> String {
@@ -135,6 +150,9 @@ impl ServerSettings {
             games_managers_approve: false,
             game_waitlist_autojoin: true,
             games_max_rating: default_max_rating(),
+            games_hosting: default_hosting(),
+            games_relay_only: false,
+            games_hosting_exceptions: vec![],
         }
     }
     pub fn max_upload_bytes(&self) -> u64 {

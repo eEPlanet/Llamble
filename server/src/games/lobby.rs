@@ -28,7 +28,7 @@
 //!   lobbies you may join or watch.
 
 use super::tournament::{self, Tournament};
-use super::{blobs, game_of, is_free, referee, rt, stats, voice};
+use super::{blobs, game_of, hosting, hostlink, is_free, referee, rt, stats, voice};
 use crate::error::{new_id, now_ms};
 use crate::state::{AuthUser, Shared};
 use once_cell::sync::Lazy;
@@ -329,6 +329,27 @@ struct Lobby {
     idle_asked: Option<i64>,
     /// "Ask to join" requests: who asked and when (one per minute each)
     join_asks: HashMap<String, i64>,
+    /// player-hosted (or coordinated): who hosts the match and on what. None: this Llamble
+    /// runs it, exactly as before.
+    hosted: Option<Hosted>,
+    /// a player-hosted turn-based game's shared save (options, seed, moves), after every move:
+    /// a new host reloads from it
+    save: Option<Value>,
+}
+
+/// A match hosted on a player's PC.
+#[derive(Clone)]
+struct Hosted {
+    host: String,
+    /// "player_hosted" | "coordinated"
+    kind: &'static str,
+    /// the real-time server on their PC (rt.rs's process number)
+    proc: Option<u64>,
+    /// the referee on their PC (turn-based)
+    referee: Option<std::sync::Arc<referee::Referee>>,
+    /// the host left mid-match: the game was asked to end; then the server stops
+    leaving: bool,
+    relay_only: bool,
 }
 
 // ---------------------------------------------------------------- where a lobby started, who may join
@@ -657,6 +678,7 @@ impl Lobby {
             "tournament": self.tournament.as_ref().map(|t| t.json()), "slots_max": max,
             "listeners": self.listeners, "competitive": self.competitive,
             "realtime": self.rt.is_some(),
+            "hosting": self.hosting_json(),
         });
         if let Some(t) = &self.teams {
             out["teams"] = self.teams_json();
@@ -667,6 +689,20 @@ impl Lobby {
         // every lobby has voice (its own room); team voice and dead rooms when the game has them
         out["voice"] = json!({ "in_game": self.voice.in_game, "spectators": self.voice.spectators, "lobby": self.voice.lobby, "dead": self.voice.dead, "dead_options": self.voice.dead_options });
         out
+    }
+
+    /// Who runs the match: this Llamble, or a player ("hosted by a player": casual stats and
+    /// achievements count; ranked play and tournaments need a Llamble-run server).
+    fn hosting_json(&self) -> Value {
+        match &self.hosted {
+            None => json!({ "by": "llamble" }),
+            Some(h) => json!({
+                "by": "player", "kind": h.kind, "host": h.host,
+                "host_name": self.member(&h.host).map(|m| m.name.clone()).unwrap_or_default(),
+                "links": self.table.as_deref().filter(|_| self.rt.is_some()).map(hostlink::links).unwrap_or(Value::Null),
+                "relay_only": h.relay_only,
+            }),
+        }
     }
 
     /// The game's view of the join rule: `open` (people may join without an invite, per
@@ -758,6 +794,7 @@ impl Lobby {
             "queue": self.queue.len(), "rotation": self.rotation,
             "tournament": self.tournament.as_ref().map(|t| t.state.clone()),
             "can_join": may && !self.tournament_on(),
+            "hosted_by_player": self.hosted.is_some(),
             "can_watch": may && self.settings.get("spectators").and_then(|v| v.as_bool()).unwrap_or(true),
         })
     }
@@ -778,6 +815,7 @@ async fn manifest(state: &Shared, l: &Lobby) -> Value {
 async fn push_lobby(state: &Shared, l: &mut Lobby) {
     push_only(state, l).await;
     rt_sync(l);
+    links_sync(state, l);
     voice_sync(state, l);
     // a real-time game seated someone mid-match (join_in_progress): they start playing
     if l.rt.is_some() && l.state == "playing" {
@@ -828,6 +866,128 @@ fn rt_sync(l: &Lobby) {
         })
         .collect();
     rt::sync(t, delay, &want, l.state != "playing" && !c.lobby_world);
+}
+
+/// A player-hosted real-time match: each conn is offered a direct link to the host, or told
+/// it's relayed (hostlink.rs). Llamble-run matches: nothing (everyone is on this Llamble).
+fn links_sync(state: &Shared, l: &Lobby) {
+    let (Some(h), Some(t), true) = (&l.hosted, &l.table, l.rt.is_some()) else { return };
+    hostlink::sync(state, hostlink::LinkCtx {
+        package: l.package.clone(), lobby: l.id.clone(), mid: t.clone(), host: h.host.clone(), guild: l.origin.guild.clone(),
+        spectators: l.members.iter().filter(|m| m.spectator).map(|m| m.user.clone()).collect(),
+    });
+}
+
+/// The referee for this lobby: the host's (player-hosted), or this Llamble's.
+async fn referee_for(state: &Shared, l: &Lobby) -> Result<std::sync::Arc<referee::Referee>, String> {
+    match l.hosted.as_ref().and_then(|h| h.referee.clone()) {
+        Some(r) if r.alive() => Ok(r),
+        Some(_) => Err("The host's game isn't running".into()),
+        None if l.hosted.is_some() => Err("The host's game isn't running".into()),
+        None => referee::get(state, &l.package, &l.version).await,
+    }
+}
+
+/// Stop the match's server on the host's PC (the lobby closed, or a new host takes over).
+fn end_hosted(l: &mut Lobby) {
+    if let Some(h) = l.hosted.take() {
+        if let Some(n) = h.proc {
+            rt::end_hosted(n);
+        }
+        if let Some(r) = h.referee {
+            r.end();
+        }
+        if let Some(t) = &l.table {
+            hostlink::forget(t);
+        }
+    }
+}
+
+/// Who could host this lobby's match: people here on an app that can host (the Windows app),
+/// with the game's server build for their computer, and kids only when a parent allows it.
+async fn host_candidates(state: &Shared, l: &Lobby, m: &Value) -> Vec<(hosting::Cand, u64)> {
+    let mut out = vec![];
+    for x in l.members.iter().filter(|x| x.human() && x.offline_since.is_none()) {
+        let Some(conn) = hostlink::host_conn(&x.user) else { continue };
+        if !hosting::may_host(state, &x.user).await {
+            continue;
+        }
+        let plat = hostlink::platform_of(conn);
+        if !host_build(m, &l.game, l.rt.is_some(), &plat) {
+            continue;
+        }
+        out.push((hosting::Cand { user: x.user.clone(), lobby_host: x.user == l.host, rtt: rt::rtt(&x.user), joined: x.joined }, conn));
+    }
+    out
+}
+
+/// Does the package have a server for the host's computer (a coordinated game needs none).
+fn host_build(m: &Value, game: &str, realtime: bool, platform: &str) -> bool {
+    if hosting::hosting_of(m, game).iter().any(|h| h == "coordinated") && !realtime {
+        return true;
+    }
+    let b = if realtime { rt::dconf(m).map(|d| &d["builds"]) } else { Some(&m["server"]["builds"]) };
+    b.and_then(|b| b[platform].as_str()).is_some()
+}
+
+/// Where this lobby's next match runs (and whether its links are relay only).
+async fn plan_for(state: &Shared, l: &Lobby, m: &Value) -> Result<(hosting::Plan, bool), (String, String)> {
+    let (mode, relay_only) = hosting::for_guild(state, l.origin.guild.as_deref()).await;
+    let hl = hosting::hosting_of(m, &l.game);
+    let can_host = !host_candidates(state, l, m).await.is_empty();
+    let plan = hosting::plan(&hosting::Inputs {
+        mode: &mode,
+        exception: hosting::exception(state, &l.package, &l.game),
+        hosting: &hl,
+        room: l.rt.is_none() || rt::has_room(&l.package),
+        can_host,
+        external: hosting::external_server(state, &l.package, &l.game).await,
+    })?;
+    Ok((plan, relay_only))
+}
+
+/// Does the game take a running match over on a new host (manifest `handoff: true`: the
+/// server answers `handoff` with its state, sends `checkpoint`s, and resumes from `resume`).
+fn supports_handoff(m: &Value, game: &str) -> bool {
+    game_of(m, game).and_then(|g| g["handoff"].as_bool()).or(rt::dconf(m).and_then(|d| d["handoff"].as_bool())).unwrap_or(false)
+}
+
+/// Get a host ready for the next match: the current one if they still can, else the lobby's
+/// host or the best connection. Starts the game's server (or referee) on their PC.
+async fn ensure_host(state: &Shared, l: &mut Lobby, m: &Value, kind: &'static str, relay_only: bool, not: &[String]) -> CallResult {
+    let cands = host_candidates(state, l, m).await;
+    if let Some(h) = &l.hosted {
+        let alive = h.proc.and_then(rt::proc_of).is_some() || h.referee.as_ref().map(|r| r.alive()).unwrap_or(false) || (h.kind == "coordinated");
+        if alive && h.kind == kind && !h.leaving && !not.contains(&h.host) && cands.iter().any(|(c, _)| c.user == h.host) {
+            if let Some(x) = l.hosted.as_mut() {
+                x.relay_only = relay_only;
+            }
+            return Ok(());
+        }
+    }
+    end_hosted(l);
+    let list: Vec<hosting::Cand> = cands.iter().map(|(c, _)| c.clone()).collect();
+    let Some(host) = hosting::pick_host(&list, not) else { return Err(err("no_host", hosting::NO_HOST)) };
+    let conn = cands.iter().find(|(c, _)| c.user == host).map(|(_, n)| *n).unwrap();
+    let platform = hostlink::platform_of(conn);
+    let link = rt::HostLink { user: host.clone(), conn, lobby: l.id.clone() };
+    let start = json!({
+        "package": l.package, "version": l.version, "game": l.game, "lobby": l.id, "platform": platform,
+        "base": super::host_build_base(state, &host, &l.package, &l.version, &platform),
+        "ticket": hostlink::launch_ticket(&l.id, &host),
+    });
+    let mut h = Hosted { host: host.clone(), kind, proc: None, referee: None, leaving: false, relay_only };
+    if kind == "player_hosted" {
+        if l.rt.is_some() {
+            let p = rt::spawn_hosted(state, &l.package, &l.version, link, start).await.map_err(|e| err("host", &e))?;
+            h.proc = Some(p.n);
+        } else {
+            let r = referee::spawn_hosted(state, &l.package, &l.version, link, start).await.map_err(|e| err("host", &e))?;
+            h.referee = Some(r);
+        }
+    }
+    l.hosted = Some(h);
+    Ok(())
 }
 
 /// Who should hear whom: every lobby has its own voice room (or the call it was started from),
@@ -1195,7 +1355,7 @@ async fn remove_member(state: &Shared, g: &mut Games, uid: &str, reason: Option<
     }
     if l.state == "playing" && l.rt.is_none() {
         if let (Some(slot), Some(table)) = (gone.slot, l.table.clone()) {
-            if let Ok(r) = referee::get(state, &l.package, &l.version).await {
+            if let Ok(r) = referee_for(state, &l).await {
                 let resp = r.call(json!({ "op": "apply", "table": table, "seat": slot, "action": { "type": "resign" }, "with_views": true })).await;
                 if resp["ok"].as_bool() == Some(true) {
                     distribute(state, &mut l, &resp).await;
@@ -1212,10 +1372,11 @@ async fn remove_member(state: &Shared, g: &mut Games, uid: &str, reason: Option<
         if let Some(t) = &l.table {
             if l.rt.is_some() {
                 rt::close(t);
-            } else if let Ok(r) = referee::get(state, &l.package, &l.version).await {
+            } else if let Ok(r) = referee_for(state, &l).await {
                 r.call(json!({ "op": "close", "table": t })).await;
             }
         }
+        end_hosted(&mut l);
         if l.held {
             rt::unhold(&l.package, &l.version);
         }
@@ -1238,6 +1399,10 @@ async fn remove_member(state: &Shared, g: &mut Games, uid: &str, reason: Option<
             if let Some(h) = l.member_mut(&host) {
                 h.ready = true;
             }
+        }
+        // the player hosting the match left: hand it to someone else, or end it cleanly
+        if l.hosted.as_ref().map(|h| h.host == uid).unwrap_or(false) {
+            host_left(state, &mut l).await;
         }
         // nobody left to play against in a game in progress: it's over (the referee said so)
         push_lobby(state, &mut l).await;
@@ -1400,6 +1565,13 @@ fn sync_free_look(s: &mut Map<String, Value>, game_modes: &[String], key: &str) 
 
 /// Send everyone their own view from a referee response; note the end of the game.
 async fn distribute(state: &Shared, l: &mut Lobby, resp: &Value) {
+    // player-hosted turn-based: keep the shared save here, so a new host can reload it
+    if let (Some(r), Some(t)) = (l.hosted.as_ref().and_then(|h| h.referee.clone()), l.table.clone()) {
+        let sv = r.call(json!({ "op": "save", "table": t })).await;
+        if sv["ok"].as_bool() == Some(true) && !sv["save"].is_null() {
+            l.save = Some(sv["save"].clone());
+        }
+    }
     if let Some(t) = resp["to_act"].as_array() {
         l.to_act = t.iter().filter_map(|x| x.as_u64().map(|x| x as usize)).collect();
     }
@@ -1446,7 +1618,8 @@ async fn round_over(state: &Shared, l: &mut Lobby, outcome: &Value) {
     let m = manifest(state, l).await;
     let mode = outcome["mode"].as_str().or(l.status["fields"]["mode"].as_str()).unwrap_or("").to_string();
     let round = std::mem::take(&mut l.round);
-    for (uid, evs) in stats::record_match(state, &m, &l.package, &l.game, &mode, &l.id, outcome, &round).await {
+    let by_player = l.hosted.is_some();
+    for (uid, evs) in stats::record_match(state, &m, &l.package, &l.game, &mode, &l.id, outcome, &round, by_player).await {
         for e in evs {
             send(state, &uid, &l.package, e);
         }
@@ -1570,7 +1743,7 @@ async fn send_start(state: &Shared, l: &Lobby, uid: &str) {
         return;
     }
     // and where things stand now
-    if let (Some(t), Ok(r)) = (&l.table, referee::get(state, &l.package, &l.version).await) {
+    if let (Some(t), Ok(r)) = (&l.table, referee_for(state, l).await) {
         let fl = watch_modes(state, l).await;
         let mut views = Map::new();
         let want: Vec<Value> = match (slot, &mem.watch) {
@@ -1599,10 +1772,24 @@ async fn start_game(state: &Shared, l: &mut Lobby) -> CallResult {
         return Err(err("not_ready", "Not everyone is ready"));
     }
     l.teams_ready()?;
+    // where it runs: this Llamble, a player's PC, or (later) someone else's server
+    let (plan, relay_only) = plan_for(state, l, &m).await?;
+    if plan.player() && l.tournament_on() {
+        return Err(err("needs_llamble", "Tournaments need a Llamble-run server"));
+    }
+    match &plan {
+        hosting::Plan::External(_) => return Err(err("needs_dedicated", hosting::NEEDS_DEDICATED)),
+        hosting::Plan::Llamble => end_hosted(l),
+        hosting::Plan::Player => ensure_host(state, l, &m, "player_hosted", relay_only, &[]).await?,
+        hosting::Plan::Coordinated => ensure_host(state, l, &m, "coordinated", relay_only, &[]).await?,
+    }
+    if plan == hosting::Plan::Coordinated {
+        return start_coord(state, l, &m).await;
+    }
     if let Some(c) = l.rt.clone() {
         return start_rt(state, l, &m, &c).await;
     }
-    let r = referee::get(state, &l.package, &l.version).await.map_err(|e| err("referee", &e))?;
+    let r = referee_for(state, l).await.map_err(|e| err("referee", &e))?;
     if let Some(old) = l.table.take() {
         r.call(json!({ "op": "close", "table": old })).await;
         blobs::drop_session(state, &old).await;
@@ -1626,6 +1813,7 @@ async fn start_game(state: &Shared, l: &mut Lobby) -> CallResult {
     if resp["ok"].as_bool() != Some(true) {
         return Err(err(resp["error"]["code"].as_str().unwrap_or("referee"), resp["error"]["message"].as_str().unwrap_or("The game couldn't start")));
     }
+    l.save = None;
     l.table = Some(table);
     l.session_n += 1;
     l.state = "playing".into();
@@ -1687,7 +1875,11 @@ async fn start_rt(state: &Shared, l: &mut Lobby, m: &Value, c: &rt::Conf) -> Cal
             blobs::drop_session(state, &old).await;
             l.blobs.clear();
         }
-        let p = rt::proc_for(state, &l.package, &l.version, true).await?;
+        let p = match l.hosted.as_ref().and_then(|h| h.proc) {
+            // on the host's PC
+            Some(n) => rt::proc_of(n).ok_or(err("host", "The host's game server stopped"))?,
+            None => rt::proc_for(state, &l.package, &l.version, true).await?,
+        };
         let mid = new_id();
         let phase = if c.lobby_world { Some("lobby") } else { None };
         rt::create(&p, &mid, c, &l.game, referee_options(&l.options), rt_settings(l), slots.clone(), phase, teams.clone()).await?;
@@ -1713,8 +1905,191 @@ async fn start_rt(state: &Shared, l: &mut Lobby, m: &Value, c: &rt::Conf) -> Cal
     }
     // the conns join after everyone knows the game started (their first snap follows)
     rt_sync(l);
+    links_sync(state, l);
     voice_sync(state, l);
     Ok(())
+}
+
+/// A coordinated game (its own netcode): the host's game client is the server. Llamble starts
+/// everyone, tells them who hosts, and relays what can't go direct (hostlink.rs `coord`).
+async fn start_coord(state: &Shared, l: &mut Lobby, m: &Value) -> CallResult {
+    let max = slots_max(m, &l.game);
+    let Some(h) = l.hosted.clone() else { return Err(err("no_host", hosting::NO_HOST)) };
+    let sid = new_id();
+    l.table = Some(sid.clone());
+    l.flagged.clear();
+    l.standings = Value::Null;
+    l.session_n += 1;
+    l.state = "playing".into();
+    l.dead.clear();
+    l.round = l.members.iter().filter(|x| x.human() && !x.spectator).filter_map(|x| x.slot.map(|s| (s, x.user.clone()))).collect();
+    l.seated = l.round.iter().map(|(_, u)| u.clone()).collect();
+    l.match_due = None;
+    l.delayed.clear();
+    hostlink::coord_open(&sid, &l.package, &h.host, l.members.iter().filter(|x| x.human()).map(|x| (x.user.clone(), if x.spectator { None } else { x.slot })).collect());
+    push_only(state, l).await;
+    let host_slot = l.member(&h.host).and_then(|x| x.slot);
+    for x in l.members.iter().filter(|x| x.human()) {
+        let mut msg = start_msg(l, x, max);
+        msg["coord"] = json!({
+            "role": if x.user == h.host { "host" } else { "client" }, "host_slot": host_slot,
+            "ticket": hostlink::launch_ticket(&l.id, &x.user),
+        });
+        send(state, &x.user, &l.package, msg);
+    }
+    voice_sync(state, l);
+    Ok(())
+}
+
+/// The player hosting a match left the lobby. A game that can hand over gives its state and a
+/// new host takes the match over; otherwise the game is asked to end (results so far count,
+/// as a match hosted by a player), then its server stops. Turn-based games reload on a new
+/// host from the shared save.
+async fn host_left(state: &Shared, l: &mut Lobby) {
+    let Some(h) = l.hosted.clone() else { return };
+    if l.state != "playing" {
+        // between matches: the next Start picks a new host
+        end_hosted(l);
+        return;
+    }
+    let m = manifest(state, l).await;
+    if h.kind == "coordinated" {
+        let t = l.table.clone();
+        end_hosted(l);
+        if let Some(t) = t {
+            hostlink::coord_close(&t);
+        }
+        rt_ended(state, l, json!({ "aborted": "host_left" })).await;
+        return;
+    }
+    if h.referee.is_some() {
+        // turn-based: the shared save moves to a new host (the old one's referee stops)
+        if let Some(x) = l.hosted.as_mut() {
+            x.leaving = true;
+        }
+        end_hosted_keep(l);
+        return;
+    }
+    let Some(mid) = l.table.clone() else { return };
+    if supports_handoff(&m, &l.game) {
+        // its state now (the server is still running on the old host's PC), then it stops
+        // there and the match moves (HostLost with this state)
+        let n = h.proc;
+        let lid = l.id.clone();
+        if let Some(x) = l.hosted.as_mut() {
+            x.leaving = true;
+        }
+        let _ = lid;
+        tokio::spawn(async move {
+            if let Some(st) = rt::handoff_state(&mid).await {
+                rt::set_checkpoint(&mid, st);
+            }
+            if let Some(n) = n {
+                rt::end_hosted(n);
+            }
+        });
+    } else {
+        // the game ends now with what it has (the host's server is still running)
+        if let Some(x) = l.hosted.as_mut() {
+            x.leaving = true;
+        }
+        rt::stop(&mid, None, "host_left");
+    }
+}
+
+/// Turn-based: stop the old host's referee; its host_lost event reloads the save elsewhere.
+fn end_hosted_keep(l: &mut Lobby) {
+    if let Some(r) = l.hosted.as_ref().and_then(|h| h.referee.clone()) {
+        r.end();
+        // the referee's lines stop: its reader ends and sends host_lost
+        referee::host_gone(r.n);
+    }
+}
+
+/// A player-hosted real-time match lost its host (their app, or their server). With the
+/// game's state (handed over, or its last checkpoint) and someone else who can host, the match
+/// carries on on their PC: the same session, everyone joins again, a full snap each. Otherwise
+/// it ends (`aborted: host_left`; the standings stay on the lobby page).
+async fn rt_host_lost(state: &Shared, l: &mut Lobby, checkpoint: Option<Value>) {
+    let m = manifest(state, l).await;
+    let old = l.hosted.as_ref().map(|h| h.host.clone()).unwrap_or_default();
+    let relay_only = l.hosted.as_ref().map(|h| h.relay_only).unwrap_or(false);
+    let mid = l.table.clone();
+    if let Some(t) = &mid {
+        hostlink::forget(t);
+    }
+    l.hosted = None;
+    if l.state != "playing" {
+        return;
+    }
+    let (Some(c), Some(mid), Some(resume)) = (l.rt.clone(), mid, checkpoint.filter(|_| supports_handoff(&m, &l.game))) else {
+        rt_ended(state, l, json!({ "aborted": "host_left" })).await;
+        return;
+    };
+    // the old host may still be here (their app went away): someone else hosts
+    if ensure_host(state, l, &m, "player_hosted", relay_only, &[old]).await.is_err() {
+        rt_ended(state, l, json!({ "aborted": "host_left" })).await;
+        return;
+    }
+    let Some(p) = l.hosted.as_ref().and_then(|h| h.proc).and_then(rt::proc_of) else {
+        rt_ended(state, l, json!({ "aborted": "host_left" })).await;
+        return;
+    };
+    let max = slots_max(&m, &l.game);
+    if let Err((_, e)) = rt::create_from(&p, &mid, &c, &l.game, referee_options(&l.options), rt_settings(l), rt_slots(l, max), None, l.teams_used(), Some(resume)).await {
+        tracing::warn!("handing the match over failed: {e}");
+        end_hosted(l);
+        rt_ended(state, l, json!({ "aborted": "host_left" })).await;
+        return;
+    }
+    let name = l.hosted.as_ref().and_then(|h| l.member(&h.host)).map(|x| x.name.clone()).unwrap_or_default();
+    for x in l.members.iter().filter(|x| x.human()) {
+        send(state, &x.user, &l.package, json!({ "op": "notice", "code": "host_changed", "text": format!("{name} is hosting the game now") }));
+    }
+    push_only(state, l).await;
+    rt_sync(l);
+    links_sync(state, l);
+}
+
+/// A player-hosted turn-based game lost its host's referee: reload the shared save on a new
+/// host, or end it.
+async fn referee_host_lost(state: &Shared, l: &mut Lobby) {
+    let m = manifest(state, l).await;
+    let old = l.hosted.as_ref().map(|h| (h.host.clone(), h.leaving)).unwrap_or_default();
+    let relay_only = l.hosted.as_ref().map(|h| h.relay_only).unwrap_or(false);
+    l.hosted = None;
+    if l.state != "playing" {
+        return;
+    }
+    let (Some(table), Some(save)) = (l.table.clone(), l.save.clone()) else {
+        rt_ended(state, l, json!({ "aborted": "host_left" })).await;
+        return;
+    };
+    // a host who left the lobby can't host; one whose app blinked may (it reconnected)
+    let not = if old.1 || l.member(&old.0).is_none() { vec![old.0] } else { vec![] };
+    if ensure_host(state, l, &m, "player_hosted", relay_only, &not).await.is_err() {
+        rt_ended(state, l, json!({ "aborted": "host_left" })).await;
+        return;
+    }
+    let Ok(r) = referee_for(state, l).await else { return };
+    let mut bots = Map::new();
+    for x in &l.members {
+        if let (Some(s), Some(lv)) = (x.slot, x.bot) {
+            bots.insert(s.to_string(), json!(lv));
+        }
+    }
+    let resp = r.call(json!({ "op": "load", "table": table, "save": save, "bots": bots, "with_views": true })).await;
+    if resp["ok"].as_bool() != Some(true) {
+        end_hosted(l);
+        rt_ended(state, l, json!({ "aborted": "host_left" })).await;
+        return;
+    }
+    let name = l.hosted.as_ref().and_then(|h| l.member(&h.host)).map(|x| x.name.clone()).unwrap_or_default();
+    for x in l.members.iter().filter(|x| x.human()) {
+        send(state, &x.user, &l.package, json!({ "op": "notice", "code": "host_changed", "text": format!("{name} is hosting the game now") }));
+    }
+    distribute(state, l, &resp).await;
+    push_lobby(state, l).await;
 }
 
 /// Something from a real-time game's server for its lobby.
@@ -1729,10 +2104,11 @@ pub async fn rt_event(state: &Shared, ev: rt::Ev) {
         | rt::Ev::ServerKick { m, .. }
         | rt::Ev::BlobShare { m, .. }
         | rt::Ev::VoiceState { m, .. }
+        | rt::Ev::HostLost { m, .. }
         | rt::Ev::Stopped { m, .. } => m.clone(),
     };
     let mut g = G.lock().await;
-    let Some(lid) = g.lobbies.values().find(|l| l.rt.is_some() && l.table.as_deref() == Some(mid.as_str())).map(|l| l.id.clone()) else { return };
+    let Some(lid) = g.lobbies.values().find(|l| (l.rt.is_some() || l.hosted.is_some()) && l.table.as_deref() == Some(mid.as_str())).map(|l| l.id.clone()) else { return };
     match ev {
         rt::Ev::Kick { user, .. } => {
             remove_member(state, &mut g, &user, Some(("", "Removed for sending too much game data"))).await;
@@ -1740,6 +2116,16 @@ pub async fn rt_event(state: &Shared, ev: rt::Ev) {
         rt::Ev::Ended { outcome, .. } => {
             let l = g.lobbies.get_mut(&lid).unwrap();
             rt_ended(state, l, outcome).await;
+            // the host left and the game ended: their server stops; the next Start picks a host
+            if l.hosted.as_ref().map(|h| h.leaving).unwrap_or(false) {
+                end_hosted(l);
+                push_lobby(state, l).await;
+            }
+        }
+        rt::Ev::HostLost { checkpoint, .. } => {
+            let l = g.lobbies.get_mut(&lid).unwrap();
+            rt_host_lost(state, l, checkpoint).await;
+            push_lobby(state, l).await;
         }
         rt::Ev::Aborted { .. } => {
             let l = g.lobbies.get_mut(&lid).unwrap();
@@ -1750,8 +2136,16 @@ pub async fn rt_event(state: &Shared, ev: rt::Ev) {
         rt::Ev::Stopped { why, .. } => {
             // the host's stop (or max_minutes) and no ended from the server in time: closed
             let l = g.lobbies.get_mut(&lid).unwrap();
-            rt_ended(state, l, json!({ "aborted": if why == "time" { "time_limit" } else { "stopped" } })).await;
+            let aborted = match why.as_str() {
+                "time" => "time_limit",
+                "host_left" => "host_left",
+                _ => "stopped",
+            };
+            rt_ended(state, l, json!({ "aborted": aborted })).await;
             l.table = None;
+            if l.hosted.as_ref().map(|h| h.leaving).unwrap_or(false) {
+                end_hosted(l);
+            }
         }
         rt::Ev::Standings { rows, .. } => {
             let l = g.lobbies.get_mut(&lid).unwrap();
@@ -1899,7 +2293,7 @@ async fn bot_move(state: &Shared, l: &mut Lobby) {
         return;
     }
     let Some((slot, level)) = l.to_act.iter().find_map(|s| l.at(*s).and_then(|m| m.bot.map(|lv| (*s, lv)))) else { return };
-    let Ok(r) = referee::get(state, &l.package, &l.version).await else { return };
+    let Ok(r) = referee_for(state, l).await else { return };
     let hint = r.call(json!({ "op": "hint", "table": table, "seat": slot, "level": level })).await;
     if hint["ok"].as_bool() != Some(true) {
         return;
@@ -1912,6 +2306,14 @@ async fn bot_move(state: &Shared, l: &mut Lobby) {
 
 /// A clock ran out (or another referee event).
 pub async fn referee_event(state: &Shared, package: &str, version: &str, ev: Value) {
+    if ev["event"].as_str() == Some("host_lost") {
+        // a player-hosted referee is gone: its lobby reloads the save on a new host
+        let n = ev["proc"].as_u64().unwrap_or(0);
+        let mut g = G.lock().await;
+        let Some(l) = g.lobbies.values_mut().find(|l| l.hosted.as_ref().and_then(|h| h.referee.as_ref()).map(|r| r.n == n).unwrap_or(false)) else { return };
+        referee_host_lost(state, l).await;
+        return;
+    }
     let Some(table) = ev["table"].as_str() else { return };
     let mut g = G.lock().await;
     let Some(l) = g.lobbies.values_mut().find(|l| l.package == package && l.version == version && l.table.as_deref() == Some(table)) else { return };
@@ -1921,7 +2323,7 @@ pub async fn referee_event(state: &Shared, package: &str, version: &str, ev: Val
         life_state(state, l, &changes);
         return;
     }
-    let Ok(r) = referee::get(state, package, version).await else { return };
+    let Ok(r) = referee_for(state, l).await else { return };
     // fresh views for everyone
     let m = manifest(state, l).await;
     let mut views = Map::new();
@@ -2081,11 +2483,22 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
             let id = new_id();
             let name = display_name(state, uid).await;
             let rtc = rt::conf_for(&m, &game);
-            if rtc.is_some() && rt::disabled(package) {
+            // game hosting here (the server it starts in may narrow it): a game that can't run
+            // here, on a player's PC or on someone else's server can't start a lobby
+            let (hmode, _) = hosting::for_guild(state, origin.guild.as_deref()).await;
+            let hl = hosting::hosting_of(&m, &game);
+            let exception = hosting::exception(state, package, &game);
+            let local_ok = hl.iter().any(|h| h == "dedicated") && (hmode != "players" || exception);
+            let elsewhere = hl.iter().any(|h| h != "dedicated") || hosting::external_server(state, package, &game).await.is_some();
+            if !local_ok && !elsewhere {
+                return Err(err("needs_dedicated", hosting::NEEDS_DEDICATED));
+            }
+            if local_ok && rtc.is_some() && rt::disabled(package) && !elsewhere {
                 return Err(err("server_off", "This game's server is stopped. An admin can turn it back on in Settings → Games."));
             }
-            let held = rtc.as_ref().map(|c| c.warm_on_lobby).unwrap_or(false);
-            let world = rtc.as_ref().map(|c| c.lobby_world).unwrap_or(false);
+            // nothing warms up here when games are hosted by players
+            let held = local_ok && rtc.as_ref().map(|c| c.warm_on_lobby).unwrap_or(false);
+            let world = local_ok && rtc.as_ref().map(|c| c.lobby_world).unwrap_or(false);
             // hidden (not listed) only on the host's own copy: a lobby on this Llamble's seats
             // shows in lists so others know it's there
             let hidden = hidden && seat.starts_with("personal");
@@ -2103,6 +2516,8 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
                 last_active: now_ms(),
                 idle_asked: None,
                 join_asks: HashMap::new(),
+                hosted: None,
+                save: None,
             };
             if held {
                 rt::hold(state, package, &version);
@@ -2316,7 +2731,7 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
                     return Err(err("bad_slot", "That isn't your slot"));
                 }
             }
-            let r = referee::get(state, &l.package, &l.version).await.map_err(|e| err("referee", &e))?;
+            let r = referee_for(state, l).await.map_err(|e| err("referee", &e))?;
             let resp = r.call(json!({ "op": "apply", "table": l.table, "seat": slot, "action": msg["action"], "with_views": true })).await;
             if resp["ok"].as_bool() != Some(true) {
                 return Err(err(resp["error"]["code"].as_str().unwrap_or("illegal"), resp["error"]["message"].as_str().unwrap_or("Not allowed")));
@@ -2699,6 +3114,13 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
         "tournament_create" => {
             let l = g.lobbies.get_mut(&id).unwrap();
             tournament_check(&m, &l.game, l.state == "playing")?;
+            // tournaments (like ranked play) need a Llamble-run server
+            let (mode, _) = hosting::for_guild(state, l.origin.guild.as_deref()).await;
+            let hl = hosting::hosting_of(&m, &l.game);
+            let p = hosting::plan(&hosting::Inputs { mode: &mode, exception: hosting::exception(state, &l.package, &l.game), hosting: &hl, room: true, can_host: true, external: None });
+            if !matches!(p, Ok(hosting::Plan::Llamble)) {
+                return Err(err("needs_llamble", "Tournaments need a Llamble-run server"));
+            }
             if l.tournament_on() {
                 return Err(err("tournament_on", "A tournament is already on"));
             }
@@ -2866,6 +3288,26 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
             }
             push_lobby(state, l).await;
         }
+        "coord_ended" => {
+            // a coordinated game's host reports the result (its own netcode ran the match);
+            // it counts as a match hosted by a player
+            let l = g.lobbies.get_mut(&id).unwrap();
+            let is_host = l.hosted.as_ref().map(|h| h.kind == "coordinated" && h.host == uid).unwrap_or(false);
+            if !is_host {
+                return Err(err("not_host", "Only the player hosting the game reports its result"));
+            }
+            if l.state != "playing" || msg["session"].as_str() != l.table.as_deref() {
+                return Err(err("not_playing", "The game hasn't started"));
+            }
+            let outcome = msg["outcome"].clone();
+            if !outcome.is_object() || outcome.to_string().len() > 32 * 1024 {
+                return Err(err("bad_outcome", "The outcome is an object, up to 32 KB"));
+            }
+            if let Some(t) = l.table.clone() {
+                hostlink::coord_close(&t);
+            }
+            rt_ended(state, l, outcome).await;
+        }
         "stop" => {
             let l = g.lobbies.get_mut(&id).unwrap();
             if l.state != "playing" {
@@ -2949,7 +3391,7 @@ async fn blob_put(state: &Shared, l: &mut Lobby, uid: &str, msg: &Value) -> Call
     if m["server"]["want_data"].as_bool().unwrap_or(false) {
         req["data"] = json!(base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes));
     }
-    let share = match referee::get(state, &l.package, &l.version).await {
+    let share = match referee_for(state, l).await {
         Ok(r) => {
             let resp = r.call(req).await;
             // a referee that doesn't know blobs: nobody else reads it
@@ -3164,9 +3606,19 @@ pub fn start_ticker(state: Shared) {
     });
 }
 
+/// ticks since start (player-hosted links are checked again every couple of seconds)
+static TICKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 async fn tick(state: &Shared) {
     let now = now_ms();
     let mut g = G.lock().await;
+    // player-hosted matches: settings that change who's relayed (Always use the relay, relay
+    // only, the stranger network) reach links already made
+    if TICKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 10 == 0 {
+        for l in g.lobbies.values().filter(|l| l.hosted.is_some() && l.state == "playing") {
+            links_sync(state, l);
+        }
+    }
     // the grace period ran out
     let gone: Vec<String> = g.lobbies.values().flat_map(|l| l.members.iter()).filter(|m| m.offline_since.map(|t| now - t > grace_ms()).unwrap_or(false)).map(|m| m.user.clone()).collect();
     for u in gone {

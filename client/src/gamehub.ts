@@ -12,6 +12,7 @@
 import { create } from "zustand";
 import { api, session } from "./api";
 import { binaryHandler, sendGateway, sendGatewayBinary } from "./gateway";
+import { directFor, onDirect, onHostEvent, sendDirect, sendDirectBin } from "./gamehosting";
 import { onGameAsk, onStillHere } from "./gameask";
 import { onVoiceRooms, onVoiceRoute, setGameVoiceWanted, useGameVoice, type VoicePeople, type VoiceRoute } from "./gamevoice";
 import { useStore } from "./store";
@@ -238,6 +239,11 @@ export function onGameEvent(t: string, d: any) {
     useGames.setState((s) => ({ roomLobbies: s.roomLobbies + 1 }));
     return;
   }
+  if (t === "GAME_HOST" || t === "GAME_LINK") {
+    // player-hosted games: this PC hosts, or a direct link to the host (desktop apps)
+    onHostEvent(t, d);
+    return;
+  }
   if (t === "GAME_RT") {
     // a real-time game's snaps and messages (and rt_rates when the server's rates change):
     // straight to its frame, nothing else keeps them
@@ -422,6 +428,12 @@ function fromGame(msg: any) {
     rtOut(f.package, msg);
     return;
   }
+  if (msg.op === "coord_send") {
+    // a coordinated game's own netcode, through the relay (direct links for coordinated games
+    // come later)
+    sendGateway("game_coord", { package: f.package, msg });
+    return;
+  }
   call(f.package, msg);
 }
 
@@ -471,6 +483,11 @@ document.addEventListener("fullscreenchange", () => {
 /** rt_input and rt_send go to the server the moment the game sends them: never held, paced or
  *  replaced here (an input's one-shot `events` must never be lost; the game paces itself). */
 function rtOut(packageId: string, msg: any) {
+  // a player-hosted match with a direct link to the host: straight there
+  if (rtSession && directFor(rtSession.id)) {
+    sendDirect(rtSession.id, msg);
+    return;
+  }
   sendGateway("game_rt", { package: packageId, msg });
 }
 
@@ -518,7 +535,9 @@ function rtBinOut(f: RtFrame) {
   if (!rtSession) return;
   const stream = Math.max(0, Math.min(15, Number(f.stream) || 0));
   // straight on, like rt_input: never held or replaced here
-  sendGatewayBinary(rtHeader(f.reliable ? 1 : 0, stream, rtSession.hash, Number(f.seq) || 0, new Uint8Array(f.rt), !!f.events));
+  const frame = rtHeader(f.reliable ? 1 : 0, stream, rtSession.hash, Number(f.seq) || 0, new Uint8Array(f.rt), !!f.events);
+  if (directFor(rtSession.id)) sendDirectBin(rtSession.id, frame);
+  else sendGatewayBinary(frame);
 }
 
 /** A binary frame from the server: to the open game, if it's for its session. */
@@ -532,6 +551,14 @@ binaryHandler.on = (buf: ArrayBuffer) => {
     tick: dv.getUint32(8, true), session: rtSession.id,
   });
 };
+
+// from a direct link to a player-hosted match's host: the same as from the relay
+onDirect(
+  (pkg, msg) => {
+    if (frameOpenFor(pkg) && msg && typeof msg.op === "string") toFrame(msg);
+  },
+  (buf) => binaryHandler.on?.(buf),
+);
 
 // Esc leaves a native game's full screen when Llamble has the keyboard
 window.addEventListener("keydown", (e) => {

@@ -26,6 +26,10 @@
 # binary snaps of `size` bytes on several streams at 100 rounds a second to a conn (default the
 # sender), then a reliable "flood-done"; {"perf": {...}} a perf event for the match;
 # {"ask": "events"} the one-shot events, the input count and the last d per stream.
+#
+# Player-hosted (handing a match to a new host): {"checkpoint": true} sends a checkpoint event
+# with the match's state (dots, steps, tick); `handoff` answers with the same state; `create`
+# with `resume` picks the match up from such a state ({"info": true} shows "resumed").
 import base64, json, os, socket, sys, threading, time
 
 lock = threading.RLock()
@@ -99,6 +103,10 @@ def handle(r):
         nm["create"] = {"teams": r.get("teams"), "slots": r.get("slots"), "tick_hz": r.get("tick_hz"), "snap_hz": r.get("snap_hz"), "input_hz": r.get("input_hz")}
         nm["rates"] = []
         nm["blobs"] = []
+        res = r.get("resume")
+        if isinstance(res, dict):
+            nm["dots"].update(res.get("dots") or {}); nm["steps"] = res.get("steps") or {}; nm["tick"] = res.get("tick") or 0
+            nm["resumed"] = True
         matches[mid] = nm
         log("create %s %s" % (mid, nm["phase"]))
         out({"id": rid, "ok": True})
@@ -223,12 +231,14 @@ def handle(r):
                     time.sleep(0.01)
                 out({"event": "msg", "match": mid, "to": to, "d": {"flood": "done"}})
             threading.Thread(target=flood, daemon=True).start()
+        if d.get("checkpoint"):
+            out({"event": "checkpoint", "match": mid, "state": {"dots": m["dots"], "steps": m["steps"], "tick": m["tick"]}})
         if "perf" in d:
             out(dict({"event": "perf", "match": mid}, **d["perf"]))
         if d.get("info"):
             out({"event": "msg", "match": mid, "to": [c], "d": {"conn": c, "slot": slot, "joins": h(c)["joins"], "leaves": h(c)["leaves"], "phase": m["phase"],
                                                                 "teams": h(c)["teams"], "create": m.get("create"), "blobs": m.get("blobs"),
-                                                                "rates": m.get("rates"), "begin": m.get("begin")}})
+                                                                "rates": m.get("rates"), "begin": m.get("begin"), "resumed": m.get("resumed", False)}})
         if "status" in d:
             out({"event": "status", "match": mid, "line": d["status"], "fields": d.get("fields", {"mode": "race"})})
         if "highlight" in d:
@@ -243,6 +253,10 @@ def handle(r):
         if "voice" in d:
             # team voice: a player is out ({"slot", "state"}), or everyone is back ({"state": "alive"})
             out(dict({"event": "voice_state", "match": mid}, **d["voice"]))
+    elif op == "handoff":
+        if not m:
+            out({"id": rid, "ok": False, "error": {"code": "no_match", "message": "no match"}}); return
+        out({"id": rid, "ok": True, "state": {"dots": m["dots"], "steps": m["steps"], "tick": m["tick"]}})
     elif op == "stop":
         out({"id": rid, "ok": True})
         if m and not m.get("ignore_stop"):

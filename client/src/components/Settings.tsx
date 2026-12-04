@@ -97,6 +97,44 @@ function SettingsFrame({ tabs, tab, setTab, children, title }: { tabs: TabSpec[]
 
 // =================== Server settings ===================
 
+/** Server Settings → Games: this server's game hosting, narrower than the Llamble's (never wider). */
+function ServerGameHosting({ guildId }: { guildId: string }) {
+  const [h, setH] = useState<any>(null);
+  const [err, setErr] = useState("");
+  const load = () => api(`/api/games/hosting/guild/${guildId}`).then(setH).catch((e: any) => setErr(e.message || "Couldn't load"));
+  useEffect(() => {
+    load();
+  }, [guildId]);
+  const save = (patch: any) =>
+    api(`/api/games/hosting/guild/${guildId}`, { method: "PUT", body: JSON.stringify({ mode: h.mode, relay_only: h.relay_only, ...patch }) })
+      .then(load)
+      .catch((e: any) => setErr(e.message || "Couldn't save"));
+  if (!h) return <div>{err && <p className="error">{err}</p>}</div>;
+  const names: Record<string, string> = { llamble: "Llamble runs games", players: "Players host", both: "Both, Llamble chooses" };
+  return (
+    <div>
+      <h2>Games</h2>
+      <p className="muted small">This Llamble: {names[h.instance.mode] || h.instance.mode}. A server can pick a narrower setting for its lobbies, never a wider one.</p>
+      <label className="perm-row">
+        <span className="grow">Game hosting in this server</span>
+        <select className="server-hosting" value={h.mode ?? ""} onChange={(e) => save({ mode: e.target.value || null })}>
+          <option value="">The same as this Llamble</option>
+          {h.choices.map((c: string) => (
+            <option key={c} value={c}>
+              {names[c]}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="perm-row">
+        <span className="grow">Relay only: players never connect straight to a host</span>
+        <input type="checkbox" checked={!!h.relay_only || !!h.instance.relay_only} disabled={!!h.instance.relay_only} onChange={(e) => save({ relay_only: e.target.checked })} />
+      </label>
+      {err && <p className="error">{err}</p>}
+    </div>
+  );
+}
+
 export function ServerSettings({ guildId, tab: initial }: { guildId: string; tab?: string }) {
   const [tab, setTab] = useState(initial || "overview");
   const guild = useStore((s) => s.guilds[guildId]);
@@ -117,6 +155,7 @@ export function ServerSettings({ guildId, tab: initial }: { guildId: string; tab
         { id: "requests", label: "Requests to join", hidden: !isStaff(guildId) || (guild.join_mode || "invite") === "invite" || guild.join_mode === "open" },
         { id: "bans", label: "Bans", hidden: !can(guildId, P.BAN) },
         { id: "bot", label: "AI Bot", hidden: !can(guildId, P.MANAGE_GUILD) },
+        { id: "games", label: "Games", hidden: !can(guildId, P.MANAGE_GUILD) },
         { id: "delete", label: "Delete Server", hidden: !isOwner && !me.is_admin, danger: true },
       ]}
     >
@@ -127,6 +166,7 @@ export function ServerSettings({ guildId, tab: initial }: { guildId: string; tab
       {tab === "requests" && <JoinRequests guildId={guildId} />}
       {tab === "bans" && <Bans guildId={guildId} />}
       {tab === "bot" && <BotSettings guildId={guildId} />}
+      {tab === "games" && <ServerGameHosting guildId={guildId} />}
       {tab === "delete" && (
         <div>
           <h2>Delete '{guild.name}'</h2>

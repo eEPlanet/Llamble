@@ -171,6 +171,16 @@ The instance keeps no game state. It only tracks who is in which session and pas
 ### 6.4 Lockstep games
 Deterministic lockstep games (same inputs give the same results on every machine) work too: the host relays inputs plus tick numbers. Page Terrace already does a hybrid: everyone replays each shot with the same deterministic physics, then snaps to the host's final positions.
 
+### 6.5 Player-hosted matches (Dec 3, built)
+Games whose server normally runs on the instance (a referee or a real-time game server) can also run on one player's PC, with the instance coordinating. Code: `server/src/games/hosting.rs` (the rules), `server/src/games/hostlink.rs` (the host's app, connection details, the relay), `client/electron/gamehost.cjs` (the Windows app's host agent and direct links).
+- **Game hosting on this Llamble** (Settings → Games on this Llamble): *Llamble runs games* (the default), *Players host* (no game servers or referees run on the instance; admins can make exceptions per game) or *Both, Llamble chooses*. A server can pick a narrower setting for its lobbies (Server Settings → Games), never a wider one. *Relay only* turns direct links off.
+- The instance picks the host (the lobby's host, else the best connection among people on the Windows app; kids only if a parent allows it). The host's app downloads the game's server build, checks it against the store's signature, runs it, and passes its lines over the gateway. For the instance it's a game server like any other.
+- **Direct or relayed, per player:** members of this Llamble and sister instances connect straight to the host; people from the stranger network are relayed both ways; "Always use the relay" (My Settings → Games, or a parent for a kid) and relay only relay everyone they cover; spectators, browsers and phones are relayed. The relay is the gateway's existing real-time transport. A dropped direct link falls back to the relay mid-match.
+- **Host leaves:** games that support it hand their state to a new host; others end cleanly. Turn-based games reload their shared save on a new host.
+- Matches hosted by a player are marked "hosted by a player": casual stats count; tournaments (and later ranked play) need an instance-run server.
+- Instance-run games are unchanged: everyone connects to the instance.
+- Launch tickets aren't built yet; `hostlink::launch_ticket` and the app's `checkTicket` are where they go.
+
 ## 7. Kids and guardians
 
 The app enforces all of this. Games can't get around it.

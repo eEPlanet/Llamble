@@ -9,6 +9,8 @@
 # the response; {"type": "voice_event", "voice": {...}} sends a voice_state event instead.
 # Blobs: {"op": "blob"} answers share = the blob's kind when it's "all", "team" or "none"
 # ("none" otherwise); the views list the blobs it heard about (and whether it got the bytes).
+# Saves: "save" gives the table's board, turn and moves; "load" puts a table back from one
+# (a player-hosted game moving to a new host reloads its shared save).
 import json, sys, threading, time
 
 tables = {}
@@ -53,6 +55,8 @@ def view(t, seat):
         st["teams"] = t["teams"]; st["roles"] = t["roles"]
     if t.get("blobs"):
         st["blobs"] = t["blobs"]
+    if t.get("loaded"):
+        st["loaded"] = True
     if seat is not None and seat in to_act:
         st["legal"] = [i for i, x in enumerate(t["cells"]) if x is None]
     return {"protocol": 1, "game": "ttt", "seat": seat, "seats": 2, "to_act": to_act, "moves": t["moves"], "outcome": o, "state": st}
@@ -130,6 +134,15 @@ for line in sys.stdin:
             t.setdefault("blobs", []).append({"id": m["id"], "seat": m["seat"], "kind": m["kind"], "size": m["size"], "sha256": m["sha256"], "data": "data" in m})
             k = m["kind"]
             out({"id": rid, "ok": True, "share": k if k in ("all", "team", "none") else "none"})
+        elif op == "save":
+            t = tables[m["table"]]
+            out({"id": rid, "ok": True, "save": {"cells": t["cells"], "turn": t["turn"], "moves": t["moves"], "options": t["options"]}, "bots": t["bots"]})
+        elif op == "load":
+            sv = m.get("save") or {}
+            t = {"cells": sv.get("cells") or [None] * 9, "turn": sv.get("turn", 0), "moves": sv.get("moves", 0), "bots": m.get("bots") or {},
+                 "options": sv.get("options") or {}, "since": time.time(), "teams": None, "roles": None, "made": [], "loaded": True}
+            tables[m["table"]] = t
+            out(resp(t, rid, m.get("with_views")))
         elif op == "close":
             tables.pop(m["table"], None); out({"id": rid, "ok": True})
         else:

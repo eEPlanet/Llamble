@@ -83,6 +83,8 @@ const STANDINGS_MAX: usize = 8 * 1024;
 /// a game server's log lines: kept 7 days, this much per match
 pub const LOG_KEEP_MS: i64 = 7 * 24 * 3600 * 1000;
 const LOG_PER_MATCH: usize = 64 * 1024;
+/// a player-hosted match's checkpoint (the state a new host resumes from), at most
+const CHECKPOINT_MAX: usize = 48 * 1024;
 
 /// Binary frames (see docs/REALTIME_PROTOCOL.md section 10): the version byte, then flags.
 pub const BIN_VER: u8 = 1;
@@ -137,7 +139,8 @@ pub fn dconf(m: &Value) -> Option<&Value> {
     if m["server"]["dedicated"].is_object() {
         return Some(&m["server"]["dedicated"]);
     }
-    if m["server"]["type"].as_str() == Some("dedicated") {
+    // a server that only runs on players' PCs has the same settings (and protocol)
+    if matches!(m["server"]["type"].as_str(), Some("dedicated") | Some("player_hosted")) {
         return Some(&m["server"]);
     }
     None
@@ -150,7 +153,7 @@ pub fn is_dedicated(m: &Value) -> bool {
 
 /// Does the package ship a referee (`server` itself, when it isn't the dedicated server)?
 pub fn has_referee(m: &Value) -> bool {
-    m["server"].is_object() && m["server"]["type"].as_str() != Some("dedicated") && m["server"]["builds"].is_object()
+    m["server"].is_object() && !matches!(m["server"]["type"].as_str(), Some("dedicated") | Some("player_hosted") | Some("coordinated")) && m["server"]["builds"].is_object()
 }
 
 /// Is this game played on the dedicated server: its own `server` says so (or, in the first
@@ -160,8 +163,8 @@ pub fn game_dedicated(m: &Value, game: &str) -> bool {
         return false;
     }
     match game_of(m, game).and_then(|g| g["server"].as_str()) {
-        Some(k) => k == "dedicated",
-        None => m["server"]["type"].as_str() == Some("dedicated"),
+        Some(k) => k == "dedicated" || k == "player_hosted",
+        None => matches!(m["server"]["type"].as_str(), Some("dedicated") | Some("player_hosted")),
     }
 }
 
@@ -368,6 +371,17 @@ pub struct Proc {
     pub netns: bool,
     /// log bytes kept for lines without a match
     log_bytes: std::sync::atomic::AtomicUsize,
+    /// player-hosted: the server runs on this person's PC (their Windows app), and its lines
+    /// come and go over their gateway connection (hostlink.rs). None: a child process here.
+    pub link: Option<HostLink>,
+}
+
+/// Where a player-hosted server runs: the host, their app's gateway connection, the lobby.
+#[derive(Clone, Debug)]
+pub struct HostLink {
+    pub user: String,
+    pub conn: u64,
+    pub lobby: String,
 }
 
 impl Proc {
@@ -418,6 +432,16 @@ impl Proc {
         if let Some(mut c) = self.child.lock().unwrap().take() {
             let _ = c.start_kill();
         }
+        if let Some(l) = &self.link {
+            // the host's app stops its server; its lines stop counting here
+            super::hostlink::to_host(l.conn, json!({ "op": "stop", "proc": self.n }));
+            HOSTED_IN.remove(&self.n);
+        }
+    }
+
+    /// Player-hosted (the host's PC runs it).
+    pub fn hosted(&self) -> bool {
+        self.link.is_some()
     }
 
     /// Ask it to finish up; kill it 5 s later if it hasn't.
@@ -478,6 +502,9 @@ pub enum Ev {
     Stopped { m: String, why: String },
     /// team voice: slots out of the match (true) or back in (false); no slot is everyone
     VoiceState { m: String, changes: Vec<(Option<usize>, bool)> },
+    /// a player-hosted match's host is gone (their app or their server): a new host takes the
+    /// match over from the last checkpoint, or it ends cleanly
+    HostLost { m: String, checkpoint: Option<Value> },
 }
 
 pub static EVENTS: Lazy<(mpsc::UnboundedSender<Ev>, StdMutex<Option<mpsc::UnboundedReceiver<Ev>>>)> = Lazy::new(|| {
@@ -555,7 +582,7 @@ pub async fn proc_for(state: &Shared, package: &str, version: &str, room: bool) 
     let find = || {
         PROCS
             .iter()
-            .filter(|p| p.package == package && p.version == version && p.alive())
+            .filter(|p| p.package == package && p.version == version && p.alive() && !p.hosted())
             .filter(|p| !room || p.matches.lock().unwrap().len() < p.cap)
             .map(|p| p.clone())
             .next()
@@ -618,6 +645,7 @@ async fn spawn(state: &Shared, package: &str, version: &str) -> Result<Arc<Proc>
         engine: StdMutex::new(String::new()),
         netns,
         log_bytes: Default::default(),
+        link: None,
     });
     // writer: lines in order, never blocking the caller
     tokio::spawn(async move {
@@ -639,30 +667,16 @@ async fn spawn(state: &Shared, package: &str, version: &str) -> Result<Arc<Proc>
     }
     // stdout: answers and events
     {
-        let p2 = p.clone();
-        let st = state.clone();
+        let (ltx, lrx) = mpsc::unbounded_channel::<String>();
         tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = lines.next_line().await {
-                let Ok(v) = serde_json::from_str::<Value>(&line) else {
-                    p2.note("a line on stdout that isn't JSON (logs go to stderr)".into());
-                    continue;
-                };
-                if let Some(id) = v.get("id").and_then(|i| i.as_u64()) {
-                    let tx = p2.pending.lock().unwrap().remove(&id);
-                    match tx {
-                        Some(tx) => {
-                            let _ = tx.send(v);
-                        }
-                        None if v["ok"].as_bool() == Some(false) => p2.note(format!("refused: {}", v["error"])),
-                        None => {}
-                    }
-                } else if v.get("event").is_some() {
-                    on_event(&st, &p2, &v);
+                if ltx.send(line).is_err() {
+                    break;
                 }
             }
-            stopped(&st, &p2).await;
         });
+        read_lines(state.clone(), p.clone(), lrx);
     }
     PROCS.insert(n, p.clone());
     let hello = p.call(json!({ "op": "hello", "protocol": PROTOCOL }), HELLO_S).await;
@@ -675,6 +689,144 @@ async fn spawn(state: &Shared, package: &str, version: &str) -> Result<Arc<Proc>
     *p.engine.lock().unwrap() = hello["engine"].as_str().unwrap_or("").chars().take(60).collect();
     tracing::info!("game server {}@{} #{} started", package, version, n);
     Ok(p)
+}
+
+/// A server's lines (its stdout here, or the host's app for a player-hosted one): answers and
+/// events. When they end, the server is gone.
+fn read_lines(st: Shared, p2: Arc<Proc>, mut rx: mpsc::UnboundedReceiver<String>) {
+    tokio::spawn(async move {
+        while let Some(line) = rx.recv().await {
+            let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                p2.note("a line on stdout that isn't JSON (logs go to stderr)".into());
+                continue;
+            };
+            if let Some(id) = v.get("id").and_then(|i| i.as_u64()) {
+                let tx = p2.pending.lock().unwrap().remove(&id);
+                match tx {
+                    Some(tx) => {
+                        let _ = tx.send(v);
+                    }
+                    None if v["ok"].as_bool() == Some(false) => p2.note(format!("refused: {}", v["error"])),
+                    None => {}
+                }
+            } else if v.get("event").is_some() {
+                on_event(&st, &p2, &v);
+            }
+        }
+        stopped(&st, &p2).await;
+    });
+}
+
+/// Player-hosted servers' incoming lines: proc -> the channel its reader reads (closing it
+/// ends the server here).
+static HOSTED_IN: Lazy<DashMap<u64, mpsc::UnboundedSender<String>>> = Lazy::new(Default::default);
+
+/// A new process number (player-hosted referees share the numbering).
+pub fn next_proc() -> u64 {
+    NEXT_PROC.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Start a player-hosted game server: the host's app downloads the game's server build (and
+/// checks it against the store's signed manifest), starts it on their PC and passes its lines
+/// over its gateway connection. Everything else (matches, conns, limits, results) is the same
+/// as for a server here. `start` is what the host's app is told (the build's address, ...).
+pub async fn spawn_hosted(state: &Shared, package: &str, version: &str, link: HostLink, start: Value) -> Result<Arc<Proc>, String> {
+    let m = super::manifest_of(state, package, version).await.ok_or("the game isn't installed")?;
+    let d = dconf(&m).ok_or("this game has no game server")?.clone();
+    if d["protocol"].as_str().unwrap_or(PROTOCOL) != PROTOCOL {
+        return Err("this game's server speaks a protocol this Llamble doesn't know".into());
+    }
+    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    let n = next_proc();
+    let conn = link.conn;
+    let p = Arc::new(Proc {
+        n,
+        package: package.to_string(),
+        version: version.to_string(),
+        tx,
+        pending: Default::default(),
+        next: AtomicU64::new(1),
+        pid: None,
+        child: StdMutex::new(None),
+        alive: Arc::new(AtomicBool::new(true)),
+        stopping: AtomicBool::new(false),
+        started: now_ms(),
+        stderr: Default::default(),
+        // one lobby's matches only
+        matches: Default::default(),
+        idle_since: StdMutex::new(now_ms()),
+        cap: 1,
+        idle_s: idle_s(&d),
+        engine: StdMutex::new(String::new()),
+        netns: false,
+        log_bytes: Default::default(),
+        link: Some(link),
+    });
+    // writer: every line to the host's app, in order
+    tokio::spawn(async move {
+        while let Some(line) = rx.recv().await {
+            if !super::hostlink::to_host(conn, json!({ "op": "line", "proc": n, "line": line.trim_end() })) {
+                break;
+            }
+        }
+    });
+    let (ltx, lrx) = mpsc::unbounded_channel::<String>();
+    HOSTED_IN.insert(n, ltx);
+    read_lines(state.clone(), p.clone(), lrx);
+    PROCS.insert(n, p.clone());
+    let mut s = start;
+    s["op"] = json!("start");
+    s["proc"] = json!(n);
+    s["kind"] = json!("rt");
+    if !super::hostlink::to_host(conn, s) {
+        p.kill();
+        PROCS.remove(&n);
+        return Err("the host's app isn't connected".into());
+    }
+    // the host's app may need to download the server build first
+    let hello = p.call(json!({ "op": "hello", "protocol": PROTOCOL }), super::hostlink::host_start_s()).await;
+    if hello["ok"].as_bool() != Some(true) || hello["protocol"].as_str().map(|x| x != PROTOCOL).unwrap_or(false) {
+        p.note("the host's server didn't answer hello".into());
+        p.kill();
+        PROCS.remove(&n);
+        return Err(hello["error"]["message"].as_str().unwrap_or("the game's server didn't start on the host's PC").to_string());
+    }
+    *p.engine.lock().unwrap() = hello["engine"].as_str().unwrap_or("").chars().take(60).collect();
+    tracing::info!("player-hosted game server {}@{} #{} started", package, version, n);
+    Ok(p)
+}
+
+/// A line from a player-hosted server (the host's app, over its gateway connection).
+pub fn host_line(n: u64, user: &str, conn: u64, line: String) {
+    let ok = PROCS.get(&n).map(|p| p.link.as_ref().map(|l| l.user == user && l.conn == conn).unwrap_or(false)).unwrap_or(false);
+    if !ok || line.len() > 64 * 1024 {
+        return;
+    }
+    if let Some(tx) = HOSTED_IN.get(&n) {
+        let _ = tx.send(line);
+    }
+}
+
+/// The host's server stopped, or their app went away: its matches go to the lobby as host
+/// lost (a handoff, or a clean end).
+pub fn host_gone(n: u64) {
+    HOSTED_IN.remove(&n);
+}
+
+/// The player-hosted processes on one gateway connection (it closed).
+pub fn hosted_on(conn: u64) -> Vec<u64> {
+    PROCS.iter().filter(|p| p.link.as_ref().map(|l| l.conn == conn).unwrap_or(false)).map(|p| p.n).collect()
+}
+
+pub fn proc_of(n: u64) -> Option<Arc<Proc>> {
+    PROCS.get(&n).map(|p| p.clone()).filter(|p| p.alive())
+}
+
+/// Stop a player-hosted server for good (the lobby closed, or a new host took over).
+pub fn end_hosted(n: u64) {
+    if let Some(p) = PROCS.get(&n).map(|p| p.clone()) {
+        p.kill();
+    }
 }
 
 /// The process is gone: its matches end; a crash counts toward stopping the package's server.
@@ -690,9 +842,19 @@ async fn stopped(state: &Shared, p: &Arc<Proc>) {
     PROCS.remove(&p.n);
     let ms: Vec<String> = p.matches.lock().unwrap().drain().collect();
     for m in ms {
-        if forget(&m).is_some() {
+        if p.hosted() {
+            // the lobby hands the match to a new host, or ends it cleanly
+            let cp = MATCHES.get(&m).and_then(|x| x.checkpoint.clone());
+            if forget(&m).is_some() {
+                let _ = EVENTS.0.send(Ev::HostLost { m, checkpoint: cp });
+            }
+        } else if forget(&m).is_some() {
             let _ = EVENTS.0.send(Ev::Aborted { m });
         }
+    }
+    if p.hosted() {
+        tracing::info!("player-hosted game server {}@{} #{} gone", p.package, p.version, p.n);
+        return;
     }
     if crashed {
         tracing::warn!("game server {}@{} #{} crashed", p.package, p.version, p.n);
@@ -727,14 +889,14 @@ pub fn unhold(package: &str, version: &str) {
     if let Some(mut h) = HOLDS.get_mut(&k) {
         *h = h.saturating_sub(1);
     }
-    for p in PROCS.iter().filter(|p| p.package == package && p.version == version) {
+    for p in PROCS.iter().filter(|p| p.package == package && p.version == version && !p.hosted()) {
         *p.idle_since.lock().unwrap() = now_ms();
     }
 }
 
 /// Stop every server of a package (uninstall, admin): their matches are aborted.
 pub fn stop_package(package: &str) {
-    for p in PROCS.iter().filter(|p| p.package == package) {
+    for p in PROCS.iter().filter(|p| p.package == package && !p.hosted()) {
         p.kill();
     }
 }
@@ -875,6 +1037,8 @@ struct Conn {
     /// the person's backed-up-socket drops when this conn started (the hub counts per person;
     /// set on the first readout tick)
     backed_base: Option<u64>,
+    /// player-hosted: connected straight to the host (who sends them everything); false: relayed
+    direct: bool,
 }
 
 impl Conn {
@@ -886,7 +1050,7 @@ impl Conn {
             user: user.to_string(), name: name.to_string(), slot, team: None, role: None, live: false, needs_full: true,
             snaps: HashMap::new(), streams: HashMap::new(), unrel: Bucket::new(all, all), rel: Bucket::new(REL_HZ, REL_BURST),
             bytes: Bucket::new(BYTES_S, BYTES_S), win_start: now, win_drops: 0,
-            warned_at: None, drops_since_warn: 0, told_watching: false, told_rate: 0, meter: Meter::default(), backed_base: None,
+            warned_at: None, drops_since_warn: 0, told_watching: false, told_rate: 0, meter: Meter::default(), backed_base: None, direct: false,
         }
     }
     fn clear_pending(&mut self) {
@@ -998,6 +1162,8 @@ struct Match {
     last_standings: i64,
     log_bytes: usize,
     want_data: bool,
+    /// player-hosted: the server's latest state to hand to a new host (`checkpoint` events)
+    checkpoint: Option<Value>,
 }
 
 static MATCHES: Lazy<DashMap<String, Match>> = Lazy::new(Default::default);
@@ -1013,6 +1179,13 @@ fn conn_id() -> String {
 /// with teams): `[{index, slots}]`; the slots carry their team and role.
 #[allow(clippy::too_many_arguments)]
 pub async fn create(p: &Arc<Proc>, mid: &str, conf: &Conf, game: &str, options: Value, settings: Value, slots: Value, phase: Option<&str>, teams: Option<Value>) -> Result<(), (String, String)> {
+    create_from(p, mid, conf, game, options, settings, slots, phase, teams, None).await
+}
+
+/// `resume`: a player-hosted match handed to a new host: the state the old one gave
+/// (`handoff`) or its last checkpoint. The server picks up from there.
+#[allow(clippy::too_many_arguments)]
+pub async fn create_from(p: &Arc<Proc>, mid: &str, conf: &Conf, game: &str, options: Value, settings: Value, slots: Value, phase: Option<&str>, teams: Option<Value>, resume: Option<Value>) -> Result<(), (String, String)> {
     let (rates, auto) = rates(&p.package, game, conf);
     let msg_ceil = ceiling(rates.snap_hz);
     MATCHES.insert(
@@ -1044,6 +1217,7 @@ pub async fn create(p: &Arc<Proc>, mid: &str, conf: &Conf, game: &str, options: 
             last_standings: 0,
             log_bytes: 0,
             want_data: conf.want_data,
+            checkpoint: None,
         },
     );
     p.matches.lock().unwrap().insert(mid.to_string());
@@ -1058,6 +1232,9 @@ pub async fn create(p: &Arc<Proc>, mid: &str, conf: &Conf, game: &str, options: 
     }
     if let Some(t) = teams {
         req["teams"] = t;
+    }
+    if let Some(r) = resume {
+        req["resume"] = r;
     }
     let resp = p.call(req, CALL_S).await;
     if resp["ok"].as_bool() != Some(true) {
@@ -1265,6 +1442,72 @@ pub fn blob_notice(mid: &str, user: &str, id: &str, kind: &str, size: usize, sha
     p.oneway(&line);
 }
 
+// ---------------------------------------------------------------- player-hosted links
+
+/// A conn as the host's app needs to know it (player-hosted matches).
+#[derive(Clone, Debug)]
+pub struct ConnInfo {
+    pub user: String,
+    pub conn: String,
+    pub slot: Option<usize>,
+    pub live: bool,
+    pub direct: bool,
+}
+
+pub fn conns_of(mid: &str) -> Vec<ConnInfo> {
+    MATCHES
+        .get(mid)
+        .map(|m| m.conns.iter().map(|(k, c)| ConnInfo { user: c.user.clone(), conn: k.clone(), slot: c.slot, live: c.live, direct: c.direct }).collect())
+        .unwrap_or_default()
+}
+
+/// The process a match runs on.
+pub fn proc_of_match(mid: &str) -> Option<u64> {
+    MATCHES.get(mid).map(|m| m.proc)
+}
+
+/// A member's link to a player-hosted match changed: direct (the host sends them everything
+/// itself, so the relay skips them) or back on the relay. Moving back to the relay mid-match
+/// joins them again with the same conn (the server sends a full snap; they never leave the
+/// lobby or the match). Returns whether anything changed.
+pub fn set_direct(mid: &str, conn: &str, direct: bool) -> bool {
+    let Some(mut m) = MATCHES.get_mut(mid) else { return false };
+    let Some(p) = PROCS.get(&m.proc).map(|p| p.clone()) else { return false };
+    if !p.hosted() {
+        // Llamble-run matches: everyone is on this Llamble, as always
+        return false;
+    }
+    let Some(c) = m.conns.get_mut(conn) else { return false };
+    if c.direct == direct {
+        return false;
+    }
+    c.direct = direct;
+    if !direct && c.live {
+        p.fire(json!({ "op": "leave", "match": mid, "conn": conn, "reason": "away" }));
+        p.fire(join_line(mid, conn, c));
+        c.needs_full = true;
+        c.clear_pending();
+    }
+    true
+}
+
+/// Ask a player-hosted match's server for its state, to hand the match to a new host
+/// (`handoff {match}` -> `{ok, state}`; games that can't answer `ok: false`). Falls back to
+/// the last checkpoint.
+pub async fn handoff_state(mid: &str) -> Option<Value> {
+    let (p, cp) = {
+        let m = MATCHES.get(mid)?;
+        (PROCS.get(&m.proc).map(|p| p.clone()), m.checkpoint.clone())
+    };
+    if let Some(p) = p.filter(|p| p.alive()) {
+        let r = p.call(json!({ "op": "handoff", "match": mid }), 5).await;
+        if r["ok"].as_bool() == Some(true) && !r["state"].is_null() && r["state"].to_string().len() <= CHECKPOINT_MAX {
+            return Some(r["state"].clone());
+        }
+    }
+    cp
+}
+
 // ---------------------------------------------------------------- server -> players
 
 fn send_rt(state: &Shared, uid: &str, package: &str, msg: &Value) {
@@ -1401,6 +1644,19 @@ fn on_event(state: &Shared, p: &Arc<Proc>, v: &Value) {
             }
             let _ = EVENTS.0.send(Ev::BlobShare { m: mid, id: id.chars().take(40).collect(), share: share.to_string() });
         }
+        "checkpoint" => {
+            // a player-hosted match's state for a new host, if this one goes (kept, not read)
+            if !p.hosted() {
+                return;
+            }
+            if v["state"].is_null() || v["state"].to_string().len() > CHECKPOINT_MAX {
+                p.note(format!("a checkpoint for {mid} dropped: state is required, up to 48 KB"));
+                return;
+            }
+            if let Some(mut m) = MATCHES.get_mut(&mid) {
+                m.checkpoint = Some(v["state"].clone());
+            }
+        }
         "voice_state" => {
             // a player is out (dead) or back in (alive); no slot: everyone (a new round)
             let dead = match v["state"].as_str() {
@@ -1508,6 +1764,35 @@ pub fn set_rtt(uid: &str, ms: i64) {
 
 fn rtt_of(uid: &str) -> Option<i64> {
     RTT.get(uid).filter(|x| now_ms() - x.0 < 3 * RTT_PING_MS as i64 + 1000).map(|x| x.1)
+}
+
+/// A member's round trip to this Llamble (to pick the host with the best connection).
+pub fn rtt(uid: &str) -> Option<i64> {
+    rtt_of(uid)
+}
+
+/// Is there room here for another Llamble-run match ("Both, Llamble chooses"): the game's
+/// server isn't stopped, fewer matches than LLAMBLE_GAME_LOCAL_MAX (default 64) run here, and
+/// this computer isn't overloaded (load under its CPUs).
+pub fn has_room(package: &str) -> bool {
+    if disabled(package) {
+        return false;
+    }
+    let max: usize = std::env::var("LLAMBLE_GAME_LOCAL_MAX").ok().and_then(|v| v.parse().ok()).unwrap_or(64);
+    let local = MATCHES.iter().filter(|m| PROCS.get(&m.proc).map(|p| !p.hosted()).unwrap_or(false)).count();
+    if local >= max {
+        return false;
+    }
+    let h = host_info();
+    let cpus = h["cpus"].as_f64().unwrap_or(1.0);
+    h["load"][0].as_f64().map(|l| l < cpus).unwrap_or(true)
+}
+
+/// Keep a state for a player-hosted match's next host (from `handoff`).
+pub fn set_checkpoint(mid: &str, st: Value) {
+    if let Some(mut m) = MATCHES.get_mut(mid) {
+        m.checkpoint = Some(st);
+    }
 }
 
 /// The rates a match runs at (for the players' `start`).
@@ -1655,7 +1940,8 @@ fn route(state: &Shared, p: &Arc<Proc>, mid: &str, v: &Value, snap: bool) {
     let mut over = false;
     for c in targets(&m, &v["to"]) {
         let Some(conn) = m.conns.get_mut(&c) else { continue };
-        if !conn.live {
+        if !conn.live || conn.direct {
+            // direct: the host sends it to them itself
             continue;
         }
         if snap {
@@ -1962,7 +2248,7 @@ async fn idle_sweep(state: &Shared) {
     let now = now_ms();
     let mut idle: Vec<Arc<Proc>> = PROCS
         .iter()
-        .filter(|p| p.alive())
+        .filter(|p| p.alive() && !p.hosted())
         .filter(|p| p.matches.lock().unwrap().is_empty())
         .filter(|p| now - *p.idle_since.lock().unwrap() >= p.idle_s * 1000)
         .map(|p| p.clone())
@@ -2114,7 +2400,7 @@ pub async fn servers(state: &Shared) -> Value {
             })
             .collect();
         out.push(json!({
-            "kind": "dedicated", "process": p.n, "pid": p.pid, "package": p.package, "version": p.version,
+            "kind": if p.hosted() { "player_hosted" } else { "dedicated" }, "host": p.link.as_ref().map(|l| l.user.clone()), "lobby": p.link.as_ref().map(|l| l.lobby.clone()), "process": p.n, "pid": p.pid, "package": p.package, "version": p.version,
             "engine": p.engine.lock().unwrap().clone(), "started": p.started, "matches": matches, "capacity": p.cap,
             "memory_kb": rss_kb(p.pid).await, "stopping": p.stopping.load(Ordering::Relaxed), "stderr": p.tail(STDERR_LINES),
             "network_blocked": p.netns, "cpu_pct": cpu_pct(p.pid),

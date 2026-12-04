@@ -8,7 +8,7 @@
   "scripts": {
     "dev": "concurrently -k \"vite\" \"wait-on tcp:5173 && cross-env LLAMBLE_DEV=1 electron .\"",
     "build": "node scripts/copy-mediapipe.cjs && node scripts/copy-audio.cjs && tsc --noEmit && vite build",
-    "test:electron": "node --test electron/nativegame.test.cjs",
+    "test:electron": "node --test electron/nativegame.test.cjs electron/gamehost.test.cjs",
     "start": "electron .",
     "dist": "npm run build && electron-builder --win --publish never",
     "dist:dir": "npm run build && electron-builder --win --dir",

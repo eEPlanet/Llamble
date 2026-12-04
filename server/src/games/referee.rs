@@ -16,14 +16,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin};
-use tokio::sync::{oneshot, Mutex};
+use tokio::process::Child;
+use tokio::sync::{mpsc, oneshot, Mutex};
 
 pub struct Referee {
-    stdin: Mutex<ChildStdin>,
+    /// lines to the referee, in order (its stdin here, or the host's app)
+    tx: mpsc::UnboundedSender<String>,
     pending: Arc<std::sync::Mutex<HashMap<u64, oneshot::Sender<Value>>>>,
     next: AtomicU64,
-    _child: Mutex<Child>,
+    _child: Mutex<Option<Child>>,
     alive: Arc<std::sync::atomic::AtomicBool>,
     pid: Option<u32>,
     /// open tables (an idle referee with none stops)
@@ -32,7 +33,13 @@ pub struct Referee {
     idle_s: i64,
     /// started with no network
     netns: bool,
+    /// player-hosted: the referee runs on this person's PC (one lobby's tables)
+    pub link: Option<super::rt::HostLink>,
+    pub n: u64,
 }
+
+/// Player-hosted referees' incoming lines: proc -> its reader's channel.
+static HOSTED_IN: Lazy<DashMap<u64, tokio::sync::mpsc::UnboundedSender<String>>> = Lazy::new(Default::default);
 
 /// package key ("id@version") -> running referee
 static RUNNING: Lazy<DashMap<String, Arc<Referee>>> = Lazy::new(Default::default);
@@ -84,21 +91,43 @@ pub async fn get(state: &Shared, id: &str, version: &str) -> Result<Arc<Referee>
         cmd
     };
     let (mut child, netns) = super::rt::spawn_isolated(make).map_err(|e| format!("couldn't start the referee: {e}"))?;
-    let stdin = child.stdin.take().ok_or("no stdin")?;
+    let mut stdin = child.stdin.take().ok_or("no stdin")?;
     let stdout = child.stdout.take().ok_or("no stdout")?;
     let pending: Arc<std::sync::Mutex<HashMap<u64, oneshot::Sender<Value>>>> = Default::default();
     let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let pid = child.id();
+    let (tx, mut wrx) = mpsc::unbounded_channel::<String>();
+    tokio::spawn(async move {
+        while let Some(line) = wrx.recv().await {
+            if stdin.write_all(line.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
+                break;
+            }
+        }
+    });
     let r = Arc::new(Referee {
-        stdin: Mutex::new(stdin), pending: pending.clone(), next: AtomicU64::new(1), _child: Mutex::new(child), alive: alive.clone(), pid,
+        tx, pending: pending.clone(), next: AtomicU64::new(1), _child: Mutex::new(Some(child)), alive: alive.clone(), pid,
         tables: Default::default(), last_used: std::sync::atomic::AtomicI64::new(crate::error::now_ms()), idle_s: super::rt::idle_s(&manifest["server"]),
-        netns,
+        netns, link: None, n: 0,
     });
     RUNNING.insert(k.clone(), r.clone());
-    let pkg = (id.to_string(), version.to_string());
+    let (ltx, lrx) = mpsc::unbounded_channel::<String>();
     tokio::spawn(async move {
         let mut lines = BufReader::new(stdout).lines();
         while let Ok(Some(line)) = lines.next_line().await {
+            if ltx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    read_lines((id.to_string(), version.to_string()), pending, alive, lrx, None);
+    Ok(r)
+}
+
+/// A referee's lines (its stdout, or the host's app): answers and events. When they end, the
+/// referee is gone (a player-hosted one tells its lobby: `host_lost`).
+fn read_lines(pkg: (String, String), pending: Arc<std::sync::Mutex<HashMap<u64, oneshot::Sender<Value>>>>, alive: Arc<std::sync::atomic::AtomicBool>, mut rx: mpsc::UnboundedReceiver<String>, hosted: Option<u64>) {
+    tokio::spawn(async move {
+        while let Some(line) = rx.recv().await {
             let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
             if let Some(id) = v.get("id").and_then(|i| i.as_u64()) {
                 let tx = pending.lock().unwrap().remove(&id);
@@ -116,9 +145,71 @@ pub async fn get(state: &Shared, id: &str, version: &str) -> Result<Arc<Referee>
         for (_, tx) in left {
             let _ = tx.send(json!({"ok": false, "error": {"code": "referee_stopped", "message": "The game's referee stopped"}}));
         }
-        tracing::warn!("referee {}@{} stopped", pkg.0, pkg.1);
+        match hosted {
+            Some(n) => {
+                tracing::info!("player-hosted referee {}@{} #{n} gone", pkg.0, pkg.1);
+                let _ = EVENTS.0.send((pkg.0.clone(), pkg.1.clone(), json!({ "event": "host_lost", "proc": n })));
+            }
+            None => tracing::warn!("referee {}@{} stopped", pkg.0, pkg.1),
+        }
     });
+}
+
+/// Start a player-hosted referee: the host's app runs the package's referee build on their PC
+/// and passes its lines over its gateway connection. Only this lobby's tables use it.
+pub async fn spawn_hosted(state: &Shared, id: &str, version: &str, link: super::rt::HostLink, start: Value) -> Result<Arc<Referee>, String> {
+    let manifest = super::manifest_of(state, id, version).await.ok_or("the game isn't installed")?;
+    let n = super::rt::next_proc();
+    let conn = link.conn;
+    let (tx, mut wrx) = mpsc::unbounded_channel::<String>();
+    tokio::spawn(async move {
+        while let Some(line) = wrx.recv().await {
+            if !super::hostlink::to_host(conn, json!({ "op": "line", "proc": n, "line": line.trim_end() })) {
+                break;
+            }
+        }
+    });
+    let pending: Arc<std::sync::Mutex<HashMap<u64, oneshot::Sender<Value>>>> = Default::default();
+    let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let r = Arc::new(Referee {
+        tx, pending: pending.clone(), next: AtomicU64::new(1), _child: Mutex::new(None), alive: alive.clone(), pid: None,
+        tables: Default::default(), last_used: std::sync::atomic::AtomicI64::new(crate::error::now_ms()), idle_s: super::rt::idle_s(&manifest["server"]),
+        netns: false, link: Some(link), n,
+    });
+    let (ltx, lrx) = mpsc::unbounded_channel::<String>();
+    HOSTED_IN.insert(n, ltx);
+    // its lines come back on this connection
+    super::hostlink::referee_started(n, conn);
+    read_lines((id.to_string(), version.to_string()), pending, alive, lrx, Some(n));
+    let mut s = start;
+    s["op"] = json!("start");
+    s["proc"] = json!(n);
+    s["kind"] = json!("referee");
+    if !super::hostlink::to_host(conn, s) {
+        HOSTED_IN.remove(&n);
+        return Err("the host's app isn't connected".into());
+    }
+    let hello = r.call_for(json!({ "op": "hello" }), super::hostlink::host_start_s()).await;
+    if hello["ok"].as_bool() != Some(true) {
+        r.end();
+        return Err(hello["error"]["message"].as_str().unwrap_or("the game's referee didn't start on the host's PC").to_string());
+    }
     Ok(r)
+}
+
+/// A line from a player-hosted referee.
+pub fn host_line(n: u64, line: String) -> bool {
+    match HOSTED_IN.get(&n) {
+        Some(tx) => {
+            let _ = tx.send(line);
+            true
+        }
+        None => false,
+    }
+}
+
+pub fn host_gone(n: u64) {
+    HOSTED_IN.remove(&n);
 }
 
 impl Referee {
@@ -141,20 +232,33 @@ impl Referee {
         resp
     }
 
-    async fn call_raw(&self, mut req: Value) -> Value {
+    /// Player-hosted: stop it on the host's PC; its lines stop counting here.
+    pub fn end(&self) {
+        if let Some(l) = &self.link {
+            super::hostlink::to_host(l.conn, json!({ "op": "stop", "proc": self.n }));
+            HOSTED_IN.remove(&self.n);
+        }
+    }
+
+    pub fn alive(&self) -> bool {
+        self.alive.load(Ordering::Relaxed)
+    }
+
+    async fn call_raw(&self, req: Value) -> Value {
+        self.call_for(req, 10).await
+    }
+
+    async fn call_for(&self, mut req: Value, secs: u64) -> Value {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         req["id"] = json!(id);
         let (tx, rx) = oneshot::channel();
         self.pending.lock().unwrap().insert(id, tx);
         let line = format!("{}\n", req);
-        {
-            let mut w = self.stdin.lock().await;
-            if w.write_all(line.as_bytes()).await.is_err() || w.flush().await.is_err() {
-                self.pending.lock().unwrap().remove(&id);
-                return json!({"ok": false, "error": {"code": "referee_stopped", "message": "The game's referee isn't running"}});
-            }
+        if self.tx.send(line).is_err() {
+            self.pending.lock().unwrap().remove(&id);
+            return json!({"ok": false, "error": {"code": "referee_stopped", "message": "The game's referee isn't running"}});
         }
-        match tokio::time::timeout(Duration::from_secs(10), rx).await {
+        match tokio::time::timeout(Duration::from_secs(secs), rx).await {
             Ok(Ok(v)) => v,
             _ => {
                 self.pending.lock().unwrap().remove(&id);
