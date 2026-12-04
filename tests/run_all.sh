@@ -66,7 +66,7 @@ run games LLAMBLE_GAME_ACCOUNT_SYNC_S=2 LLAMBLE_GAME_GRACE_MS=1500 LLAMBLE_GAME_
 run games_rt LLAMBLE_GAME_GRACE_MS=4000 LLAMBLE_GAME_IDLE_S=2 LLAMBLE_GAME_MINUTE_MS=4000 LLAMBLE_STORE_URL=http://127.0.0.1:8188 -- games_rt_test.py http://127.0.0.1:8099
 run games_native LLAMBLE_STORE_URL=http://127.0.0.1:8188 -- games_native_test.py http://127.0.0.1:8099
 run games_voice "${LK[@]}" LIVEKIT_INTERNAL_URL=http://127.0.0.1:8087 LLAMBLE_GAME_VOICE_MS=300 LLAMBLE_STORE_URL=http://127.0.0.1:8188 -- games_voice_test.py http://127.0.0.1:8099
-run games_hosted LLAMBLE_GAME_HOST_PLATFORMS=linux-x64 LLAMBLE_GAME_TEST_NETWORK=1 LLAMBLE_GAME_GRACE_MS=3000 LLAMBLE_STORE_URL=http://127.0.0.1:8188 -- games_hosted_test.py http://127.0.0.1:8099
+run games_hosted LLAMBLE_GAME_HOST_PLATFORMS=linux-x64 LLAMBLE_GAME_TEST_NETWORK=1 LLAMBLE_GAME_GRACE_MS=3000 LLAMBLE_GAME_FORFEIT_MS=1500 LLAMBLE_STORE_URL=http://127.0.0.1:8188 -- games_hosted_test.py http://127.0.0.1:8099
 run games_idle LLAMBLE_LOBBY_IDLE_MS=1500 LLAMBLE_LOBBY_STILL_MS=1500 LLAMBLE_STORE_URL=http://127.0.0.1:8188 -- games_idle_test.py http://127.0.0.1:8099
 run stage "${LK[@]}" -- stage_test.py http://127.0.0.1:8099
 run alarms -- alarms_test.py http://127.0.0.1:8099

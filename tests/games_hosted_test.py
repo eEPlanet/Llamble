@@ -8,12 +8,14 @@
 # "Always use the relay", relay only, spectators and apps that can't link: relayed), a direct
 # link skipping the relay and falling back mid-match (the server sends a full snap again),
 # results marked "hosted by a player" (not ranked; achievements off when the studio says so),
-# tournaments needing a Llamble-run server, host handoff (the state handed over to a new host),
-# a host leaving a game that can't hand over (it ends with its results), a turn-based game
-# reloading its shared save on a new host, and a stranger joining a Llamble-run game exactly as
+# tournaments needing a Llamble-run server, a player leaving vs the hosting moving: a host who
+# leaves a 2-player game forfeits it (recorded, no new host), a host who disconnects keeps their
+# seat for the reconnect window (the match goes on on their PC when they're back; past it, their
+# forfeit), a host leaving a 3-player game (their seat is out, the hosting moves with the state,
+# the others play on), a coordinated game, and a stranger joining a Llamble-run game exactly as
 # before. Then the demo (tests/hosted_demo.cjs): the real host agent from the desktop app, one
 # player direct and one through the relay.
-# Needs LLAMBLE_GAME_HOST_PLATFORMS=linux-x64, LLAMBLE_GAME_TEST_NETWORK=1, LLAMBLE_GAME_GRACE_MS=3000
+# Needs LLAMBLE_GAME_HOST_PLATFORMS=linux-x64, LLAMBLE_GAME_TEST_NETWORK=1, LLAMBLE_GAME_GRACE_MS=3000, LLAMBLE_GAME_FORFEIT_MS=1500
 # and LLAMBLE_STORE_URL=http://127.0.0.1:8188 (run_all.sh sets them).
 import json, os, subprocess, sys, threading, time, requests
 from websocket import create_connection
@@ -67,9 +69,9 @@ WID, XID, YID, ZID = me(W), me(X), me(Y), me(Z)
 fake_store.start(8188)
 link = ok(requests.post(B + "/api/games/admin/link", headers=H(A), json={"server": B}))["url"]
 assert "Linked" in requests.get(requests.get(link, allow_redirects=False).headers["location"]).text
-PH, PH2, DED, DEMO = "ph.race", "ph.nohand", "ded.race", "demo.race"
+PH, PH2, PH3, DED, DEMO = "ph.race", "ph.nohand", "ph.three", "ded.race", "demo.race"
 for pid, m in ((PH, rt_manifest(PH, ["dedicated", "player_hosted"], handoff=True, ach_ph=False)), (PH2, rt_manifest(PH2, ["player_hosted", "dedicated"])), (DED, rt_manifest(DED)),
-               (DEMO, rt_manifest(DEMO, ["player_hosted"], max_slots=3))):
+               (PH3, rt_manifest(PH3, ["player_hosted"], handoff=True, max_slots=3)), (DEMO, rt_manifest(DEMO, ["player_hosted"], max_slots=3))):
     ok(requests.post(B + "/api/games/packages", headers=H(A), data=fake_store.signed_package(m, RT_FILES)))
 ok(requests.post(B + "/api/games/packages", headers=H(A), data=fake_store.signed_package(REF_MANIFEST, REF_FILES)))
 ok(requests.post(B + "/api/games/packages", headers=H(A), data=fake_store.signed_package(COORD_MANIFEST, {"client/web/index.html": b"<!doctype html>"})))
@@ -301,9 +303,10 @@ assert not any(m["op"] == "achievement" for m in ex.of("GAME")), "the studio tur
 us = ok(requests.get(f"{B}/api/games/stats/{PH}/user/{XID}", headers=H(X)))["games"][0]
 assert us["totals"]["wins"] == 1 and us["matches"][0]["hosted_by_player"] is True and us["matches"][0]["ranked"] is False, us["matches"]
 
-# ---- host handoff: the host's app goes away mid-match; the state moves to a new host
+# ---- a disconnect: the host's app goes away mid-match; their seat (and the match) waits for
+# them, and the match goes on on their PC when they're back in the window (no new host)
 hx.close()
-hx = Host(X)  # X's app can host now
+hx = Host(X)  # X's app could host too: it must not take the match over
 time.sleep(0.3)
 for e in (ew, ex): e.clear()
 assert call(W, {"op": "rematch"}, PH)["ok"]
@@ -315,18 +318,21 @@ ex.rt(PH, {"op": "rt_send", "session": SID2, "d": {"checkpoint": True}})
 time.sleep(0.6)
 ex.clear()
 hw.kill_all(); hw.close()
-assert ex.wait("GAME", lambda m: m["op"] == "notice" and m.get("code") == "host_changed", "someone else hosts")["text"].startswith("xena")
-assert hx.starts, "x's app started the server"
-info = ask(ex, PH, SID2, {"info": True}, lambda d: "resumed" in d, "x info on the new host")
+assert ex.wait("GAME", lambda m: m["op"] == "notice" and m.get("code") == "host_waiting", "waiting for the host")["text"].startswith("Waiting for wren")
+time.sleep(0.5)
+assert not hx.starts, "nobody else takes the match over during the window"
+hw = Host(W)  # back within the window
+assert ex.wait("GAME", lambda m: m["op"] == "notice" and m.get("code") == "host_changed", "w hosts again")["text"].startswith("wren")
+assert hw.starts, "w's app started the server again"
+info = ask(ex, PH, SID2, {"info": True}, lambda d: "resumed" in d, "x info")
 assert info["resumed"] is True and info["phase"] == "play", info
 snap(ex, lambda m: m["d"]["dots"].get("1") == 3, "the match carried on from the checkpoint")
-assert until(lambda: lobby_of(ex)["hosting"].get("host") == XID, "lobby: x hosts")
+assert until(lambda: lobby_of(ex)["hosting"].get("host") == WID, "lobby: w hosts")
 ex.rt(PH, {"op": "rt_input", "session": SID2, "seq": 2, "d": {"dx": 5}})
-assert ex.wait("GAME", lambda m: m["op"] == "ended", "ended after handoff")["outcome"]["winners"] == [1]
+assert ex.wait("GAME", lambda m: m["op"] == "ended", "ended")["outcome"]["winners"] == [1]
 for x in (ew, ex, ey): call(x.t, {"op": "leave"}, PH)
-hw = Host(W)
 
-# ---- a game that can't hand over: the host leaves mid-match, the game ends with what it has
+# ---- a 2-player real-time game: the host leaves mid-match: their forfeit, no new host
 for e in (ew, ex): e.clear()
 assert call(X, {"op": "host", "game": "race"}, PH2)["ok"]
 L2 = ex.wait("GAME", lambda m: m["op"] == "lobby" and m["lobby"].get("package") == PH2, "lobby 2")["lobby"]["id"]
@@ -334,35 +340,94 @@ r = call(W, {"op": "join", "id": L2}, PH2); assert r["ok"], r; call(W, {"op": "r
 r = call(X, {"op": "start"}, PH2); assert r["ok"], r
 snap(ew, lambda m: m["full"], "w plays on x's PC")
 until(lambda: [x for x in servers() if x["package"] == PH2 and x["host"] == XID], "x hosts")
+n_w = len(hw.starts)
 call(X, {"op": "leave"}, PH2)
 e2 = ew.wait("GAME", lambda m: m["op"] == "ended", "the game ends")
-assert e2["outcome"].get("reason") == "stopped" or e2["outcome"].get("aborted") == "host_left", e2
+assert e2["outcome"]["reason"] == "forfeit" and e2["outcome"]["winners"] == [1] and e2["outcome"]["forfeit"] == 0, e2
 until(lambda: not [x for x in servers() if x["package"] == PH2], "the old host's server stops")
+assert len(hw.starts) == n_w, "no new host"
+us = ok(requests.get(f"{B}/api/games/stats/{PH2}/user/{XID}", headers=H(X)))["games"][0]
+assert us["matches"][0]["won"] is False and us["totals"]["games_played"] == 1, "the leaver's loss is recorded"
 call(W, {"op": "leave"}, PH2)
 
-# ---- turn-based: the referee on the host's PC; a new host reloads the shared save
-for e in (ew, ex): e.clear()
-assert call(W, {"op": "host", "game": "ttt"}, "ph.ttt")["ok"]
-L3 = ew.wait("GAME", lambda m: m["op"] == "lobby" and m["lobby"].get("package") == "ph.ttt", "ttt lobby")["lobby"]["id"]
-call(X, {"op": "join", "id": L3}, "ph.ttt"); call(X, {"op": "ready", "on": True}, "ph.ttt")
-r = call(W, {"op": "start"}, "ph.ttt"); assert r["ok"], r
-assert hw.wait("GAME_HOST", lambda d: d["op"] == "start" and d["kind"] == "referee", "the referee starts on w's PC")
-ew.wait("GAME", lambda m: m["op"] == "view", "first view")
-assert call(W, {"op": "action", "action": {"type": "move", "cell": 4}}, "ph.ttt")["ok"]
-ex.wait("GAME", lambda m: m["op"] == "view" and m["view"]["state"]["cells"][4] == 0, "x sees the move")
-assert not [x for x in servers() if x["kind"] == "referee" and x["package"] == "ph.ttt"], "no referee runs here"
+# ---- 3 players: the host leaves; their seat is out, the hosting moves, the others play on
+PH3 = "ph.three"
+for e in (ew, ex, ey): e.clear()
+hy = Host(Y)
+time.sleep(0.3)
+assert call(W, {"op": "host", "game": "race"}, PH3)["ok"]
+L6 = ew.wait("GAME", lambda m: m["op"] == "lobby" and m["lobby"].get("package") == PH3, "3-player lobby")["lobby"]["id"]
+for t in (X, Y):
+    call(t, {"op": "join", "id": L6}, PH3); call(t, {"op": "ready", "on": True}, PH3)
+r = call(W, {"op": "start"}, PH3); assert r["ok"], r
+S6 = ex.wait("GAME", lambda m: m["op"] == "start", "x starts")["session"]
+snap(ex, lambda m: m["full"], "x full")
+ex.rt(PH3, {"op": "rt_input", "session": S6, "seq": 1, "d": {"dx": 2}})
+time.sleep(0.4)
 ex.clear()
-hw.kill_all(); hw.close()  # w's app goes away (w is still in the lobby)
-assert ex.wait("GAME", lambda m: m["op"] == "notice" and m.get("code") == "host_changed", "x hosts the ttt game")
-v = ex.wait("GAME", lambda m: m["op"] == "view" and m["view"]["state"].get("loaded"), "reloaded from the shared save")
+call(W, {"op": "leave"}, PH3)
+assert ex.wait("GAME", lambda m: m["op"] == "notice" and m.get("code") == "host_changed", "someone else hosts")
+assert hx.starts or hy.starts, "the hosting moved"
+info = ask(ex, PH3, S6, {"info": True}, lambda d: "resumed" in d, "x info on the new host")
+assert info["resumed"] is True, info
+snap(ex, lambda m: m["d"]["dots"].get("1") == 2, "the state carried over")
+ex.rt(PH3, {"op": "rt_input", "session": S6, "seq": 2, "d": {"dx": 5}})
+e6 = ex.wait("GAME", lambda m: m["op"] == "ended", "the others played on")
+assert e6["outcome"]["winners"] == [1], e6
+for t in (X, Y): call(t, {"op": "leave"}, PH3)
+hy.close()
+
+# ---- turn-based (checkers-style, 2 players): the host leaves mid-game: a forfeit, recorded, no reload
+TTT = "ph.ttt"
+def ttt_lobby():
+    for e in (ew, ex): e.clear()
+    assert call(W, {"op": "host", "game": "ttt"}, TTT)["ok"]
+    lid = ew.wait("GAME", lambda m: m["op"] == "lobby" and m["lobby"].get("package") == TTT, "ttt lobby")["lobby"]["id"]
+    call(X, {"op": "join", "id": lid}, TTT); call(X, {"op": "ready", "on": True}, TTT)
+    r = call(W, {"op": "start"}, TTT); assert r["ok"], r
+    ew.wait("GAME", lambda m: m["op"] == "view", "first view")
+    assert call(W, {"op": "action", "action": {"type": "move", "cell": 4}}, TTT)["ok"]
+    ex.wait("GAME", lambda m: m["op"] == "view" and m["view"]["state"]["cells"][4] == 0, "x sees the move")
+    return lid
+n_w, n_x = len(hw.starts), len(hx.starts)
+ttt_lobby()
+assert len(hw.starts) == n_w + 1 and hw.starts[-1]["kind"] == "referee", "the referee runs on w's PC"
+assert not [x for x in servers() if x["kind"] == "referee" and x["package"] == TTT], "no referee runs here"
+call(W, {"op": "leave"}, TTT)
+end = ex.wait("GAME", lambda m: m["op"] == "ended", "forfeit")
+assert end["outcome"]["winners"] == [1] and end["outcome"]["reason"] == "resigned", end
+assert ex.wait("GAME", lambda m: m["op"] == "stats", "x's stats")["match"]["wins"] == 1
+time.sleep(0.5)
+assert len(hx.starts) == n_x and not any(m["op"] == "notice" and m.get("code") == "host_changed" for m in ex.of("GAME")), "no reload, no new host"
+call(X, {"op": "leave"}, TTT)
+
+# ---- turn-based: the host's app drops and comes back within the window: the game goes on
+ttt_lobby()
+ex.clear()
+hw.kill_all(); hw.close()
+assert ex.wait("GAME", lambda m: m["op"] == "notice" and m.get("code") == "host_waiting", "waiting for w")
+time.sleep(0.5)
+assert len(hx.starts) == n_x, "nobody else hosts during the window"
+hw = Host(W)
+assert hw.wait("GAME_HOST", lambda d: d["op"] == "start" and d["kind"] == "referee", "w's referee again")
+v = ex.wait("GAME", lambda m: m["op"] == "view" and m["view"]["state"].get("loaded"), "reloaded from the shared save on w's PC")
 assert v["view"]["state"]["cells"][4] == 0 and v["view"]["state"]["turn"] == 1, v["view"]["state"]
-assert call(X, {"op": "action", "action": {"type": "move", "cell": 0}}, "ph.ttt")["ok"], "the game goes on"
-for t in (W, X): call(t, {"op": "leave"}, "ph.ttt")
+assert call(X, {"op": "action", "action": {"type": "move", "cell": 0}}, TTT)["ok"], "the game goes on"
+
+# ---- ... and drops again without coming back: past the window it's their forfeit (no new host)
+ex.clear()
+hw.kill_all(); hw.close()
+ex.wait("GAME", lambda m: m["op"] == "notice" and m.get("code") == "host_waiting", "waiting again")
+end = ex.wait("GAME", lambda m: m["op"] == "ended", "forfeit after the window", timeout=10)
+assert end["outcome"]["winners"] == [1] and end["outcome"]["reason"] == "forfeit", end
+assert ex.wait("GAME", lambda m: m["op"] == "stats", "recorded")["hosted_by_player"] is True
+assert len(hx.starts) == n_x, "no new host for a 2-player game"
+for t in (W, X): call(t, {"op": "leave"}, TTT)
 hx.close()
+hw = Host(W)
 
 # ---- a coordinated game (its own netcode): the host's game is the server, Llamble relays
 CO = "co.duel"
-hw = Host(W)
 for e in (ew, ex): e.clear()
 assert call(W, {"op": "host", "game": "duel"}, CO)["ok"]
 L5 = ew.wait("GAME", lambda m: m["op"] == "lobby" and m["lobby"].get("package") == CO, "duel lobby")["lobby"]["id"]
