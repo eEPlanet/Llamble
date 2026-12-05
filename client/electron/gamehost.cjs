@@ -134,6 +134,8 @@ async function prepareServer(o) {
   if (m.id !== o.pkg || m.version !== o.version) throw new Error("The server sent a different game");
   const build = serverFiles(m, o.platform, o.kind);
   const dir = ng.cacheDir(o.cacheRoot, server, o.pkg, o.version, "server-" + o.platform);
+  // an update (or the same version signed again) gets a fresh copy
+  await ng.freshFor(dir, manifestBytes);
   for (const f of build.files) {
     const dest = path.join(dir, ...f.path.split("/"));
     let good = false;
@@ -145,6 +147,7 @@ async function prepareServer(o) {
       await download(fetchImpl, server + o.base + f.path.split("/").map(encodeURIComponent).join("/"), dest, f);
     }
   }
+  await ng.dropExtras(dir, build.files);
   const bad = await ng.verifyFiles(dir, build.files);
   if (bad) throw new Error(`${bad} doesn't match the package`);
   const entry = path.join(dir, ...build.entry.split("/"));

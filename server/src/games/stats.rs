@@ -254,7 +254,11 @@ pub async fn record_match(state: &Shared, m: &Value, package: &str, game: &str, 
                 .execute(&state.db)
                 .await;
             if r.map(|r| r.rows_affected() > 0).unwrap_or(false) {
-                let pic = a["picture"].as_str().map(|p| format!("/api/games/media/{}/{}", package, p.trim_start_matches("./")));
+                let pic = match a["picture"].as_str() {
+                    // (?b= changes with each install, so the apps never show a cached old picture)
+                    Some(p) => Some(format!("/api/games/media/{}/{}?b={}", package, p.trim_start_matches("./"), super::build_tag(state, package).await)),
+                    None => None,
+                };
                 events.push(json!({ "op": "achievement", "game": game, "id": aid, "name": a["name"], "description": a["description"], "picture": pic }));
             }
         }
@@ -503,7 +507,8 @@ pub async fn achievements(State(state): State<Shared>, auth: AuthUser, Path((pac
     let (_, m) = super::active(&state, &package).await.ok_or_else(AppError::not_found)?;
     let got: Vec<(String, String, i64)> = sqlx::query_as("SELECT game, achievement, unlocked_at FROM game_achievements WHERE user_id = ? AND package_id = ?").bind(&uid).bind(&package).fetch_all(&state.db).await?;
     let counts: Vec<(String, String, i64)> = sqlx::query_as("SELECT game, achievement, COUNT(*) FROM game_achievements WHERE package_id = ? GROUP BY game, achievement").bind(&package).fetch_all(&state.db).await?;
-    let media = |p: &Value| p.as_str().map(|p| format!("/api/games/media/{}/{}", package, p.trim_start_matches("./")));
+    let tag = super::build_tag(&state, &package).await;
+    let media = |p: &Value| p.as_str().map(|p| format!("/api/games/media/{}/{}?b={}", package, p.trim_start_matches("./"), tag));
     let mut out = vec![];
     for gi in m["games"].as_array().cloned().unwrap_or_default() {
         let game = gi["id"].as_str().unwrap_or("").to_string();

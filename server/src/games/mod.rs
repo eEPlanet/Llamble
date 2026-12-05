@@ -18,6 +18,7 @@ pub mod rt;
 pub mod stats;
 pub mod store;
 pub mod tournament;
+pub mod updates;
 pub mod voice;
 
 use crate::error::{now_ms, ApiResult, AppError};
@@ -89,6 +90,7 @@ CREATE TABLE IF NOT EXISTS game_suggestions (
     blobs::init(state).await;
     hosting::init(state).await;
     voice::init(state);
+    updates::init(state).await;
     lobby::start_ticker(state.clone());
 }
 
@@ -151,8 +153,22 @@ pub async fn manifest_of(state: &Shared, id: &str, version: &str) -> Option<Valu
             }
         }
     }
+    // the store's details (rating, description, pictures, game types) over the package's own
+    updates::overlay(id, &mut m);
     MANIFESTS.insert(k, m.clone());
     Some(m)
+}
+
+/// Forget the cached manifests (an install, or the store's details changed).
+pub fn refresh_manifests() {
+    MANIFESTS.clear();
+}
+
+/// A tag that changes with every install of a package (a new version, or the same version
+/// signed again): the apps add it to addresses they cache (pictures, the game's page).
+pub async fn build_tag(state: &Shared, id: &str) -> String {
+    let r: Option<(String, i64)> = sqlx::query_as("SELECT version, installed_at FROM game_packages WHERE id = ? AND active = 1 ORDER BY installed_at DESC LIMIT 1").bind(id).fetch_optional(&state.db).await.ok().flatten();
+    r.map(|(v, at)| format!("{v}.{at}")).unwrap_or_default()
 }
 
 /// The version people start new lobbies with.
@@ -242,7 +258,8 @@ pub fn rating_of(g: &Value) -> &'static str {
 /// for a kid also under their guardian's.
 pub async fn rating_allowed(state: &Shared, uid: &str, g: &Value) -> bool {
     let r = rating_rank(rating_of(g));
-    if r > rating_rank(&crate::settings::get(state).await.games_max_rating) {
+    // (an admin OK'd this game's rating above the limit: game updates)
+    if r > rating_rank(&crate::settings::get(state).await.games_max_rating) && !g["rating_ok"].as_bool().unwrap_or(false) {
         return false;
     }
     if crate::kids::is_kid(state, uid).await {
@@ -414,6 +431,8 @@ pub async fn install_bytes(state: &Shared, by: &str, body: &[u8]) -> ApiResult<V
         .await?;
     // (an add-on changes its base's games)
     MANIFESTS.clear();
+    // a game updated by hand (a file): what the store says about it is checked again later
+    let _ = sqlx::query("UPDATE game_store_info SET status = '' WHERE package = ? AND version = ?").bind(&id).bind(&version).execute(&state.db).await;
     announce(&state).await;
     Ok(json!({ "id": id, "version": version, "name": m["name"], "publisher": publisher, "addon_for": if licenses::is_addon(&m) { m["for"].clone() } else { Value::Null } }))
 }
@@ -425,6 +444,7 @@ pub async fn uninstall(State(state): State<Shared>, auth: AuthUser, Path(id): Pa
     }
     let versions: Vec<String> = sqlx::query_scalar("SELECT version FROM game_packages WHERE id = ?").bind(&id).fetch_all(&state.db).await?;
     sqlx::query("DELETE FROM game_packages WHERE id = ?").bind(&id).execute(&state.db).await?;
+    updates::forget(&state, &id).await;
     lobby::close_package(&state, &id).await;
     rt::stop_package(&id);
     MANIFESTS.clear();
@@ -447,11 +467,16 @@ pub async fn list(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json
         return Ok(Json(json!({ "enabled": false, "packages": [], "manager": manager(&state, &auth) })));
     }
     let rows: Vec<(String, String, String)> = sqlx::query_as("SELECT id, version, publisher FROM game_packages WHERE active = 1 ORDER BY id").fetch_all(&state.db).await?;
-    // games above the Master Admin's highest rating (or a kid's guardian's) don't show
-    let mut max_rank = rating_rank(&crate::settings::get(&state).await.games_max_rating);
-    if auth.is_kid {
-        max_rank = max_rank.min(rating_rank(&crate::kids::settings(&state, &auth.id).await.games_max_rating));
-    }
+    // games above the Master Admin's highest rating (unless an admin OK'd the game's rating) or
+    // a kid's guardian's don't show
+    let max_rank = rating_rank(&crate::settings::get(&state).await.games_max_rating);
+    let kid_rank = if auth.is_kid { rating_rank(&crate::kids::settings(&state, &auth.id).await.games_max_rating) } else { usize::MAX };
+    let shown = |g: &Value| {
+        let r = rating_rank(rating_of(g));
+        (r <= max_rank || g["rating_ok"].as_bool().unwrap_or(false)) && r <= kid_rank
+    };
+    let is_manager = manager(&state, &auth);
+    let mut held = vec![];
     let mut out = vec![];
     let hmode = state.s().games_hosting;
     for (id, version, publisher) in rows {
@@ -465,7 +490,7 @@ pub async fn list(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json
             .cloned()
             .unwrap_or_default()
             .into_iter()
-            .filter(|g| rating_rank(rating_of(g)) <= max_rank)
+            .filter(|g| shown(g))
             .map(|g| {
                 json!({
                     "id": g["id"], "name": g["name"], "blurb": g["blurb"], "slots": g["slots"], "options": g["options"], "bots": g["bots"], "rating": rating_of(&g), "genres": g["genres"],
@@ -480,6 +505,12 @@ pub async fn list(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json
             })
             .collect();
         if games.is_empty() {
+            // hidden by its rating: its managers see it, to OK a new rating from the store
+            if is_manager {
+                if let Some(r) = updates::held(&state, &id) {
+                    held.push(json!({ "id": id, "name": m["store"]["title"].as_str().or(m["name"].as_str()), "rating": r, "version": version }));
+                }
+            }
             continue;
         }
         let seats = lobby::seat_summary(&state, &id, &m, &auth.id).await;
@@ -493,9 +524,16 @@ pub async fn list(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json
             "id": id, "version": version, "name": m["name"], "studio": m["studio"], "publisher": publisher,
             "web": client_build(&m, "web").is_some(), "builds": builds, "games": games, "free": is_free(&m),
             "seats": seats, "playing": activity.0, "lobbies": activity.1, "addons": addons,
+            // the store's details (refreshed without a download), and what changes with each install
+            "store": m["store"], "build": build_tag(&state, &id).await,
+            // a new version: "available" (ask first), "queued" (installs between matches), "failed"
+            "update": if is_manager { updates::state_of(&state, &id).await } else { Value::Null },
         }));
     }
-    Ok(Json(json!({ "enabled": true, "packages": out, "manager": manager(&state, &auth), "my_lobby": lobby::lobby_of(&auth.id).await })))
+    Ok(Json(json!({
+        "enabled": true, "packages": out, "manager": is_manager, "my_lobby": lobby::lobby_of(&auth.id).await,
+        "held": held, "updates_mode": if is_manager { json!(state.s().games_updates) } else { Value::Null },
+    })))
 }
 
 // ---------------------------------------------------------------- the game's files
@@ -524,7 +562,18 @@ pub struct PlayQ {
 /// they check every file against before running anything.
 pub async fn play_url(State(state): State<Shared>, auth: AuthUser, Path(id): Path<String>, Query(q): Query<PlayQ>) -> ApiResult<Json<Value>> {
     require_enabled(&state)?;
-    let (version, m) = active(&state, &id).await.ok_or_else(AppError::not_found)?;
+    // someone in a lobby plays the version its match runs (a game updated mid-match keeps the
+    // old version until that match ends); everyone else the installed one
+    let mine = lobby::lobby_of(&auth.id).await;
+    let lobby_v = (mine["package"].as_str() == Some(id.as_str())).then(|| mine["version"].as_str().map(str::to_string)).flatten();
+    let pinned = match lobby_v {
+        Some(v) => manifest_of(&state, &id, &v).await.map(|m| (v, m)),
+        None => None,
+    };
+    let (version, m) = match pinned {
+        Some(x) => x,
+        None => active(&state, &id).await.ok_or_else(AppError::not_found)?,
+    };
     let platform = q.platform.unwrap_or_else(|| "web".into());
     if !CLIENT_PLATFORMS.contains(&platform.as_str()) {
         return Err(AppError::bad("Unknown platform"));
@@ -538,7 +587,8 @@ pub async fn play_url(State(state): State<Shared>, auth: AuthUser, Path(id): Pat
     }
     let payload = format!("{}|{}|{}|{}|{}", auth.id, id, version, now_ms() + 12 * 3600 * 1000, platform);
     let token = format!("{}.{}", B64.encode(payload.as_bytes()), sign(&state, &payload));
-    Ok(Json(json!({ "url": format!("/games/play/{token}/{entry}"), "base": format!("/games/play/{token}/"), "entry": entry, "version": version, "platform": platform })))
+    let build = build_tag(&state, &id).await;
+    Ok(Json(json!({ "url": format!("/games/play/{token}/{entry}"), "base": format!("/games/play/{token}/"), "entry": entry, "version": version, "platform": platform, "build": build })))
 }
 
 /// Where the host's app downloads the game's server build for its computer (player-hosted):

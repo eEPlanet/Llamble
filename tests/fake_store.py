@@ -4,6 +4,9 @@
 # Lends follow the store contract "licenses, lends, seat packs, revokes and add-ons" (v2):
 # one lend per (purchase, Llamble), approved by that Llamble, seats a total across Llambles,
 # seats asked back (`want`) or revoked until the Llamble releases them; add-ons (`addon_of`).
+# Game updates (store contract "game updates"): /api/instance/updates says what's current for
+# each package and the store's details; off until a test sets updates_on["on"] (so other
+# suites' installs never get "updated" back to the store's build).
 # Start it with start(port).
 import base64, hashlib, io, json, threading, zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -26,6 +29,7 @@ revoked = set()  # revoked purchases (gone from the member's list; lends "revoki
 members = {}  # member token -> {member, account}
 codes = {}  # one-time code -> member token
 next_account = {"email": ""}  # who "signs in" at the next /link/member
+updates_on = {"on": False}
 
 
 def client_builds(client, listing):
@@ -138,7 +142,16 @@ def member_license(lid, slug, package, seats, min_seats, account, member, key=KE
 
 def add(slug, title, manifest, files, free=True, min_seats=1, seats=1):
     products[slug] = {"title": title, "package": manifest["id"], "version": manifest["version"], "free": free,
-                      "min_seats": min_seats, "seats": seats, "bytes": signed_package(manifest, files)}
+                      "min_seats": min_seats, "seats": seats, "bytes": signed_package(manifest, files), "release": manifest.get("release"),
+                      "details": {"title": title, "tagline": "", "description": "", "rating": "t", "genres": [], "cover": None, "pictures": [], "page": None, "addon_of": None},
+                      "installable": True}
+
+
+def publish(slug, manifest, files, release):
+    """A new current build for a product (an upload, or a roll back: any version), with its
+    release id signed into the package."""
+    m = dict(manifest, release=release)
+    products[slug].update({"version": m["version"], "release": release, "bytes": signed_package(m, files)})
 
 
 class H(BaseHTTPRequestHandler):
@@ -243,6 +256,18 @@ class H(BaseHTTPRequestHandler):
                               "seats_total": o["seats"] if k == "seats" else None, "member": member, "status": l["status"],
                               "seats": (None if k == "unlimited" else l["seats"]) if l["status"] == "approved" else 0, "requested": l["requested"], "want": l["want"], "state": st})
             return self.reply({"items": items})
+        if u.path == "/api/instance/updates":
+            if not self.authed(): return self.reply({"error": "no"}, 401)
+            if not updates_on["on"]: return self.reply({}, 404)
+            items, unknown = [], []
+            for pkg in [x for x in q.get("packages", [""])[0].split(",") if x]:
+                slug = next((s for s, p in products.items() if p["package"] == pkg), None)
+                if not slug:
+                    unknown.append(pkg); continue
+                p = products[slug]
+                items.append({"package": pkg, "slug": slug, "kind": "game", "channel": "stable", "version": p["version"], "release": p.get("release"),
+                              "uploaded": 1, "installable": p.get("installable", True), "published": True, "details": p["details"]})
+            return self.reply({"items": items, "unknown": unknown})
         if u.path == "/api/instance/library":
             return self.reply({"items": []}) if self.authed() else self.reply({"error": "no"}, 401)
         if u.path.startswith("/api/instance/package/"):

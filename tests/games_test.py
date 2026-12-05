@@ -537,7 +537,7 @@ ach = {a["id"]: a for a in ok(requests.get(f"{B}/api/games/stats/{P}/achievement
 assert ach["first_win"]["unlocked"] and ach["three_in_a_row"]["unlocked"] and not ach["veteran"]["unlocked"]
 # details: description, picture (served from the package), progress toward stat goals, rarity, secrets
 fwa, vet, sec = ach["first_win"], ach["veteran"], ach["secret_one"]
-assert fwa["description"] == "Win a game" and fwa["picture"] == f"/api/games/media/{P}/art/first_win.png", fwa
+assert fwa["description"] == "Win a game" and fwa["picture"].startswith(f"/api/games/media/{P}/art/first_win.png?b=1.0.0."), fwa
 pic = requests.get(B + fwa["picture"], headers=H(X))
 assert pic.status_code == 200 and pic.headers["content-type"] == "image/png" and pic.content.startswith(b"\x89PNG"), pic.status_code
 assert "sandbox" in pic.headers["content-security-policy"]

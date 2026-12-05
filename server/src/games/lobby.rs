@@ -1644,7 +1644,7 @@ pub async fn activity(package: &str) -> (usize, usize) {
 pub async fn lobby_of(uid: &str) -> Value {
     let g = G.lock().await;
     match g.by_user.get(uid).and_then(|id| g.lobbies.get(id)) {
-        Some(l) => json!({ "id": l.id, "package": l.package, "game": l.game, "state": l.state }),
+        Some(l) => json!({ "id": l.id, "package": l.package, "version": l.version, "game": l.game, "state": l.state }),
         None => Value::Null,
     }
 }
@@ -2171,6 +2171,8 @@ async fn send_start(state: &Shared, l: &Lobby, uid: &str) {
 }
 
 async fn start_game(state: &Shared, l: &mut Lobby) -> CallResult {
+    // a game updated since this lobby's last match: the next one plays the new version
+    catch_up(state, l).await;
     let m = manifest(state, l).await;
     if l.players() < slots_min(&m, &l.game) {
         return Err(err("not_enough", "Fill every slot first"));
@@ -4347,6 +4349,102 @@ async fn tick(state: &Shared) {
         }
         if expired {
             offer_seats(state, &mut g, &p).await;
+        }
+    }
+}
+
+// ---------------------------------------------------------------- game updates
+
+/// A lobby that must stay on its version: a match is on, or a tournament is running.
+fn busy(l: &Lobby) -> bool {
+    l.state == "playing" || l.tournament_on()
+}
+
+/// Versions of a package that busy lobbies (a match on, a tournament running) are using: an
+/// update to one of them waits (its files would change under the match).
+pub async fn busy_versions(package: &str) -> HashSet<String> {
+    let g = G.lock().await;
+    g.lobbies.values().filter(|l| l.package == package && busy(l)).map(|l| l.version.clone()).collect()
+}
+
+/// Versions of a package any lobby is using.
+pub async fn versions_in_use(package: &str) -> HashSet<String> {
+    let g = G.lock().await;
+    g.lobbies.values().filter(|l| l.package == package).map(|l| l.version.clone()).collect()
+}
+
+/// Moves a lobby that isn't playing to `version`: its game server restarts on the new build
+/// (the old table or pre-game world closes, a warm server is held on the new version, and a
+/// player-hosted match's host starts the new build at the next start).
+async fn move_lobby(state: &Shared, l: &mut Lobby, version: &str, old_running: bool) {
+    if let Some(t) = l.table.take() {
+        if l.rt.is_some() {
+            rt::close(&t);
+        } else if old_running {
+            if let Ok(r) = referee_for(state, l).await {
+                r.call(json!({ "op": "close", "table": t })).await;
+            }
+        }
+        blobs::drop_session(state, &t).await;
+        l.blobs.clear();
+    }
+    end_hosted(l);
+    if l.held {
+        rt::unhold(&l.package, &l.version);
+        rt::hold(state, &l.package, version);
+    }
+    l.version = version.to_string();
+    push_lobby(state, l).await;
+}
+
+/// After an update installed `new` (replacing `old`): lobbies that aren't playing move to it
+/// now; busy ones finish on the version they have and move between matches (start_game).
+/// Servers for versions nobody uses any more stop. A same-version update (new files, a new
+/// release) stops that version's servers first, so the next match starts the new build.
+pub async fn after_update(state: &Shared, package: &str, old: Option<&str>, new: &str) {
+    let same = old == Some(new);
+    if same {
+        rt::stop_version(package, new);
+        referee::stop(package, new);
+    }
+    {
+        let mut g = G.lock().await;
+        let ids: Vec<String> = g.lobbies.values().filter(|l| l.package == package && !busy(l) && (same || l.version != new)).map(|l| l.id.clone()).collect();
+        for id in ids {
+            if let Some(l) = g.lobbies.get_mut(&id) {
+                move_lobby(state, l, new, !same).await;
+            }
+        }
+    }
+    stop_unused_versions(state, package).await;
+}
+
+/// Stops the referees and game servers of a package's versions that are neither the active
+/// one nor used by any lobby (a busy lobby moved on after its match).
+pub async fn stop_unused_versions(state: &Shared, package: &str) {
+    let active = super::active(state, package).await.map(|(v, _)| v);
+    let used = versions_in_use(package).await;
+    let keep = |v: &str| Some(v) == active.as_deref() || used.contains(v);
+    for v in rt::versions_running(package) {
+        if !keep(&v) {
+            rt::stop_version(package, &v);
+        }
+    }
+    for (id, v, ..) in referee::running() {
+        if id == package && !keep(&v) {
+            referee::stop(package, &v);
+        }
+    }
+}
+
+/// Before a match starts: a lobby still on an older version moves to the installed one.
+async fn catch_up(state: &Shared, l: &mut Lobby) {
+    if l.tournament_on() {
+        return;
+    }
+    if let Some((v, _)) = super::active(state, &l.package).await {
+        if v != l.version {
+            move_lobby(state, l, &v, true).await;
         }
     }
 }

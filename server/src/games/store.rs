@@ -109,6 +109,7 @@ pub async fn admin_get(State(state): State<Shared>, auth: AuthUser) -> ApiResult
         "instance_id": crate::identity::get(&state).await.id,
         "autojoin": s.game_waitlist_autojoin, "managers": managers, "max_rating": s.games_max_rating,
         "hosting": s.games_hosting, "relay_only": s.games_relay_only, "hosting_exceptions": s.games_hosting_exceptions,
+        "updates": s.games_updates,
         "suggestions": suggestions.into_iter().map(|(id, slug, title, by, note, at)| json!({ "id": id, "slug": slug, "title": title, "by": by, "note": note, "at": at })).collect::<Vec<_>>(),
     })))
 }
@@ -131,6 +132,8 @@ pub struct AdminPut {
     pub relay_only: Option<bool>,
     /// with "players": games that may still run here ("package" or "package/game")
     pub hosting_exceptions: Option<Vec<String>>,
+    /// new versions of installed games: "auto" (between matches) or "ask" (managers press Update)
+    pub updates: Option<String>,
 }
 
 pub async fn admin_put(State(state): State<Shared>, auth: AuthUser, Json(r): Json<AdminPut>) -> ApiResult<Json<Value>> {
@@ -144,7 +147,7 @@ pub async fn admin_put(State(state): State<Shared>, auth: AuthUser, Json(r): Jso
         return Err(AppError::forbidden_msg("Only the Master Admin decides who manages games"));
     }
     super::hosting::check_instance(r.hosting.as_deref(), r.hosting_exceptions.as_deref())?;
-    if (r.enabled.is_some() || r.hosting.is_some() || r.relay_only.is_some() || r.hosting_exceptions.is_some()) && !(auth.is_master || (auth.is_admin && state.s().games_admins_manage)) {
+    if (r.enabled.is_some() || r.hosting.is_some() || r.relay_only.is_some() || r.hosting_exceptions.is_some() || r.updates.is_some()) && !(auth.is_master || (auth.is_admin && state.s().games_admins_manage)) {
         return Err(AppError::forbidden_msg("Only the Master Admin (or admins they allow) turns games on or off"));
     }
     let mut s = state.s();
@@ -159,6 +162,12 @@ pub async fn admin_put(State(state): State<Shared>, auth: AuthUser, Json(r): Jso
     }
     if let Some(h) = r.hosting {
         s.games_hosting = h;
+    }
+    if let Some(u) = r.updates {
+        if u != "auto" && u != "ask" {
+            return Err(AppError::bad("Game updates are auto or ask"));
+        }
+        s.games_updates = u;
     }
     if let Some(x) = r.relay_only {
         s.games_relay_only = x;

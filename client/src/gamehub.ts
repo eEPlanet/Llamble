@@ -74,7 +74,15 @@ export type GamePackage = {
   playing: number; lobbies: number;
   /** its add-ons: installed here (or owned), included with the game, your own copy, the pool's seats here */
   addons?: GameAddon[];
+  /** the store's details (refreshed without a download) */
+  store?: { title?: string; tagline?: string; description?: string; cover?: string | null; pictures?: string[]; page?: string; rating?: string } | null;
+  /** changes with every install: added to addresses the apps cache */
+  build?: string;
+  /** (managers) a new version: "available" (ask first), "queued" (installs between matches), "failed" */
+  update?: { status: "available" | "queued" | "failed"; version?: string; error?: string | null } | null;
 };
+/** (managers) a game hidden because the store raised its rating above this Llamble's limit */
+export type HeldGame = { id: string; name: string; rating: string; version: string };
 export type GameAddon = {
   id: string; name: string; installed: boolean; included: boolean; free?: boolean; kind?: "content" | "games"; mine?: boolean;
   /** seats lent here, added up (null with unlimited) */
@@ -149,6 +157,8 @@ type GS = {
   packages: GamePackage[];
   /** can manage games here (the Master Admin, or someone they allow) */
   manager?: boolean;
+  /** (managers) games hidden by a new rating from the store, until an admin OKs it */
+  held?: HeldGame[];
   /** the lobby I'm in (any package) */
   lobby: Lobby | null;
   lists: Record<string, LobbyListing[]>;
@@ -202,10 +212,42 @@ export function canPlay(p: GamePackage): boolean {
   return p.free || (p.seats.total ?? 0) > 0 || !!p.seats.personal;
 }
 
+/** The Games page opened: ask the store about updates (the server does it at most every few
+ *  minutes), then show what's here. */
+export async function checkGameUpdates(now = false) {
+  try {
+    await api("/api/games/updates/check", { body: now ? {} : { soft: true } });
+  } catch (e: any) {
+    if (now) toast(e?.message || "Couldn't check for updates", "error");
+  }
+  await loadGames();
+}
+
+/** (managers) install a game's update now, or as soon as no match uses that version. */
+export async function updateGame(id: string) {
+  try {
+    const r = await api(`/api/games/updates/${encodeURIComponent(id)}/apply`, { method: "POST" });
+    toast(r.updated ? "Updated" : r.waiting ? "It updates when the matches on this version end" : "Updating…");
+  } catch (e: any) {
+    toast(e?.message || "The update didn't install", "error");
+  }
+  await loadGames();
+}
+
+/** (admins) show a game whose store rating went above this Llamble's limit. */
+export async function okGameRating(id: string) {
+  try {
+    await api(`/api/games/updates/${encodeURIComponent(id)}/rating-ok`, { method: "POST" });
+  } catch (e: any) {
+    toast(e?.message || "That didn't work", "error");
+  }
+  await loadGames();
+}
+
 export async function loadGames() {
   try {
     const r = await api("/api/games");
-    useGames.setState({ enabled: r.enabled, packages: r.packages || [], manager: !!r.manager });
+    useGames.setState({ enabled: r.enabled, packages: r.packages || [], manager: !!r.manager, held: r.held || [] });
     if (r.my_lobby && !useGames.getState().lobby) call(r.my_lobby.package, { op: "hello" });
   } catch {
     /* not signed in yet, or games off */
@@ -697,7 +739,9 @@ export async function openGame(packageId: string, game: string, lobby?: string, 
     closeGame();
     const r = await api(`/api/games/play/${encodeURIComponent(packageId)}`, { method: "POST" });
     // the apps (Windows, Android) load Llamble from their own files: the game comes from the server
-    const url = `${session.server}${r.url}?llamble=${encodeURIComponent(JSON.stringify(ctx))}`;
+    // b= (the install's build tag): a new build is never taken from a cache, in a browser, the
+    // desktop app or the Android app's web view
+    const url = `${session.server}${r.url}?llamble=${encodeURIComponent(JSON.stringify(ctx))}${r.build ? "&b=" + encodeURIComponent(r.build) : ""}`;
     useGames.setState({ frame: { package: packageId, game, url, shown: true, inline } });
   } catch (e: any) {
     toast(e?.message || "The game couldn't open", "error");

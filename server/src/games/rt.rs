@@ -894,6 +894,21 @@ pub fn unhold(package: &str, version: &str) {
     }
 }
 
+/// The versions of a package with a server running here (not on players' PCs).
+pub fn versions_running(package: &str) -> Vec<String> {
+    let mut v: Vec<String> = PROCS.iter().filter(|p| p.package == package && !p.hosted()).map(|p| p.version.clone()).collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+/// Stop one version's servers (a game update: nobody plays on it any more, or its files changed).
+pub fn stop_version(package: &str, version: &str) {
+    for p in PROCS.iter().filter(|p| p.package == package && p.version == version && !p.hosted()) {
+        p.kill();
+    }
+}
+
 /// Stop every server of a package (uninstall, admin): their matches are aborted.
 pub fn stop_package(package: &str) {
     for p in PROCS.iter().filter(|p| p.package == package && !p.hosted()) {

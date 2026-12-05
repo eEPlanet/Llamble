@@ -6,7 +6,10 @@
 //   2. It checks the store's signature on the package's manifest (with the store's key, from
 //      the same server), that the manifest is for this package and version, and every file of
 //      the build against the manifest's SHA-256 hashes. Files are cached per package version
-//      and checked again before every launch. Nothing that doesn't match ever runs.
+//      and checked again before every launch. Nothing that doesn't match ever runs. A cached
+//      copy remembers which signed manifest it was made from: a game update (a new version, or
+//      the same version signed again, like a roll back) starts a fresh copy, so no file of an
+//      older build is left beside the new one.
 //   3. It starts the game with --llamble-session=<base64 JSON> (after "--", where Godot keeps
 //      the game's own arguments; the JSON's "display" says how: "window", "own" or
 //      "fullscreen"). In the window (the default): --wid <the Llamble window's
@@ -201,6 +204,42 @@ function cacheDir(root, server, pkg, version, platform) {
   return path.join(root, s, safe(pkg), safe(version), platform);
 }
 
+/** The cached copy at `dir` is for this signed manifest; a copy made from another one (a game
+ *  update, or a roll back to the same version signed again) is removed first. The mark sits
+ *  beside the folder (never inside the build). */
+async function freshFor(dir, manifestBytes) {
+  const want = crypto.createHash("sha256").update(manifestBytes).digest("hex");
+  const mark = dir + ".build";
+  let have = null;
+  try {
+    have = (await fsp.readFile(mark, "utf8")).trim();
+  } catch {}
+  if (have !== want) {
+    await fsp.rm(dir, { recursive: true, force: true });
+    await fsp.mkdir(path.dirname(mark), { recursive: true });
+    await fsp.writeFile(mark, want);
+  }
+}
+
+/** Removes files in the cached copy that the build doesn't list (left by an older build). */
+async function dropExtras(dir, files) {
+  const keep = new Set(files.map((f) => path.join(dir, ...f.path.split("/"))));
+  async function walk(d) {
+    let ents = [];
+    try {
+      ents = await fsp.readdir(d, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of ents) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) await walk(p);
+      else if (!keep.has(p)) await fsp.rm(p, { force: true });
+    }
+  }
+  await walk(dir);
+}
+
 /** Downloads one file, hashing as it goes; it only takes its place when the hash matches. */
 async function download(url, dest, f, fetchImpl, onBytes) {
   await fsp.mkdir(path.dirname(dest), { recursive: true });
@@ -256,6 +295,7 @@ async function prepare(o) {
   if (m.id !== o.pkg || m.version !== o.version) throw new Error("The server sent a different game");
   const build = buildFiles(m, o.platform);
   const dir = cacheDir(o.cacheRoot, server, o.pkg, o.version, o.platform);
+  await freshFor(dir, manifestBytes);
   const total = build.files.reduce((a, f) => a + f.size, 0);
   let done = 0;
   const progress = (n) => {
@@ -271,6 +311,7 @@ async function prepare(o) {
     if (good) progress(f.size);
     else await download(server + o.base + f.path.split("/").map(encodeURIComponent).join("/"), dest, f, fetchImpl, progress);
   }
+  await dropExtras(dir, build.files);
   // every file, once more, right before it's used
   const bad = await verifyFiles(dir, build.files);
   if (bad) throw new Error(`${bad} doesn't match the package`);
@@ -317,7 +358,7 @@ async function macExecutable(root) {
 
 module.exports = {
   platformKey, windowId, sessionArg, launchArgs, LineSplitter, parseBridgeLine, stdinLine, parseRtLine, rtLine, verifySignature,
-  buildFiles, sha256File, verifyFiles, cacheDir, prepare, pruneVersions, areaMessage, macExecutable,
+  buildFiles, sha256File, verifyFiles, cacheDir, freshFor, dropExtras, prepare, pruneVersions, areaMessage, macExecutable,
 };
 
 // ---------------------------------------------------------------- in the app (Electron)

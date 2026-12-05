@@ -281,3 +281,42 @@ test("binary real-time frames share the pipes as LLRT lines", () => {
   assert.equal(ng.parseBridgeLine(lines[0]).op, "hello");
   assert.equal(ng.parseRtLine(lines[1]).seq, 7);
 });
+
+test("a game update starts a fresh copy: the same version signed again, and no old files left", async () => {
+  const k = storeKey();
+  const m1 = { ...pkg(FILES, BUILDS), release: "r1" };
+  const a = await server({ files: FILES, manifest: m1, sign: k.sign, key: k.hex });
+  const cacheRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ng-"));
+  try {
+    const o = { server: a.url, base: a.base, pkg: "test.native", version: "1.0.0", platform: "linux-x64", cacheRoot };
+    const r = await ng.prepare(o);
+    // a file an older build left behind goes on the next check
+    fs.writeFileSync(path.join(r.dir, "client", "linux", "old.pck"), "stale");
+    a.hits.length = 0;
+    await ng.prepare(o);
+    assert.ok(!fs.existsSync(path.join(r.dir, "client", "linux", "old.pck")), "files the build doesn't list are removed");
+    assert.ok(!a.hits.some((h) => h.includes("client/")), "the rest still from the cache");
+  } finally {
+    a.srv.close();
+  }
+  // the store rolls back: the same version, signed again (a new release) with other files
+  const files2 = { ...FILES, "client/linux/native.pck": crypto.randomBytes(500) };
+  const m2 = { ...pkg(files2, BUILDS), release: "r2" };
+  const b = await server({ files: files2, manifest: m2, sign: k.sign, key: k.hex });
+  try {
+    // (the same cache the first server's copy is in)
+    const oldDir = ng.cacheDir(cacheRoot, a.url, "test.native", "1.0.0", "linux-x64");
+    const dir = ng.cacheDir(cacheRoot, b.url, "test.native", "1.0.0", "linux-x64");
+    fs.mkdirSync(path.dirname(dir), { recursive: true });
+    fs.cpSync(oldDir, dir, { recursive: true });
+    fs.copyFileSync(oldDir + ".build", dir + ".build");
+    fs.writeFileSync(path.join(dir, "client", "linux", "gone.txt"), "from the old build");
+    const r = await ng.prepare({ server: b.url, base: b.base, pkg: "test.native", version: "1.0.0", platform: "linux-x64", cacheRoot });
+    assert.deepEqual(b.hits.filter((h) => h.includes("client/")).sort(), [b.base + "client/linux/native", b.base + "client/linux/native.pck"], "a fresh copy for the new build");
+    assert.deepEqual(fs.readFileSync(path.join(r.dir, "client", "linux", "native.pck")), files2["client/linux/native.pck"]);
+    assert.ok(!fs.existsSync(path.join(dir, "client", "linux", "gone.txt")));
+    assert.equal(fs.readFileSync(dir + ".build", "utf8"), crypto.createHash("sha256").update(Buffer.from(JSON.stringify(m2))).digest("hex"));
+  } finally {
+    b.srv.close();
+  }
+});

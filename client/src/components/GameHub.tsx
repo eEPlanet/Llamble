@@ -7,7 +7,7 @@ import { api, media, session } from "../api";
 import { useStore } from "../store";
 import { openModal, toast } from "../ui";
 import {
-  askToJoin, call, canPlay, closeGame, gameName, hostLobby, hubPackage, joinLobby, leaveLobby, lobbiesFrom, lobbyFilters, loadGames, myCall, openGame, openGameHub, openLauncher, passesFilters, pkg, RATINGS, ratingName, setLobbyFilters, reportGameArea, setFrameWindow, setGameFullscreen,
+  askToJoin, call, canPlay, checkGameUpdates, closeGame, okGameRating, updateGame, gameName, hostLobby, hubPackage, joinLobby, leaveLobby, lobbiesFrom, lobbyFilters, loadGames, myCall, openGame, openGameHub, openLauncher, passesFilters, pkg, RATINGS, ratingName, setLobbyFilters, reportGameArea, setFrameWindow, setGameFullscreen,
   showFrame, shownHubs, startFromSheet, startLobby, useGames, type GameInfo, type GamePackage, type GameStatus, type JoinRule, type Lobby, type LobbyListing, type LobbyMember, type LobbyOrigin, type Tournament,
 } from "../gamehub";
 import { answerAsk, askButtons, askText, useAsks } from "../gameask";
@@ -133,12 +133,14 @@ export function spectatorText(s: Record<string, any>, privacy: string, join?: Jo
 // ---------------------------------------------------------------- Home → Games
 
 export function GamesPage() {
-  const { enabled, packages } = useGames();
+  const { enabled, packages, manager, held } = useGames();
   const [tab, setTab] = useState<"here" | "get" | "mine">("here");
   /** the game whose leaderboards and achievements are open: package + game */
   const [statsOf, setStatsOf] = useState<string>("");
+  const [checking, setChecking] = useState(false);
   useEffect(() => {
-    loadGames();
+    // opening the page asks the store about updates (the server limits how often)
+    loadGames().then(() => checkGameUpdates());
   }, []);
   if (!enabled) {
     return (
@@ -160,21 +162,75 @@ export function GamesPage() {
       </div>
       {tab === "get" && <GetGames />}
       {tab === "mine" && <MyLicenses />}
+      {tab === "here" && manager && (
+        <div className="row gap center-v game-updates-bar">
+          <span className="muted small grow">Games here check the Llamble Store for updates every hour.</span>
+          <button
+            className="btn small secondary"
+            disabled={checking}
+            onClick={async () => {
+              setChecking(true);
+              await checkGameUpdates(true);
+              setChecking(false);
+            }}
+          >
+            {checking ? "Checking…" : "Check now"}
+          </button>
+        </div>
+      )}
+      {tab === "here" &&
+        (held || []).map((h) => (
+          <div key={h.id} className="game-card game-held">
+            <div className="game-card-head">
+              <Icon name="gamepad" size={26} />
+              <div className="grow">
+                <div className="bold">{h.name}</div>
+                <div className="muted small">
+                  Hidden: the store now rates it {ratingName(h.rating)}, above the highest rating allowed here. An admin can show it anyway.
+                </div>
+              </div>
+              <button className="btn secondary" onClick={() => okGameRating(h.id)}>
+                Show it at {ratingName(h.rating)}
+              </button>
+            </div>
+          </div>
+        ))}
       {tab === "here" && packages.length === 0 && <p className="muted">No games are here yet. Look in Get games.</p>}
       {tab === "here" && packages.map((p) => (
         <div key={p.id} className="game-card">
           <div className="game-card-head">
-            <Icon name="gamepad" size={26} />
+            {p.store?.cover ? <img className="game-cover" src={p.store.cover} alt="" width={96} height={54} style={{ objectFit: "cover", borderRadius: 6 }} /> : <Icon name="gamepad" size={26} />}
             <div className="grow">
-              <div className="bold">{p.name}</div>
+              <div className="bold">{p.store?.title || p.name}</div>
               <div className="muted small">
                 {[p.studio, seatText(p), p.playing ? `${p.playing} playing` : ""].filter(Boolean).join(" · ")}
               </div>
+              {p.store?.tagline && <div className="small">{p.store.tagline}</div>}
             </div>
+            {p.update?.status === "available" && (
+              <button className="btn" onClick={() => updateGame(p.id)} title={`Version ${p.update.version} from the Llamble Store`}>
+                Update
+              </button>
+            )}
             <button className="btn secondary" onClick={() => openGameHub(p.id)}>
               Lobbies
             </button>
           </div>
+          {p.update && (
+            <div className={"muted small game-update-note" + (p.update.status === "failed" ? " error" : "")}>
+              {p.update.status === "available"
+                ? `Update available: version ${p.update.version}.`
+                : p.update.status === "queued"
+                  ? `Updating to version ${p.update.version} when the matches on this version end.`
+                  : `The update to version ${p.update.version} didn't install${p.update.error ? `: ${p.update.error}` : ""}. Press Update to try again.`}
+              {p.update.status === "failed" && (
+                <button className="link-btn small" onClick={() => updateGame(p.id)}>
+                  Update
+                </button>
+              )}
+            </div>
+          )}
+          {p.store?.description && <p className="small game-description">{p.store.description}</p>}
           <div className="game-list">
             {p.games.map((g) => (
               <div key={g.id} className="game-row">
@@ -1930,6 +1986,22 @@ export function GamesAdmin() {
           </div>
           {canToggle && <TRow on={a.enabled} onChange={(on) => put({ enabled: on })} label="Games" />}
           {canToggle && <TRow on={a.autojoin} onChange={(on) => put({ autojoin: on })} label="When a seat frees up, the next person in line joins automatically" />}
+          {canToggle && (
+            <>
+              <label className="perm-row">
+                <span className="grow">
+                  New versions of games
+                  <span className="muted small" style={{ display: "block" }}>
+                    Updates install between matches: a match already playing finishes on its version. Ask first: game managers see "Update available" on Games and press Update.
+                  </span>
+                </span>
+                <select className="game-updates" value={a.updates ?? "auto"} onChange={(e) => put({ updates: e.target.value })}>
+                  <option value="auto">Update automatically</option>
+                  <option value="ask">Ask first</option>
+                </select>
+              </label>
+            </>
+          )}
           {canToggle && (
             <>
               <h3>Game hosting on this Llamble</h3>

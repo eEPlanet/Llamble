@@ -94,6 +94,14 @@ pub struct ServerSettings {
     /// with "players": games that may still run on this Llamble ("package" or "package/game")
     #[serde(default)]
     pub games_hosting_exceptions: Vec<String>,
+    /// new versions of installed games: "auto" (installed between matches, the default) or
+    /// "ask" (managers see "Update available" and press Update)
+    #[serde(default = "default_game_updates")]
+    pub games_updates: String,
+}
+
+fn default_game_updates() -> String {
+    "auto".into()
 }
 
 fn default_hosting() -> String {
@@ -153,6 +161,7 @@ impl ServerSettings {
             games_hosting: default_hosting(),
             games_relay_only: false,
             games_hosting_exceptions: vec![],
+            games_updates: default_game_updates(),
         }
     }
     pub fn max_upload_bytes(&self) -> u64 {
@@ -267,6 +276,9 @@ pub async fn put_settings(State(state): State<Shared>, auth: AuthUser, Json(req)
     }
     if s.games_enabled && !before_games_linked(&state).await {
         return Err(AppError::bad("Link this Llamble to your Llamble account first"));
+    }
+    if s.games_updates != "auto" && s.games_updates != "ask" {
+        return Err(AppError::bad("games_updates must be auto or ask"));
     }
     if !crate::games::RATINGS.contains(&s.games_max_rating.as_str()) {
         return Err(AppError::bad("games_max_rating must be e, e10, t, m or ao"));
