@@ -22,6 +22,7 @@ mod soundboard;
 mod state;
 mod voice_server;
 mod tools;
+mod tts;
 mod voicebot;
 
 use crate::error::{invite_code, now_ms};
@@ -101,6 +102,7 @@ async fn main() -> anyhow::Result<()> {
     api::schedule::migrate(&state.db).await?;
     soundboard::migrate(&state.db).await?;
     voicebot::migrate(&state.db).await?;
+    tts::migrate(&state.db).await?;
     settings::load_into_cache(&state).await;
     games::init(&state).await;
     // once: give servers made before role presets existed the standard roles
@@ -120,6 +122,8 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(janitor(state.clone()));
     tokio::spawn(api::files::backfill_video_thumbs(state.clone()));
     tokio::spawn(ai::boot(state.clone()));
+    tts::boot(state.clone()).await;
+    tts::games::start(state.clone());
     voicebot::boot(state.clone());
     images::boot(state.clone());
     api::news::start(state.clone());

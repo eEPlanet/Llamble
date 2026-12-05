@@ -70,6 +70,7 @@ run games_voice "${LK[@]}" LIVEKIT_INTERNAL_URL=http://127.0.0.1:8087 LLAMBLE_GA
 run games_hosted LLAMBLE_GAME_HOST_PLATFORMS=linux-x64 LLAMBLE_GAME_TEST_NETWORK=1 LLAMBLE_GAME_GRACE_MS=3000 LLAMBLE_GAME_FORFEIT_MS=1500 LLAMBLE_STORE_URL=http://127.0.0.1:8188 -- games_hosted_test.py http://127.0.0.1:8099
 run games_idle LLAMBLE_LOBBY_IDLE_MS=1500 LLAMBLE_LOBBY_STILL_MS=1500 LLAMBLE_STORE_URL=http://127.0.0.1:8188 -- games_idle_test.py http://127.0.0.1:8099
 run updates LLAMBLE_GAME_UPDATE_SOFT_S=0 LLAMBLE_GAME_UPDATE_TICK_MS=300 LLAMBLE_STORE_URL=http://127.0.0.1:8188 -- updates_test.py http://127.0.0.1:8099
+run speech LLAMBLE_MING_BIN=$T/fake_ming.py FAKE_MING_RTF_FILE=/tmp/fake_ming_rtf FAKE_MING_LOG=/tmp/fake_ming.log FAKE_MING_NO_GPU=1 LLAMBLE_TTS_RECOVER_MS=4000 LLAMBLE_HF_ENDPOINT=http://127.0.0.1:8097 LLAMBLE_VOICE_MODELS_URL=http://127.0.0.1:8094 LLAMBLE_TTS_BIN=$T/fake_tts.py LLAMBLE_STORE_URL=http://127.0.0.1:8188 -- speech_test.py http://127.0.0.1:8099
 run stage "${LK[@]}" -- stage_test.py http://127.0.0.1:8099
 run alarms -- alarms_test.py http://127.0.0.1:8099
 NEWS_KEY=$(python3 -c "import base64;from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey as K;from cryptography.hazmat.primitives import serialization as s;print(base64.b64encode(K.from_private_bytes(bytes(range(32))).public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw)).decode())")

@@ -2,7 +2,10 @@
 import json, os, re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 FILES = {"tiny/Test-GGUF": {"Test-Q4_K_M.gguf": b"GGUF" + os.urandom(3_000_000), "Test-Q8_0.gguf": b"GGUF" + os.urandom(1000),
-                            "mmproj-F16.gguf": b"x", "README.md": b"hi"}}
+                            "mmproj-F16.gguf": b"x", "README.md": b"hi"},
+         # the speech engine's model (the worker in tests is fake_ming.py)
+         "inclusionAI/Ming-3.0-tts-0.5b": {"model.safetensors": b"S" * 200_000, "tokenizer.json": b"{}", "config.json": b"{}",
+                                          "campplus.onnx": b"x", "audio/mel_filters.npz": b"x", "README.md": b"docs", "assets/demo.png": b"x"}}
 class H(BaseHTTPRequestHandler):
     def do_GET(self):
         m = re.match(r"/api/models/([^/]+/[^/]+)/tree/main", self.path)

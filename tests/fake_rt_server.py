@@ -27,6 +27,10 @@
 # sender), then a reliable "flood-done"; {"perf": {...}} a perf event for the match;
 # {"ask": "events"} the one-shot events, the input count and the last d per stream.
 #
+# Speech (SPEECH_PROTOCOL.md): {"speech": [events]} sends each one for the match (voice_style,
+# say, play, cancel; "match" filled in); {"ask": "voice"} answers with every voice_ready,
+# voice_failed and voice_status the match got.
+#
 # Player-hosted (handing a match to a new host): {"checkpoint": true} sends a checkpoint event
 # with the match's state (dots, steps, tick); `handoff` answers with the same state; `create`
 # with `resume` picks the match up from such a state ({"info": true} shows "resumed").
@@ -35,6 +39,7 @@ import base64, json, os, socket, sys, threading, time
 lock = threading.RLock()
 matches = {}
 history = {}  # conn -> {"joins": [slot...], "leaves": [reason...], "inputs": [seq...]}
+voice_log = {}  # match -> the speech ops it got from Llamble
 
 
 def out(o):
@@ -205,7 +210,9 @@ def handle(r):
         c = r["conn"]; d = r.get("d") or {}; slot = m["conns"].get(c)
         if d.get("crash"):
             log("boom"); sys.stderr.flush(); os._exit(3)
-        if d.get("ask") == "events":
+        if d.get("ask") == "voice":
+            out({"event": "msg", "match": mid, "to": c, "d": {"voice": voice_log.get(mid, [])}})
+        elif d.get("ask") == "events":
             out({"event": "msg", "match": mid, "to": c, "d": {"events": h(c)["events"], "count": h(c)["count"], "lastd": h(c)["lastd"],
                                                                 "bin": h(c)["bin"], "bin_events": h(c)["bin_events"]}})
         elif "ask" in d:
@@ -250,6 +257,8 @@ def handle(r):
             out({"event": "error", "match": mid, "conn": c, "code": "nope", "message": "Not now"})
         if "echo" in d:
             out({"event": "msg", "match": mid, "to": "all", "d": {"echo": d["echo"], "from_slot": slot}})
+        for e in d.get("speech") or []:
+            out(dict(e, match=mid))
         if "voice" in d:
             # team voice: a player is out ({"slot", "state"}), or everyone is back ({"state": "alive"})
             out(dict({"event": "voice_state", "match": mid}, **d["voice"]))
@@ -272,6 +281,9 @@ def handle(r):
         if m is not None:
             m["rates"].append({"tick_hz": r.get("tick_hz"), "snap_hz": r.get("snap_hz"), "input_hz": r.get("input_hz")})
         out({"id": rid, "ok": True})
+    elif op in ("voice_ready", "voice_failed", "voice_status"):
+        # speech answers: one-way, no reply
+        voice_log.setdefault(mid, []).append(r)
     elif op == "close":
         matches.pop(mid, None)
         out({"id": rid, "ok": True})

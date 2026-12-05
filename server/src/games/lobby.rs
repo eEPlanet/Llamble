@@ -2668,6 +2668,13 @@ async fn hosting_tick(state: &Shared, l: &mut Lobby) {
     }
 }
 
+/// The server (guild) a match's lobby belongs to, if any (speech: a server may turn game
+/// voices off).
+pub async fn match_guild(mid: &str) -> Option<String> {
+    let g = G.lock().await;
+    g.lobbies.values().find(|l| l.table.as_deref() == Some(mid)).and_then(|l| l.origin.guild.clone())
+}
+
 /// Something from a real-time game's server for its lobby.
 pub async fn rt_event(state: &Shared, ev: rt::Ev) {
     let mid = match &ev {

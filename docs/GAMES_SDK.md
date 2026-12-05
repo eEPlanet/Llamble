@@ -181,6 +181,13 @@ Games whose server normally runs on the instance (a referee or a real-time game 
 - Instance-run games are unchanged: everyone connects to the instance.
 - Launch tickets aren't built yet; `hostlink::launch_ticket` and the app's `checkTicket` are where they go.
 
+### 6.6 Speech: games asking Llamble to talk (Dec 4, built)
+Llamble has one speech engine for everything that talks (`server/src/tts/`): Ming-3.0-tts-0.5B is the main voice (the Rust port `ming-tts-wgpu` in `worker` mode, built into the image from a pinned commit; the model downloads when an admin turns generated voices on), and Kokoro stays as the optional light voice. A game server asks for lines with events on its stdout (`voice_style`, `say`, `play`, `cancel`) and hears `voice_ready`, `voice_failed` and `voice_status` back; players get the clips with the game's other real-time messages (`voice_clip`, `voice_play`, `voice_stop`), so web players hear them too. The SDK's `docs/SPEECH_PROTOCOL.md` is the reference.
+- **One queue, four classes:** game lines due now, Llamble's live answers ("Hey Llamble"), game lines made ahead, then background work (voicemail greetings, "Hear it"). The admin picks games first or Llamble first, and the most of the engine games may use while Llamble waits (Settings → AI Model → Generated voices). Matches share fairly (the one that used the engine least goes next).
+- **Speed is measured on every line** (real-time factor). When Ming can't keep up, Llamble's own answers use Kokoro (or text) and say so, and games get `voice_status` with `fast: false` (or `available: false, reason: "busy"`) so they plan fewer lines or show captions. It recovers by itself.
+- **Per match:** clips are cached (the same voice and words again is instant), and the admin's limits apply (lines a minute, characters a line, engine seconds, clips per player). Lines kids will hear are checked; a server's managers can turn game voices off there (Server Settings → AI Bot); each person has a "Game voices" volume (0: captions only).
+- API: `GET/PUT /api/admin/voices`, `POST /api/admin/voices/live-test`, `GET/POST /api/voices/presets`, `DELETE /api/voices/presets/{id}`, `POST /api/voices/hear`, `GET/PUT /api/guilds/{gid}/game-voices`, `GET/PUT /api/users/@me/game-voices`.
+
 ## 7. Kids and guardians
 
 The app enforces all of this. Games can't get around it.

@@ -200,13 +200,16 @@ pub fn ensure_models(state: Shared) {
     tokio::spawn(async move {
         let _g = DOWNLOAD.lock().await;
         let s = load_settings(&state).await;
-        if !s.enabled {
+        // Kokoro is the light voice: for Voice AI, and for the speech engine when it's wanted
+        let t = crate::tts::settings();
+        let kokoro = t.kokoro && (s.enabled || t.enabled);
+        if !s.enabled && !kokoro {
             refresh_status(&state).await;
             return;
         }
         let jobs = [
-            (!stt_ready(&state, &s.stt)).then(|| format!("asr-models/sherpa-onnx-whisper-{}.tar.bz2", stt_name(&s.stt))),
-            (!tts_ready(&state)).then(|| format!("tts-models/{TTS_MODEL}.tar.bz2")),
+            (s.enabled && !stt_ready(&state, &s.stt)).then(|| format!("asr-models/sherpa-onnx-whisper-{}.tar.bz2", stt_name(&s.stt))),
+            (kokoro && !tts_ready(&state)).then(|| format!("tts-models/{TTS_MODEL}.tar.bz2")),
         ];
         for job in jobs.into_iter().flatten() {
             // GitHub's download servers sometimes answer 502/503/504 for a while: try a few times
@@ -710,10 +713,14 @@ fn speakable(t: &str) -> String {
 }
 
 /// Speak to everyone in the call. Returns how long the speech lasts (ms).
+///
+/// The speech engine (tts) says it with Ming when it can keep up; when it's busy with games
+/// or slow it falls back to Kokoro, else text only, and `note` says so.
 async fn say(state: &Shared, ch: &Channel, s: &VoiceAiSettings, text: &str, asked_by: &str) -> i64 {
     let mut dur = (text.len() as i64) * 60; // reading time if there's no audio
-    let audio = match speak(state, &speakable(text), s.voice, s.speed).await {
-        Ok(w) => {
+    let live = crate::tts::speak_live(state, &speakable(text), s.voice, s.speed).await;
+    let audio = match live.wav {
+        Some(w) => {
             dur = wav_ms(&w);
             SPEAKING.insert(ch.id.clone(), (now_ms() + dur + 1500, text.to_string()));
             let id = new_id();
@@ -721,23 +728,22 @@ async fn say(state: &Shared, ch: &Channel, s: &VoiceAiSettings, text: &str, aske
             AUDIO.retain(|_, v| v.1 > now_ms());
             Some(format!("/api/voice-ai/audio/{id}"))
         }
-        Err(e) => {
-            tracing::info!("voice: speaking failed ({e:#}); sending text only");
+        None => {
+            tracing::info!("voice: no speech for this answer; sending text only");
             None
         }
     };
-    state.hub.send_users(&listeners(state, &ch.id), "BOT_SPEAK", &json!({ "channel_id": ch.id, "text": text, "audio_url": audio, "asked_by": asked_by }));
+    state.hub.send_users(
+        &listeners(state, &ch.id),
+        "BOT_SPEAK",
+        &json!({ "channel_id": ch.id, "text": text, "audio_url": audio, "asked_by": asked_by, "voice": live.engine, "note": live.note }),
+    );
     dur
 }
 
 /// Length of a 16-bit PCM WAV in ms.
 fn wav_ms(w: &[u8]) -> i64 {
-    if w.len() < 44 {
-        return 0;
-    }
-    let rate = u32::from_le_bytes([w[24], w[25], w[26], w[27]]).max(1) as i64;
-    let ch = u16::from_le_bytes([w[22], w[23]]).max(1) as i64;
-    ((w.len() as i64 - 44) / 2 / ch) * 1000 / rate
+    crate::tts::audio::wav_ms(w)
 }
 
 async fn answer(state: &Shared, ch: &Channel, s: &VoiceAiSettings, uid: &str, name: &str, question: &str) -> anyhow::Result<()> {
@@ -860,7 +866,13 @@ pub async fn preview(State(state): State<Shared>, auth: AuthUser, Json(req): Jso
     }
     let s = load_settings(&state).await;
     let text: String = req.text.unwrap_or_else(|| format!("Hi! I'm {}. Just say hey {} when you want me.", state.s().bot_name, state.s().bot_name)).chars().take(400).collect();
-    let w = speak(&state, &text, req.voice.unwrap_or(s.voice), req.speed.unwrap_or(s.speed)).await.map_err(|e| AppError::bad(e.to_string()))?;
+    let (voice, speed) = (req.voice.unwrap_or(s.voice), req.speed.unwrap_or(s.speed));
+    // what "Hey Llamble" will sound like: Ming when it's the main voice, else Kokoro
+    let w = if crate::tts::engine_now(&state) == "ming" {
+        crate::tts::speak_bg(&state, &text, voice, speed, crate::tts::sched::Class::Background, Duration::from_secs(120)).await.map(|c| c.wav).map_err(|e| AppError::bad(format!("couldn't make it ({e})")))?
+    } else {
+        speak(&state, &text, voice, speed).await.map_err(|e| AppError::bad(e.to_string()))?
+    };
     Ok(([("content-type", "audio/wav")], w).into_response())
 }
 

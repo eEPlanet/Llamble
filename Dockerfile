@@ -1,4 +1,5 @@
 # Llamble server image: Rust API + web client + bundled llama.cpp (llama-server) + LiveKit (voice) + ffmpeg
+# + speech (sherpa-onnx for Whisper and Kokoro, ming-tts-wgpu for Ming)
 # The same image also runs as a relay on a VPS: `llamble-server relay`
 FROM node:22-trixie-slim AS web
 ARG LLAMBLE_VERSION=0.0.0
@@ -35,6 +36,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && mv /tmp/sherpa-onnx-v${SHERPA_VERSION}-linux-x64-shared/lib /opt/sherpa/lib \
     && mv /tmp/sherpa-onnx-v${SHERPA_VERSION}-linux-x64-shared/bin/sherpa-onnx-offline /tmp/sherpa-onnx-v${SHERPA_VERSION}-linux-x64-shared/bin/sherpa-onnx-offline-tts /opt/sherpa/bin/
 
+# Ming-3.0-tts (the Rust port, MIT): the speech engine's main voice. Built from a pinned
+# commit; it runs on Vulkan (the NAS's graphics or a card, if the container is given /dev/dri)
+# or on the CPU. The model (~3 GB) downloads when an admin turns generated voices on.
+FROM rust:1-trixie AS ming
+ARG MING_COMMIT=976e3b0966b85fc9841846d466f56f7edb2c8107
+RUN git clone https://github.com/eclipse005/ming-3.0-tts-wgpu /ming && cd /ming && git checkout "$MING_COMMIT"
+RUN cd /ming && cargo build --release --locked --bin ming-tts-wgpu \
+    && mkdir -p /opt/ming && cp target/release/ming-tts-wgpu /opt/ming/ && cp -a tn_data /opt/ming/tn_data
+
 # stable-diffusion.cpp: pictures (FLUX.2 klein / Z-Image) on the NAS when no GPU is lent.
 # Vulkan uses the NAS's built-in graphics if the container is given /dev/dri; else the CPU.
 FROM ubuntu:26.04 AS sdcpp
@@ -57,6 +67,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 COPY --from=llama /app /opt/llama
 COPY --from=livekit /livekit-server /opt/livekit/livekit-server
 COPY --from=sherpa /opt/sherpa /opt/sherpa
+COPY --from=ming /opt/ming /opt/ming
 COPY --from=sdcpp /opt/sd /opt/sd
 COPY --from=sdcpp /opt/sd-check /usr/local/bin/llamble-sd-check
 COPY --from=server /src/target/release/llamble-server /usr/local/bin/llamble-server
@@ -69,6 +80,7 @@ ENV LD_LIBRARY_PATH=/opt/llama:/opt/sherpa/lib \
 # fail the image build if llama-server can't run here (missing libs etc.)
 RUN /opt/llama/llama-server --version && /opt/livekit/livekit-server --version \
     && ! ldd /opt/sherpa/bin/sherpa-onnx-offline /opt/sherpa/bin/sherpa-onnx-offline-tts | grep -q "not found" \
+    && ! ldd /opt/ming/ming-tts-wgpu | grep -q "not found" && /opt/ming/ming-tts-wgpu --help >/dev/null \
     && ! ldd /opt/sd/sd-cli | grep -q "not found" \
     && LD_LIBRARY_PATH=/opt/sd:$LD_LIBRARY_PATH llamble-sd-check /opt/sd
 # Run as TrueNAS's "apps" user (568). The data dir is pre-owned by it, so a fresh

@@ -1260,6 +1260,8 @@ pub async fn create_from(p: &Arc<Proc>, mid: &str, conf: &Conf, game: &str, opti
         forget(mid);
         return Err((resp["error"]["code"].as_str().unwrap_or("server").to_string(), resp["error"]["message"].as_str().unwrap_or("The game couldn't start").to_string()));
     }
+    // speech for this match (it hears voice_status now)
+    crate::tts::games::opened(mid, &p.package, &p.version);
     Ok(())
 }
 
@@ -1297,6 +1299,7 @@ pub fn exists(mid: &str) -> bool {
 /// Out of the tables (no message to the process).
 fn forget(mid: &str) -> Option<u64> {
     let (_, m) = MATCHES.remove(mid)?;
+    crate::tts::games::closed(mid);
     for u in m.by_user.keys() {
         USER_MATCH.remove_if(u, |_, v| v == mid);
     }
@@ -1527,6 +1530,44 @@ pub async fn handoff_state(mid: &str) -> Option<Value> {
     cp
 }
 
+// ---------------------------------------------------------------- speech (tts/games.rs)
+
+/// Someone a speech line goes to.
+pub struct VoiceTarget {
+    pub conn: String,
+    pub user: String,
+    pub spectator: bool,
+}
+
+/// The live conns a `to` names (the same targets as snaps and messages).
+pub fn voice_targets(mid: &str, to: &Value) -> Vec<VoiceTarget> {
+    let Some(m) = MATCHES.get(mid) else { return vec![] };
+    let mut seen = HashSet::new();
+    targets(&m, to)
+        .into_iter()
+        .filter(|c| seen.insert(c.clone()))
+        .filter_map(|c| m.conns.get(&c).filter(|x| x.live).map(|x| VoiceTarget { conn: c.clone(), user: x.user.clone(), spectator: x.slot.is_none() }))
+        .collect()
+}
+
+/// A one-way line to the match's game server (voice_ready, voice_failed, voice_status).
+pub fn to_server(mid: &str, v: Value) {
+    let Some(n) = MATCHES.get(mid).map(|m| m.proc) else { return };
+    if let Some(p) = PROCS.get(&n) {
+        p.oneway(&v);
+    }
+}
+
+/// The spectator delay (ms).
+pub fn spectator_delay_ms(mid: &str) -> i64 {
+    MATCHES.get(mid).map(|m| m.delay_ms).unwrap_or(0)
+}
+
+/// A message to a member's game (GAME_RT).
+pub fn send_member(state: &Shared, uid: &str, package: &str, msg: &Value) {
+    send_rt(state, uid, package, msg);
+}
+
 // ---------------------------------------------------------------- server -> players
 
 fn send_rt(state: &Shared, uid: &str, package: &str, msg: &Value) {
@@ -1675,6 +1716,10 @@ fn on_event(state: &Shared, p: &Arc<Proc>, v: &Value) {
             if let Some(mut m) = MATCHES.get_mut(&mid) {
                 m.checkpoint = Some(v["state"].clone());
             }
+        }
+        "voice_style" | "say" | "play" | "cancel" => {
+            // speech: Llamble's voice engine makes the lines (tts/games.rs)
+            crate::tts::games::event(&mid, v);
         }
         "voice_state" => {
             // a player is out (dead) or back in (alive); no slot: everyone (a new round)
