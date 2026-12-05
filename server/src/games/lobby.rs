@@ -297,8 +297,12 @@ struct Lobby {
     match_due: Option<i64>,
     /// a real-time game (dedicated server): its settings. The match id is `table`.
     rt: Option<rt::Conf>,
-    /// this lobby keeps the game's server warm (warm: on_lobby)
+    /// this lobby keeps the game's server warm (warm: on_lobby, or speech in the lobby)
     held: bool,
+    /// the game makes speech while the lobby waits (manifest `speech.lobby`, no pre-game world)
+    speech_lobby: bool,
+    /// the id the next match will have: its game server gets `voice_lobby` with it now
+    speech_pre: Option<String>,
     /// moments the game server pointed out (for the spectator feed), newest last
     highlights: Vec<Value>,
     /// people told they're playing this match (start with their slot)
@@ -841,6 +845,7 @@ async fn manifest(state: &Shared, l: &Lobby) -> Value {
 async fn push_lobby(state: &Shared, l: &mut Lobby) {
     push_only(state, l).await;
     rt_sync(l);
+    speech_sync(state, l);
     links_sync(state, l);
     voice_sync(state, l);
     // a real-time game seated someone mid-match (join_in_progress): they start playing
@@ -893,6 +898,24 @@ fn rt_sync(l: &Lobby) {
         })
         .collect();
     rt::sync(t, delay, &want, l.state != "playing" && !c.lobby_world);
+}
+
+/// Speech while the lobby waits (manifest `speech.lobby`): the game server gets `voice_lobby`
+/// with the id the next match will have and who's here, again whenever that changes, so it
+/// can make lines ahead (players' names). Start creates the match with that id.
+fn speech_sync(state: &Shared, l: &mut Lobby) {
+    if !l.speech_lobby || l.hosted.is_some() {
+        if let Some(m) = l.speech_pre.take() {
+            rt::pre_close(&m);
+        }
+        return;
+    }
+    if l.state == "playing" {
+        return;
+    }
+    let mid = l.speech_pre.get_or_insert_with(new_id).clone();
+    let players: Vec<Value> = l.members.iter().filter(|m| m.human()).map(|m| json!({ "name": m.name, "slot": if m.spectator { None } else { m.slot } })).collect();
+    rt::pre_sync(state, &mid, &l.package, &l.version, &l.game, &l.id, l.origin.guild.clone(), json!(players));
 }
 
 /// A player-hosted real-time match: each conn is offered a direct link to the host, or told
@@ -1759,6 +1782,10 @@ async fn remove_member(state: &Shared, g: &mut Games, uid: &str, reason: Option<
             }
         }
         end_hosted(&mut l);
+        if let Some(m) = l.speech_pre.take() {
+            rt::pre_close(&m);
+        }
+        crate::tts::games::lobby_closed(&l.id);
         if l.held {
             rt::unhold(&l.package, &l.version);
         }
@@ -2296,9 +2323,14 @@ async fn start_rt(state: &Shared, l: &mut Lobby, m: &Value, c: &rt::Conf) -> Cal
         let p = match l.hosted.as_ref().and_then(|h| h.proc) {
             // on the host's PC
             Some(n) => rt::proc_of(n).ok_or(err("host", "The host's game server stopped"))?,
-            None => rt::proc_for(state, &l.package, &l.version, true).await?,
+            None => match l.speech_pre.as_deref().and_then(rt::pre_proc) {
+                // the server that made the lobby's lines
+                Some(p) => p,
+                None => rt::proc_for(state, &l.package, &l.version, true).await?,
+            },
         };
-        let mid = new_id();
+        // the lobby's speech id (lines made while it waited are there), else a new one
+        let mid = l.speech_pre.take().unwrap_or_else(new_id);
         let phase = if c.lobby_world { Some("lobby") } else { None };
         rt::create(&p, &mid, c, &l.game, referee_options(&l.options), rt_settings(l), slots.clone(), phase, teams.clone()).await?;
         l.table = Some(mid.clone());
@@ -2668,11 +2700,11 @@ async fn hosting_tick(state: &Shared, l: &mut Lobby) {
     }
 }
 
-/// The server (guild) a match's lobby belongs to, if any (speech: a server may turn game
-/// voices off).
-pub async fn match_guild(mid: &str) -> Option<String> {
+/// The lobby a match (or a lobby's speech before its match) belongs to, and its server
+/// (guild), if any (speech: a server may turn game voices off; a lobby's clips carry on).
+pub async fn match_lobby(mid: &str) -> Option<(String, Option<String>)> {
     let g = G.lock().await;
-    g.lobbies.values().find(|l| l.table.as_deref() == Some(mid)).and_then(|l| l.origin.guild.clone())
+    g.lobbies.values().find(|l| l.table.as_deref() == Some(mid) || l.speech_pre.as_deref() == Some(mid)).map(|l| (l.id.clone(), l.origin.guild.clone()))
 }
 
 /// Something from a real-time game's server for its lobby.
@@ -3080,8 +3112,10 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
                 return Err(err("server_off", "This game's server is stopped. An admin can turn it back on in Settings → Games."));
             }
             // nothing warms up here when games are hosted by players
-            let held = local_ok && rtc.as_ref().map(|c| c.warm_on_lobby).unwrap_or(false);
             let world = local_ok && rtc.as_ref().map(|c| c.lobby_world).unwrap_or(false);
+            // speech while the lobby waits (a pre-game world is a match already)
+            let speech_lobby = local_ok && rtc.is_some() && !world && m["speech"]["lobby"].as_bool() == Some(true);
+            let held = local_ok && rtc.as_ref().map(|c| c.warm_on_lobby).unwrap_or(false) || speech_lobby;
             // hidden (not listed) only on the host's own copy: a lobby on this Llamble's seats
             // shows in lists so others know it's there
             let hidden = hidden && seat.starts_with("personal");
@@ -3090,7 +3124,7 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
                 members: vec![Member { user: uid.to_string(), name: name.clone(), slot: Some(0), spectator: false, ready: true, bot: None, seat: Some(seat), waiting: false, offline_since: None, joined: now_ms(), watch: json!("public"), kick_votes: HashSet::new(), sit_out: false, moved: move_voice, listen_team: None }],
                 invited: HashSet::new(), state: "open".into(), table: None, session_n: 0, v: 0, origin, room_sig: String::new(), delayed: vec![], to_act: vec![], bot_due: None,
                 status: Value::Null, queue: vec![], rotation: "hold".into(), tournament: None, round: vec![], match_due: None,
-                rt: rtc, held, highlights: vec![], seated: HashSet::new(),
+                rt: rtc, held, speech_lobby, speech_pre: None, highlights: vec![], seated: HashSet::new(),
                 teams: team_conf(&m, &game), team_names: HashMap::new(), blobs: vec![], standings: Value::Null, flagged: HashMap::new(),
                 voice: voice::conf_of(&m, &game),
                 dead: HashSet::new(),
@@ -4166,6 +4200,10 @@ pub async fn close_package(state: &Shared, package: &str) {
             if l.held {
                 rt::unhold(&l.package, &l.version);
             }
+            if let Some(m) = &l.speech_pre {
+                rt::pre_close(m);
+            }
+            crate::tts::games::lobby_closed(&l.id);
             if let Some(t) = &l.table {
                 blobs::drop_session(state, t).await;
             }
@@ -4396,6 +4434,9 @@ async fn move_lobby(state: &Shared, l: &mut Lobby, version: &str, old_running: b
         l.blobs.clear();
     }
     end_hosted(l);
+    if let Some(m) = l.speech_pre.take() {
+        rt::pre_close(&m);
+    }
     if l.held {
         rt::unhold(&l.package, &l.version);
         rt::hold(state, &l.package, version);

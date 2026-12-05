@@ -28,8 +28,10 @@
 # {"ask": "events"} the one-shot events, the input count and the last d per stream.
 #
 # Speech (SPEECH_PROTOCOL.md): {"speech": [events]} sends each one for the match (voice_style,
-# say, play, cancel; "match" filled in); {"ask": "voice"} answers with every voice_ready,
-# voice_failed and voice_status the match got.
+# say, say_many, play, cancel, voice_progress_ask, media_play, media_stop; "match" filled in);
+# {"ask": "voice"} answers with every voice_ready, voice_failed, voice_status, voice_progress
+# and voice_lobby the match got. In a lobby (voice_lobby, before the match), it makes each
+# player's name ahead: line "name-<name>", "<name> is here!".
 #
 # Player-hosted (handing a match to a new host): {"checkpoint": true} sends a checkpoint event
 # with the match's state (dots, steps, tick); `handoff` answers with the same state; `create`
@@ -40,6 +42,7 @@ lock = threading.RLock()
 matches = {}
 history = {}  # conn -> {"joins": [slot...], "leaves": [reason...], "inputs": [seq...]}
 voice_log = {}  # match -> the speech ops it got from Llamble
+named = {}  # match -> names said in its lobby
 
 
 def out(o):
@@ -281,9 +284,18 @@ def handle(r):
         if m is not None:
             m["rates"].append({"tick_hz": r.get("tick_hz"), "snap_hz": r.get("snap_hz"), "input_hz": r.get("input_hz")})
         out({"id": rid, "ok": True})
-    elif op in ("voice_ready", "voice_failed", "voice_status"):
+    elif op in ("voice_ready", "voice_failed", "voice_status", "voice_progress"):
         # speech answers: one-way, no reply
         voice_log.setdefault(mid, []).append(r)
+    elif op == "voice_lobby":
+        # the lobby is waiting: say the players' names ahead, for the match that will have this id
+        voice_log.setdefault(mid, []).append(r)
+        if not r.get("closed"):
+            for p in r.get("players") or []:
+                n = p.get("name")
+                if n and n not in named.setdefault(mid, set()):
+                    named[mid].add(n)
+                    out({"event": "say", "match": mid, "line": "name-" + n, "text": n + " is here!", "priority": "ahead"})
     elif op == "close":
         matches.pop(mid, None)
         out({"id": rid, "ok": True})

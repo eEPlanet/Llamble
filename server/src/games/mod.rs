@@ -434,6 +434,11 @@ pub async fn install_bytes(state: &Shared, by: &str, body: &[u8]) -> ApiResult<V
     // a game updated by hand (a file): what the store says about it is checked again later
     let _ = sqlx::query("UPDATE game_store_info SET status = '' WHERE package = ? AND version = ?").bind(&id).bind(&version).execute(&state.db).await;
     announce(&state).await;
+    // speech: its other versions' shared voice lines go; its warm-up lines are made when idle
+    {
+        let (st, pkg) = (state.clone(), id.clone());
+        tokio::spawn(async move { crate::tts::warm::package_changed(&st, &pkg).await });
+    }
     Ok(json!({ "id": id, "version": version, "name": m["name"], "publisher": publisher, "addon_for": if licenses::is_addon(&m) { m["for"].clone() } else { Value::Null } }))
 }
 
@@ -448,6 +453,7 @@ pub async fn uninstall(State(state): State<Shared>, auth: AuthUser, Path(id): Pa
     lobby::close_package(&state, &id).await;
     rt::stop_package(&id);
     MANIFESTS.clear();
+    crate::tts::warm::package_removed(&id).await;
     for v in versions {
         referee::stop(&id, &v);
         let _ = tokio::fs::remove_dir_all(package_dir(&state, &id, &v)).await;
@@ -707,29 +713,46 @@ async fn file_response(file: PathBuf) -> Response {
 }
 
 /// Pictures a package's manifest points at (achievement pictures, store art in "media"), for
-/// Llamble's own screens: only image files the manifest names, from the active version.
+/// Llamble's own screens: only image files the manifest names, from the active version. Also
+/// the game's own audio and video clips its manifest names in `speech.media` (filler a game
+/// server plays for everyone with `media_play`, SPEECH_PROTOCOL.md).
 pub async fn media(State(state): State<Shared>, _auth: AuthUser, Path((package, path)): Path<(String, String)>) -> Response {
     let bad = || (StatusCode::NOT_FOUND, "not found").into_response();
     if path.contains("..") || path.starts_with('/') || path.contains('\\') {
         return bad();
     }
     let Some((version, m)) = active(&state, &package).await else { return bad() };
-    if !media_paths(&m).iter().any(|p| p == &path) {
+    let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    let (ct, max) = if media_paths(&m).iter().any(|p| p == &path) {
+        let ct = match ext.as_str() {
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "webp" => "image/webp",
+            "gif" => "image/gif",
+            "svg" => "image/svg+xml",
+            _ => return bad(),
+        };
+        (ct, 8 * 1024 * 1024)
+    } else if speech_media(&m).iter().any(|p| p == &path) {
+        let ct = match ext.as_str() {
+            "ogg" | "oga" => "audio/ogg",
+            "wav" => "audio/wav",
+            "mp3" => "audio/mpeg",
+            "ogv" => "video/ogg",
+            "webm" => "video/webm",
+            "mp4" => "video/mp4",
+            _ => return bad(),
+        };
+        (ct, 32 * 1024 * 1024)
+    } else {
         return bad();
-    }
-    let ct = match path.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "webp" => "image/webp",
-        "gif" => "image/gif",
-        "svg" => "image/svg+xml",
-        _ => return bad(),
     };
     let file = package_dir(&state, &package, &version).join("files").join(&path);
-    let Ok(bytes) = tokio::fs::read(&file).await else { return bad() };
-    if bytes.len() > 8 * 1024 * 1024 {
-        return bad();
+    match tokio::fs::metadata(&file).await {
+        Ok(md) if md.len() <= max => {}
+        _ => return bad(),
     }
+    let Ok(bytes) = tokio::fs::read(&file).await else { return bad() };
     let mut r = Response::new(Body::from(bytes));
     let h = r.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(ct));
@@ -761,6 +784,13 @@ pub fn media_paths(m: &Value) -> Vec<String> {
         }
     }
     out
+}
+
+/// The game's own audio and video clips (manifest `speech.media`): a game server may play them
+/// for everyone (`media_play`), and Llamble serves them from the media route.
+pub fn speech_media(m: &Value) -> Vec<String> {
+    let ok = |p: &str| !p.is_empty() && !p.contains("..") && !p.starts_with('/') && !p.contains('\\');
+    m["speech"]["media"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).map(|s| s.trim_start_matches("./").to_string()).filter(|s| ok(s)).take(256).collect()
 }
 
 fn subtle_eq(a: &[u8], b: &[u8]) -> bool {

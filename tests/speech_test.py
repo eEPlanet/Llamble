@@ -7,7 +7,11 @@
 # (length, lines per minute, budget), the kid check, a player's "Game voices" volume, live
 # "Hey Llamble" speech falling back to Kokoro or text when the engine is slow (and recovering),
 # presets (kid-safe only for kids, cloning needs it on and a permission), "Hear it", and
-# voicemail greetings in Ming's voice.
+# voicemail greetings in Ming's voice. Then (a second game, sp.quiz): warm-up of the game's fixed
+# lines only when the engine is idle (and picking up where it paused), lines made in the lobby
+# (voice_lobby) carried into the match, say_many, need_by_ms ordering, voice_progress (asked and
+# pushed), the shared cache across matches (and cleared on update and removal), and media_play
+# only for clips the manifest names.
 # Needs LLAMBLE_MING_BIN=tests/fake_ming.py, FAKE_MING_RTF_FILE=/tmp/fake_ming_rtf,
 # FAKE_MING_LOG=/tmp/fake_ming.log, FAKE_MING_NO_GPU=1, LLAMBLE_TTS_RECOVER_MS=1500,
 # LLAMBLE_HF_ENDPOINT=http://127.0.0.1:8097 (mock_hf.py), LLAMBLE_VOICE_MODELS_URL=http://127.0.0.1:8094,
@@ -77,8 +81,9 @@ def until(pred, what, timeout=10):
     raise AssertionError("timed out waiting for " + what)
 
 class Ear:
-    def __init__(self, t):
+    def __init__(self, t, pkg=PKG):
         self.ev = []
+        self.pkg = pkg
         self.ws = create_connection(B.replace("http", "ws") + "/api/gateway?access_token=" + t)
         self.ws.recv()
         threading.Thread(target=self.loop, daemon=True).start()
@@ -90,7 +95,7 @@ class Ear:
                 m = json.loads(raw)
             except Exception:
                 return
-            if m.get("t") in ("GAME", "GAME_RT"):
+            if m.get("t") in ("GAME", "GAME_RT") and m["d"].get("package") == self.pkg:
                 self.ev.append(m)
     def game(self):
         return [e["d"]["msg"] for e in list(self.ev) if e["t"] == "GAME"]
@@ -106,10 +111,10 @@ class Ear:
     def clips(self, line):
         return [m for m in self.rt() if m.get("op") in ("voice_clip", "voice_play", "voice_stop") and m.get("line") == line]
     def send(self, msg):
-        self.ws.send(json.dumps({"op": "game_rt", "package": PKG, "msg": msg}))
+        self.ws.send(json.dumps({"op": "game_rt", "package": self.pkg, "msg": msg}))
 
-def call(t, msg):
-    return ok(requests.post(B + "/api/games/call", headers=H(t), json={"package": PKG, "msg": msg}))
+def call(t, msg, pkg=PKG):
+    return ok(requests.post(B + "/api/games/call", headers=H(t), json={"package": pkg, "msg": msg}))
 
 ew, ex, ek = Ear(W), Ear(X), Ear(K)
 assert call(W, {"op": "host", "game": "race", "origin": {"guild": gid}, "join": "open"})["ok"]
@@ -143,6 +148,9 @@ def ming_log():
     return [json.loads(l) for l in open(MLOG) if l.startswith("{")]
 def admin(**kw):
     return ok(requests.put(B + "/api/admin/voices", headers=H(A), json=kw))
+
+# warm-up waits for the second game's part (it would make lines whenever the engine is idle)
+assert admin(warm_up=False)["settings"]["warm_up"] is False
 
 # ---- no voice installed: the game hears so at the start, and a line due now shows as words
 st = got(lambda v: v["op"] == "voice_status", "first voice_status")
@@ -331,4 +339,181 @@ ok(requests.delete(B + "/api/voices/presets/" + mine["preset"]["id"], headers=H(
 g = ok(requests.get(f"{B}/api/users/{WID}/greeting", headers=H(A)))
 assert g["kind"] == "default" and g["file_id"], g
 assert ming_log()[-1]["task"] == "IP" and ming_log()[-1]["text"].startswith("wren can't answer")
+
+# ======== a second game: warm-up, lobby time, batches, need_by, progress, shared, media
+Q = "sp.quiz"
+WARM = [{"line": f"q{i}", "text": f"Question {i}. Which planet is number {i} from the sun?", "style": "host"} for i in range(1, 7)]
+def quiz(version):
+    m = dict(manifest, id=Q, name="Quiz Night", version=version,
+             games=[{"id": "quiz", "name": "Quiz", "slots": {"min": 1, "max": 4}, "kids_ok": True, "server": "dedicated"}],
+             voices=[{"id": "quizhost", "name": "Quiz host", "mode": "description", "description": "A bright game show host."}],
+             speech={"lobby": True, "warm": "speech/warm.json", "media": ["filler/sponsor1.ogg", "./filler/sponsor.webm"]})
+    files = dict(FILES)
+    files["speech/warm.json"] = json.dumps({"styles": {"host": "quizhost"}, "lines": WARM + [{"line": "bad", "text": "x", "style": "nope"}]}).encode()
+    files["filler/sponsor1.ogg"] = b"OggS" + b"\0" * 100
+    files["filler/secret.ogg"] = b"OggS" + b"\0" * 50
+    return fake_store.signed_package(m, files)
+open(RTF, "w").write("0.05")
+ok(requests.post(B + "/api/games/packages", headers=H(A), data=quiz("1.0.0")))
+def warm():
+    return next((w for w in ok(requests.get(B + "/api/admin/voices", headers=H(A)))["status"]["warm"] if w["package"] == Q), None)
+w = until(warm, "warm entry")
+assert w["total"] == 6 and w["done"] == 0 and w["skipped"] == 1 and w["state"] == "off" and w["name"] == "Quiz Night", w
+time.sleep(1.5)
+assert warm()["done"] == 0, "warm-up off: nothing made"
+
+# ---- lobby time: the game server hears voice_lobby with the next match's id and makes names
+qw, qx = Ear(W, Q), Ear(X, Q)
+assert call(W, {"op": "host", "game": "quiz", "origin": {"guild": gid}, "join": "open"}, Q)["ok"]
+QL = qw.wait(lambda m: m["op"] == "lobby" and m["lobby"]["members"], "quiz lobby", rt=False)["lobby"]["id"]
+assert call(X, {"op": "join", "id": QL}, Q)["ok"]
+until(lambda: len([l for l in ming_log() if l["text"] in ("wren is here!", "xena is here!")]) == 2, "names made in the lobby")
+call(X, {"op": "ready", "on": True}, Q)
+assert call(W, {"op": "start"}, Q)["ok"]
+S2 = qw.wait(lambda m: m["op"] == "start", "quiz start", rt=False)["session"]
+qw.wait(lambda m: m["op"] == "rt_snap", "quiz snap"); qx.wait(lambda m: m["op"] == "rt_snap", "quiz snap x")
+def qask(d, pred, what):
+    before = len([m for m in qw.rt() if m["op"] == "rt_msg" and pred(m["d"])])
+    qw.send({"op": "rt_send", "session": S2, "d": d})
+    end = time.time() + 10
+    while time.time() < end:
+        hits = [m for m in qw.rt() if m["op"] == "rt_msg" and pred(m["d"])]
+        if len(hits) > before: return hits[-1]["d"]
+        time.sleep(0.03)
+    raise AssertionError("timed out waiting for " + what)
+def qvoice():
+    return qask({"ask": "voice"}, lambda d: "voice" in d, "quiz voice log")["voice"]
+def qspeech(*events):
+    qw.send({"op": "rt_send", "session": S2, "d": {"speech": list(events)}})
+def qgot(pred, what, timeout=15, after=0):
+    return until(lambda: next((v for v in qvoice()[after:] if pred(v)), None), what, timeout)
+lob = [v for v in qvoice() if v["op"] == "voice_lobby"]
+assert lob and all(v["match"] == S2 for v in lob), "voice_lobby carries the id the match got"
+assert {"wren", "xena"} <= {p["name"] for p in lob[-1]["players"]}, lob[-1]
+assert lob[0]["game"] == "quiz"
+for n in ("wren", "xena"):
+    assert qgot(lambda v: v["op"] == "voice_ready" and v.get("line") == f"name-{n}", f"name-{n} ready")
+assert qgot(lambda v: v["op"] == "voice_status", "status in the lobby")["available"] is True
+# made in the lobby, played in the match: the clip itself comes with the play
+n = len(ming_log())
+qspeech({"event": "play", "line": "name-xena", "at_ms": 200})
+# (made before the match: the clip comes with the play; made as it started: kept, then voice_play)
+c = qx.wait(lambda m: m.get("line") == "name-xena" and (m.get("op") == "voice_play" or (m.get("op") == "voice_clip" and m["play"])), "lobby line played")
+assert any(m.get("data") and m["text"] == "xena is here!" for m in qx.clips("name-xena")), qx.clips("name-xena")
+assert len(ming_log()) == n, "not made again"
+
+# ---- say_many: one answer per line; past 64 lines, too_many
+qspeech({"event": "voice_style", "style": "host", "preset": "quizhost"})
+batch = [{"line": f"d{i}", "text": "Ding!", "priority": "ahead"} for i in range(66)] + [{"line": "long2", "text": "y" * 201}]
+qspeech({"event": "say_many", "lines": batch})
+qgot(lambda v: v["op"] == "voice_ready" and v.get("line") == "d63", "batch's last line")
+vs = qvoice()
+assert len({v["line"] for v in vs if v["op"] == "voice_ready" and v["line"].startswith("d")}) == 64
+assert {v["line"] for v in vs if v["op"] == "voice_failed" and v.get("reason") == "too_many"} == {"d64", "d65", "long2"}
+assert len([l for l in ming_log() if l["text"] == "Ding!"]) == 1, "the same words ride along: made once"
+
+# ---- need_by_ms: made-ahead lines in the order they're needed; a missed one still comes
+open(RTF, "w").write("0.4")
+qspeech({"event": "say", "line": "blocker", "text": "A long line that keeps the engine busy for a moment.", "priority": "ahead"})
+until(lambda: any(l["text"].startswith("A long line that keeps") for l in ming_log()), "blocker started")
+m0 = len(qvoice())
+qspeech({"event": "say_many", "lines": [
+    {"line": "na", "text": "Reveal A.", "priority": "ahead", "need_by_ms": 9000},
+    {"line": "nb", "text": "Reveal B.", "priority": "ahead"},
+    {"line": "nc", "text": "Reveal C.", "priority": "ahead", "need_by_ms": 1},
+    {"line": "nd", "text": "Reveal D.", "priority": "ahead", "need_by_ms": 5000}]})
+p = qgot(lambda v: v["op"] == "voice_progress" and "missing" not in v and v["waiting"] > 0, "progress pushed while waiting", after=m0)
+assert p["eta_ms"] > 0, p
+qspeech({"event": "voice_progress_ask", "lines": ["na", "nb", "nc", "nd", "zz"]})
+p = qgot(lambda v: v["op"] == "voice_progress" and "missing" in v, "progress asked", after=m0)
+assert p["missing"] == 1 and p["waiting"] + p["ready"] == 4 and p["warm"] == {"ready": 0, "total": 6}, p
+for l in ("na", "nb", "nc", "nd"):
+    qgot(lambda v: v["op"] == "voice_ready" and v.get("line") == l, l + " ready", 30)
+order = [l["text"] for l in ming_log() if l["text"].startswith("Reveal")]
+assert order == ["Reveal C.", "Reveal D.", "Reveal A.", "Reveal B."], order
+qgot(lambda v: v["op"] == "voice_progress" and "missing" not in v and v["waiting"] == 0, "progress: all done", after=m0)
+
+# ---- warm-up: only when nothing else waits, and it picks up where it paused
+qspeech({"event": "say_many", "lines": [{"line": f"g{i}", "text": f"Game line number {i} here.", "priority": "ahead"} for i in range(4)]})
+until(lambda: any(l["text"] == "Game line number 0 here." for l in ming_log()), "game lines started")
+admin(warm_up=True)
+for i in range(4):
+    qgot(lambda v: v["op"] == "voice_ready" and v.get("line") == f"g{i}", f"g{i}", 30)
+until(lambda: warm()["done"] >= 1, "warm-up started", 30)
+admin(warm_up=False)
+time.sleep(2.5)
+d1 = warm()["done"]
+time.sleep(2)
+assert warm()["done"] == d1 < 6 and warm()["state"] == "off", warm()
+admin(warm_up=True)
+until(lambda: warm()["done"] == 6, "warm-up finished", 60)
+assert warm()["state"] == "done"
+texts = [l["text"] for l in ming_log()]
+first_warm = min(i for i, t in enumerate(texts) if t.startswith("Question "))
+last_game = max(i for i, t in enumerate(texts) if t.startswith("Game line number"))
+assert last_game < first_warm, "warm-up waited until the game's lines were made"
+assert all(texts.count(x["text"]) == 1 for x in WARM), "resumed: none made twice"
+assert "game show host" in ming_log()[first_warm]["style"], ming_log()[first_warm]
+open(RTF, "w").write("0.05")
+# a warmed line in a match: instant, from the shared cache
+n = len(ming_log())
+qspeech({"event": "say", "line": "q3", "text": WARM[2]["text"], "style": "host", "shared": True, "priority": "ahead"})
+assert qgot(lambda v: v["op"] == "voice_ready" and v.get("line") == "q3", "warm line")["cached"] is True
+assert len(ming_log()) == n
+qspeech({"event": "voice_progress_ask"})
+assert qgot(lambda v: v["op"] == "voice_progress" and v.get("warm", {}).get("ready") == 6, "warm counts")["warm"]["total"] == 6
+
+# ---- media_play: only clips the manifest names, for everyone, timed like play
+qspeech({"event": "media_play", "path": "filler/sponsor1.ogg", "at_ms": 300}, {"event": "media_play", "path": "filler/secret.ogg"})
+mp = qx.wait(lambda m: m.get("op") == "media_play", "media_play")
+assert mp["path"] == "filler/sponsor1.ogg" and 200 <= mp["delay_ms"] <= 300 and mp["url"] == f"/api/games/media/{Q}/filler/sponsor1.ogg", mp
+assert qgot(lambda v: v["op"] == "voice_failed" and v.get("media") == "filler/secret.ogg", "unnamed clip")["reason"] == "unknown_media"
+time.sleep(0.3)
+assert [m["path"] for m in qw.rt() if m.get("op") == "media_play"] == ["filler/sponsor1.ogg"]
+r = requests.get(f"{B}/api/games/media/{Q}/filler/sponsor1.ogg", headers=H(W))
+assert r.status_code == 200 and r.headers["content-type"] == "audio/ogg" and r.content[:4] == b"OggS"
+assert requests.get(f"{B}/api/games/media/{Q}/filler/secret.ogg", headers=H(W)).status_code == 404
+assert requests.get(f"{B}/api/games/media/{Q}/speech/warm.json", headers=H(W)).status_code == 404
+qspeech({"event": "media_stop"})
+qx.wait(lambda m: m.get("op") == "media_stop", "media_stop")
+
+# ---- shared across matches: a line marked shared is there in another lobby's match
+qspeech({"event": "say", "line": "w1", "text": "Welcome to Quiz Night!", "style": "host", "shared": True},
+        {"event": "say", "line": "p1", "text": "Good luck, wren!", "style": "host"})
+assert qgot(lambda v: v["op"] == "voice_ready" and v.get("line") == "w1", "shared line")["cached"] is False
+qgot(lambda v: v["op"] == "voice_ready" and v.get("line") == "p1", "own line")
+shared_before = ok(requests.get(B + "/api/admin/voices", headers=H(A)))["status"]["shared"]
+assert shared_before["lines"] == 7 and shared_before["bytes"] > 0, shared_before
+call(W, {"op": "leave"}, Q); call(X, {"op": "leave"}, Q)
+qx2 = Ear(X, Q)
+assert call(X, {"op": "host", "game": "quiz", "origin": {"guild": gid}, "join": "open"}, Q)["ok"]
+assert call(X, {"op": "start"}, Q)["ok"]
+S3 = qx2.wait(lambda m: m["op"] == "start", "second quiz start", rt=False)["session"]
+assert S3 != S2
+qx2.wait(lambda m: m["op"] == "rt_snap", "second quiz snap")
+def x3(*events):
+    qx2.send({"op": "rt_send", "session": S3, "d": {"speech": list(events)}})
+def x3voice():
+    before = len([m for m in qx2.rt() if m["op"] == "rt_msg" and "voice" in m["d"]])
+    qx2.send({"op": "rt_send", "session": S3, "d": {"ask": "voice"}})
+    return until(lambda: (lambda h: h[-1]["d"]["voice"] if len(h) > before else None)([m for m in qx2.rt() if m["op"] == "rt_msg" and "voice" in m["d"]]), "voice log 3")
+n = len(ming_log())
+x3({"event": "voice_style", "style": "host", "preset": "quizhost"},
+   {"event": "say", "line": "w1", "text": "Welcome to Quiz Night!", "style": "host", "shared": True},
+   {"event": "say", "line": "p1", "text": "Good luck, wren!", "style": "host"})
+r1 = until(lambda: next((v for v in x3voice() if v["op"] == "voice_ready" and v.get("line") == "w1"), None), "w1 in another match")
+r2 = until(lambda: next((v for v in x3voice() if v["op"] == "voice_ready" and v.get("line") == "p1"), None), "p1 in another match")
+assert r1["cached"] is True and r2["cached"] is False, (r1, r2)
+assert [l["text"] for l in ming_log()[n:] if not l["text"].endswith(" is here!")] == ["Good luck, wren!"], "only the line that wasn't shared was made again"
+call(X, {"op": "leave"}, Q)
+
+# ---- an update clears the game's shared lines (and warms the new version); removal clears all
+admin(warm_up=False)
+ok(requests.post(B + "/api/games/packages", headers=H(A), data=quiz("1.0.1")))
+w = until(lambda: (lambda x: x if x and x["version"] == "1.0.1" else None)(warm()), "warm for 1.0.1")
+assert w["done"] == 0 and w["total"] == 6, w
+assert ok(requests.get(B + "/api/admin/voices", headers=H(A)))["status"]["shared"]["lines"] == 0
+ok(requests.delete(B + "/api/games/packages/" + Q, headers=H(A)))
+until(lambda: warm() is None, "warm entry gone")
+admin(warm_up=True)
 print("speech ok")

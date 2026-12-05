@@ -2,13 +2,23 @@
 //!
 //! A game server (llamble-rt/1) sends events on its stdout:
 //!   voice_style {match, style, preset}       a name for a voice in this match
-//!   say {match, line, style?, text, to?, priority?, ttl_s?, caption?}
+//!   say {match, line, style?, text, to?, priority?, ttl_s?, need_by_ms?, shared?, caption?}
+//!   say_many {match, lines: [say's fields...]}   one answer per line
 //!   play {match, line, to?, at_ms?}          play a line made ahead
 //!   cancel {match, line}
+//!   voice_progress_ask {match, lines?}
+//!   media_play {match, path, to?, at_ms?} / media_stop {match, to?}   the game's own clips
 //! and gets one-way ops on its stdin:
 //!   voice_ready {match, line, ms, cached}
-//!   voice_failed {match, line?, style?, reason}
+//!   voice_failed {match, line?, style?, media?, reason}
 //!   voice_status {match, available, model, fast, reason?}   at the start and on every change
+//!   voice_progress {match, ready, waiting, failed, eta_ms, warm?}   asked, and pushed while
+//!                                            made-ahead lines are being made (at most 1 a second)
+//!
+//! Lobby time: a game whose manifest has `speech.lobby: true` gets `voice_lobby {match, game,
+//! players}` while its lobby waits; `match` is the id the next match will have, so lines made
+//! then are there when it starts (rt.rs, lobby.rs). A pre-game world (lobby_world) is a match
+//! already. A lobby's matches pass their clip cache on to the next one.
 //!
 //! Players get the clips through the same path as the game's other real-time messages
 //! (`GAME_RT`): `voice_clip {session, line, text, ms, format, data?, play, delay_ms, volume}`,
@@ -36,7 +46,14 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 
 const MAX_STYLES: usize = 32;
-const MAX_PENDING: usize = 32;
+const MAX_PENDING: usize = 64;
+/// lines in one say_many
+const MAX_BATCH: usize = 64;
+/// voice_progress pushed at most this often
+const PROGRESS_MS: i64 = 1000;
+/// a lobby's clip cache waits this long for its next match
+const CARRY_MS: i64 = 60 * 60 * 1000;
+const CARRY_LOBBIES: usize = 64;
 const MAX_LINES: usize = 500;
 const CACHE_CLIPS: usize = 200;
 const CACHE_BYTES: usize = 32 * 1024 * 1024;
@@ -62,6 +79,8 @@ struct Line {
     text: String,
     to: Value,
     now: bool,
+    /// played (or due now) at least once: may age out
+    played: bool,
     caption: bool,
     kid_ok: bool,
     clip: Option<Arc<GameClip>>,
@@ -76,10 +95,18 @@ struct Pending {
     job: u64,
     est: i64,
     lines: Vec<String>,
+    shared: bool,
 }
 
 struct MatchVoice {
     package: String,
+    version: String,
+    /// the lobby it's for (its clip cache carries on to the lobby's next match)
+    lobby: Option<String>,
+    /// clips the game may play (manifest speech.media)
+    media: Vec<String>,
+    progress_at: i64,
+    progress_open: bool,
     guild: Option<String>,
     guild_on: bool,
     styles: HashMap<String, Preset>,
@@ -95,8 +122,12 @@ struct MatchVoice {
     sent: Option<(bool, &'static str, bool, Option<&'static str>)>,
 }
 
+type Cache = (HashMap<String, Arc<GameClip>>, VecDeque<String>);
+
 enum Msg {
     Open { mid: String, package: String, version: String },
+    PreOpen { mid: String, package: String, version: String, lobby: String, guild: Option<String> },
+    LobbyClosed { lobby: String },
     Close { mid: String },
     Event { mid: String, v: Value },
     Done { mid: String, key: String, res: Result<(Arc<GameClip>, i64), String> },
@@ -118,6 +149,17 @@ fn send(m: Msg) {
 /// A real-time match started (its game server answered `create`).
 pub fn opened(mid: &str, package: &str, version: &str) {
     send(Msg::Open { mid: mid.into(), package: package.into(), version: version.into() });
+}
+
+/// A lobby is waiting for a game that makes lines then (`speech.lobby`): `mid` is the id its
+/// next match will have.
+pub fn pre_opened(mid: &str, package: &str, version: &str, lobby: &str, guild: Option<String>) {
+    send(Msg::PreOpen { mid: mid.into(), package: package.into(), version: version.into(), lobby: lobby.into(), guild });
+}
+
+/// The lobby closed: the clips it kept for its next match go.
+pub fn lobby_closed(lobby: &str) {
+    send(Msg::LobbyClosed { lobby: lobby.into() });
 }
 
 /// The match is gone: its lines and clips go.
@@ -154,8 +196,9 @@ pub fn start(state: Shared) {
     }
     tokio::spawn(async move {
         let mut matches: HashMap<String, MatchVoice> = HashMap::new();
+        let mut carry: HashMap<String, (i64, Cache)> = HashMap::new();
         while let Some(m) = rx.recv().await {
-            handle(&state, &mut matches, m).await;
+            handle(&state, &mut matches, &mut carry, m).await;
             OPEN.store(matches.len(), Ordering::Relaxed);
         }
     });
@@ -323,7 +366,8 @@ async fn deliver(state: &Shared, mid: &str, mv: &mut MatchVoice, line_id: &str, 
 fn gc(mv: &mut MatchVoice) {
     let now = now_ms();
     let pending: HashSet<String> = mv.pending.values().flat_map(|p| p.lines.iter().cloned()).collect();
-    mv.lines.retain(|id, l| pending.contains(id) || now - l.at < LINE_KEEP_MS);
+    // lines made ahead and not played yet stay (a lobby may wait a while); the cap still holds
+    mv.lines.retain(|id, l| pending.contains(id) || !l.played || now - l.at < LINE_KEEP_MS);
     while mv.lines.len() > MAX_LINES {
         let Some(old) = mv.lines.iter().filter(|(id, _)| !pending.contains(*id)).min_by_key(|(_, l)| l.at).map(|(k, _)| k.clone()) else { break };
         mv.lines.remove(&old);
@@ -342,6 +386,41 @@ fn cache_put(mv: &mut MatchVoice, key: &str, c: Arc<GameClip>) {
     }
 }
 
+/// The cache's key for a line in a voice (the same in a match, the shared cache and the
+/// warm-up), and the words the engine says.
+pub fn line_key(preset: &Preset, text: &str) -> (String, String) {
+    let speak_text = presets::strip_tags(text, &preset.allowed_tags);
+    let fp = presets::fingerprint(preset);
+    (format!("{}{}", if preset.kid_safe { "" } else { "!" }, lines::cache_key(&fp, &speak_text)), speak_text)
+}
+
+fn from_bytes(bytes: &[u8], format: &str, ms: i64) -> Arc<GameClip> {
+    let format: &'static str = if format == "wav" { "wav" } else { "ogg" };
+    Arc::new(GameClip { data: base64::engine::general_purpose::STANDARD.encode(bytes), format, ms, bytes: bytes.len() })
+}
+
+async fn on_say_many(state: &Shared, mid: &str, mv: &mut MatchVoice, v: &Value) {
+    let Some(list) = v["lines"].as_array() else {
+        failed(mid, None, "bad_line");
+        return;
+    };
+    for (i, l) in list.iter().enumerate() {
+        if i >= MAX_BATCH {
+            // past the batch's limit: each line hears so
+            match line_id(&l["line"]) {
+                Some(id) => failed(mid, Some(&id), "too_many"),
+                None => failed(mid, None, "bad_line"),
+            }
+            continue;
+        }
+        if !l.is_object() {
+            failed(mid, None, "bad_line");
+            continue;
+        }
+        on_say(state, mid, mv, l).await;
+    }
+}
+
 async fn on_say(state: &Shared, mid: &str, mv: &mut MatchVoice, v: &Value) {
     let Some(id) = line_id(&v["line"]) else {
         failed(mid, None, "bad_line");
@@ -353,6 +432,9 @@ async fn on_say(state: &Shared, mid: &str, mv: &mut MatchVoice, v: &Value) {
     }
     let now_class = v["priority"].as_str() != Some("ahead");
     let caption = v["caption"].as_bool() != Some(false);
+    let shared = v["shared"].as_bool() == Some(true);
+    // made ahead: wanted by then (orders the work; a line past it still plays when ready)
+    let need_by = if now_class { None } else { v["need_by_ms"].as_i64().map(|n| now_ms() + n.clamp(0, 3_600_000)) };
     let to = if v["to"].is_null() { json!("all") } else { v["to"].clone() };
     let s = settings();
     let text = match lines::clean_text(v["text"].as_str().unwrap_or(""), s.max_chars as usize) {
@@ -373,9 +455,7 @@ async fn on_say(state: &Shared, mid: &str, mv: &mut MatchVoice, v: &Value) {
             }
         },
     };
-    let speak_text = presets::strip_tags(&text, &preset.allowed_tags);
-    let fp = presets::fingerprint(&preset);
-    let key = format!("{}{}", if preset.kid_safe { "" } else { "!" }, lines::cache_key(&fp, &speak_text));
+    let (key, speak_text) = line_key(&preset, &text);
     // a line kids hear: checked
     let kid_ok = lines::kid_safe(&text);
     if !kid_ok {
@@ -394,11 +474,19 @@ async fn on_say(state: &Shared, mid: &str, mv: &mut MatchVoice, v: &Value) {
     }
     mv.lines.insert(
         id.clone(),
-        Line { key: key.clone(), text: text.clone(), to: to.clone(), now: now_class, caption, kid_ok, clip: None, failed: None, plays: vec![], has: HashSet::new(), at: now_ms() },
+        Line { key: key.clone(), text: text.clone(), to: to.clone(), now: now_class, played: now_class, caption, kid_ok, clip: None, failed: None, plays: vec![], has: HashSet::new(), at: now_ms() },
     );
     gc(mv);
-    // the same voice and words again: instant
-    if let Some(c) = mv.cache.get(&key).cloned() {
+    // the same voice and words again this match, or in the shared cache: instant
+    let mut hit = mv.cache.get(&key).cloned();
+    if hit.is_none() {
+        if let Some((bytes, fmt, ms)) = super::shared::get(&mv.package, &mv.version, &key).await {
+            let c = from_bytes(&bytes, &fmt, ms);
+            cache_put(mv, &key, c.clone());
+            hit = Some(c);
+        }
+    }
+    if let Some(c) = hit {
         mv.lines.get_mut(&id).unwrap().clip = Some(c.clone());
         to_server(mid, "voice_ready", json!({ "line": id, "ms": c.ms, "cached": true }));
         deliver(state, mid, mv, &id, &to, now_class, 0).await;
@@ -407,8 +495,11 @@ async fn on_say(state: &Shared, mid: &str, mv: &mut MatchVoice, v: &Value) {
     // already being made for another line: ride along
     if let Some(p) = mv.pending.get_mut(&key) {
         p.lines.push(id.clone());
+        p.shared |= shared;
         if now_class {
             super::hurry(p.job, Some(now_ms() + v["ttl_s"].as_i64().unwrap_or(NOW_TTL_S).clamp(1, 120) * 1000));
+        } else if let Some(n) = need_by {
+            super::need_by(p.job, n);
         }
         return;
     }
@@ -433,8 +524,8 @@ async fn on_say(state: &Shared, mid: &str, mv: &mut MatchVoice, v: &Value) {
     }
     let ttl = v["ttl_s"].as_i64().map(|t| t.clamp(1, 600));
     let deadline = if now_class { Some(now_ms() + ttl.unwrap_or(NOW_TTL_S) * 1000) } else { ttl.map(|t| now_ms() + t * 1000) };
-    let (job, rx) = super::submit(super::Req { class: if now_class { Class::GameNow } else { Class::GameAhead }, owner: Some(mid.to_string()), preset, text: speak_text, deadline });
-    mv.pending.insert(key.clone(), Pending { job, est, lines: vec![id] });
+    let (job, rx) = super::submit(super::Req { class: if now_class { Class::GameNow } else { Class::GameAhead }, owner: Some(mid.to_string()), preset, text: speak_text, deadline, need_by });
+    mv.pending.insert(key.clone(), Pending { job, est, lines: vec![id], shared });
     let (mid2, key2) = (mid.to_string(), key);
     tokio::spawn(async move {
         let res = match rx.await {
@@ -446,11 +537,17 @@ async fn on_say(state: &Shared, mid: &str, mv: &mut MatchVoice, v: &Value) {
     });
 }
 
-async fn encode(c: Clip) -> Result<(Arc<GameClip>, i64), String> {
-    let (bytes, format) = super::audio::for_games(&c.wav).await;
+/// A made clip, encoded for games: (the bytes, their format).
+pub async fn encode_bytes(wav: &[u8]) -> Result<(Vec<u8>, &'static str), String> {
+    let (bytes, format) = super::audio::for_games(wav).await;
     if bytes.len() > CLIP_MAX {
         return Err("too_long".into());
     }
+    Ok((bytes, format))
+}
+
+async fn encode(c: Clip) -> Result<(Arc<GameClip>, i64), String> {
+    let (bytes, format) = encode_bytes(&c.wav).await?;
     let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
     Ok((Arc::new(GameClip { data, format, ms: c.ms, bytes: bytes.len() }), c.took_ms))
 }
@@ -475,6 +572,12 @@ async fn on_done(state: &Shared, mid: &str, mv: &mut MatchVoice, key: &str, res:
         Ok((clip, took)) => {
             mv.budget.settle(p.est, took);
             cache_put(mv, key, clip.clone());
+            if p.shared {
+                // the same in every match: on disk for the next ones
+                if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&clip.data) {
+                    super::shared::put(&mv.package, &mv.version, key, &bytes, clip.format, clip.ms).await;
+                }
+            }
             for id in p.lines {
                 let Some(l) = mv.lines.get_mut(&id) else { continue };
                 l.clip = Some(clip.clone());
@@ -509,6 +612,7 @@ async fn on_play(state: &Shared, mid: &str, mv: &mut MatchVoice, v: &Value) {
     };
     let to = if v["to"].is_null() { l.to.clone() } else { v["to"].clone() };
     let at = v["at_ms"].as_i64().unwrap_or(0).clamp(0, 60_000);
+    l.played = true;
     if l.clip.is_some() || l.failed.is_some() {
         deliver(state, mid, mv, &id, &to, true, at).await;
         return;
@@ -533,7 +637,7 @@ fn on_cancel(state: &Shared, mid: &str, mv: &mut MatchVoice, v: &Value) {
                 mv.budget.settle(p.est, 0);
             } else {
                 // already being made: it finishes into the cache
-                mv.pending.insert(l.key.clone(), Pending { job: p.job, est: p.est, lines: vec![] });
+                mv.pending.insert(l.key.clone(), Pending { job: p.job, est: p.est, lines: vec![], shared: p.shared });
             }
         }
     }
@@ -541,6 +645,88 @@ fn on_cancel(state: &Shared, mid: &str, mv: &mut MatchVoice, v: &Value) {
         if l.has.contains(&t.conn) {
             rt::send_member(state, &t.user, &mv.package, &json!({ "op": "voice_stop", "session": mid, "line": id }));
         }
+    }
+}
+
+/// How the match's lines are coming along: all of them, or the ones named.
+fn progress(mid: &str, mv: &MatchVoice, only: Option<&[Value]>) -> Value {
+    let pending: HashSet<&String> = mv.pending.values().flat_map(|p| p.lines.iter()).collect();
+    let (mut ready, mut waiting, mut failed_n, mut missing) = (0usize, 0usize, 0usize, 0usize);
+    let mut count = |l: Option<&Line>, id: &String| match l {
+        Some(l) if l.clip.is_some() => ready += 1,
+        Some(l) if l.failed.is_some() => failed_n += 1,
+        Some(_) if pending.contains(id) => waiting += 1,
+        _ => missing += 1,
+    };
+    match only {
+        Some(ids) => {
+            for id in ids.iter().filter_map(line_id) {
+                count(mv.lines.get(&id), &id);
+            }
+        }
+        None => {
+            for (id, l) in &mv.lines {
+                count(Some(l), id);
+            }
+        }
+    }
+    let eta = if waiting > 0 { super::eta_owner(mid) } else { 0 };
+    let mut v = json!({ "ready": ready, "waiting": waiting, "failed": failed_n, "eta_ms": eta });
+    if only.is_some() {
+        v["missing"] = json!(missing);
+    }
+    if let Some((done, total)) = super::warm::progress_for(&mv.package, &mv.version) {
+        v["warm"] = json!({ "ready": done, "total": total });
+    }
+    v
+}
+
+/// While lines made ahead are being made, the game hears how it's going (at most once a
+/// second), and once more when they're all done.
+fn push_progress(mid: &str, mv: &mut MatchVoice) {
+    let ahead = mv.pending.values().flat_map(|p| p.lines.iter()).any(|id| mv.lines.get(id).map(|l| !l.now).unwrap_or(false));
+    let now = now_ms();
+    if ahead {
+        if now - mv.progress_at < PROGRESS_MS {
+            return;
+        }
+        mv.progress_open = true;
+    } else if !mv.progress_open {
+        return;
+    } else {
+        mv.progress_open = false;
+    }
+    mv.progress_at = now;
+    to_server(mid, "voice_progress", progress(mid, mv, None));
+}
+
+/// The game's own clips (audio or video it ships; the manifest's speech.media names them):
+/// played for everyone at about the same time, like `play`.
+async fn on_media(state: &Shared, mid: &str, mv: &mut MatchVoice, v: &Value, stop: bool) {
+    let to = if v["to"].is_null() { json!("all") } else { v["to"].clone() };
+    let path = v["path"].as_str().unwrap_or("").trim_start_matches("./").to_string();
+    if !stop && !mv.media.iter().any(|m| m == &path) {
+        to_server(mid, "voice_failed", json!({ "media": path, "reason": "unknown_media" }));
+        return;
+    }
+    let at = v["at_ms"].as_i64().unwrap_or(0).clamp(0, 60_000);
+    let delay = rt::spectator_delay_ms(mid);
+    for t in rt::voice_targets(mid, &to) {
+        if stop {
+            rt::send_member(state, &t.user, &mv.package, &json!({ "op": "media_stop", "session": mid }));
+            continue;
+        }
+        let mut d = (at - rt::rtt(&t.user).unwrap_or(0) / 2).max(0);
+        if t.spectator {
+            d += delay;
+        }
+        let vol = volume_of(state, &t.user).await;
+        rt::send_member(
+            state,
+            &t.user,
+            &mv.package,
+            &json!({ "op": "media_play", "session": mid, "path": path, "url": format!("/api/games/media/{}/{}", mv.package, path), "delay_ms": d, "volume": (vol as f64) / 100.0 }),
+        );
     }
 }
 
@@ -561,44 +747,91 @@ async fn on_style(state: &Shared, mid: &str, mv: &mut MatchVoice, v: &Value) {
     }
 }
 
-async fn handle(state: &Shared, matches: &mut HashMap<String, MatchVoice>, m: Msg) {
+/// The game's own voices (manifest `voices`), used as shipped.
+pub fn manifest_voices(m: &Value) -> Vec<Preset> {
+    m["voices"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|v| presets::clean(v).ok().filter(|p| p.mode != "clone" && !p.id.is_empty()))
+        .take(MAX_STYLES)
+        .collect()
+}
+
+async fn new_voice(state: &Shared, package: String, version: String, guild: Option<String>, lobby: Option<String>, carry: &mut HashMap<String, (i64, Cache)>) -> MatchVoice {
+    let guild_on = match &guild {
+        Some(g) => super::guild_on(state, g).await,
+        None => true,
+    };
+    let m = crate::games::manifest_of(state, &package, &version).await.unwrap_or(Value::Null);
+    let manifest_voices = manifest_voices(&m);
+    let media = crate::games::speech_media(&m);
+    // the lobby's last match's clips (its players' names, say)
+    let (cache, cache_order) = lobby.as_ref().and_then(|l| carry.remove(l)).map(|x| x.1).unwrap_or_default();
+    let s = settings();
+    MatchVoice {
+        package,
+        version,
+        lobby,
+        media,
+        progress_at: 0,
+        progress_open: false,
+        guild,
+        guild_on,
+        styles: HashMap::new(),
+        lines: HashMap::new(),
+        pending: HashMap::new(),
+        cache,
+        cache_order,
+        gate: LineGate::new(s.lines_per_min as usize),
+        budget: Budget::new(s.match_budget_s as i64 * 1000),
+        per_conn: HashMap::new(),
+        kids: HashMap::new(),
+        manifest_voices,
+        sent: None,
+    }
+}
+
+async fn handle(state: &Shared, matches: &mut HashMap<String, MatchVoice>, carry: &mut HashMap<String, (i64, Cache)>, m: Msg) {
     match m {
         Msg::Open { mid, package, version } => {
-            let guild = crate::games::lobby::match_guild(&mid).await;
-            let guild_on = match &guild {
-                Some(g) => super::guild_on(state, g).await,
-                None => true,
-            };
-            let manifest_voices: Vec<Preset> = crate::games::manifest_of(state, &package, &version)
-                .await
-                .and_then(|m| m["voices"].as_array().cloned())
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|v| presets::clean(v).ok().filter(|p| p.mode != "clone" && !p.id.is_empty()))
-                .take(MAX_STYLES)
-                .collect();
-            let s = settings();
-            let mut mv = MatchVoice {
-                package,
-                guild,
-                guild_on,
-                styles: HashMap::new(),
-                lines: HashMap::new(),
-                pending: HashMap::new(),
-                cache: HashMap::new(),
-                cache_order: VecDeque::new(),
-                gate: LineGate::new(s.lines_per_min as usize),
-                budget: Budget::new(s.match_budget_s as i64 * 1000),
-                per_conn: HashMap::new(),
-                kids: HashMap::new(),
-                manifest_voices,
-                sent: None,
-            };
+            // made in the lobby: the same lines, now the match's
+            if let Some(mv) = matches.get_mut(&mid) {
+                mv.sent = None;
+                push_status(state, &mid, mv);
+                return;
+            }
+            let (lobby, guild) = crate::games::lobby::match_lobby(&mid).await.unzip();
+            let mut mv = new_voice(state, package, version, guild.flatten(), lobby, carry).await;
             push_status(state, &mid, &mut mv);
             matches.insert(mid, mv);
         }
+        Msg::PreOpen { mid, package, version, lobby, guild } => {
+            if matches.contains_key(&mid) {
+                return;
+            }
+            let mut mv = new_voice(state, package, version, guild, Some(lobby), carry).await;
+            push_status(state, &mid, &mut mv);
+            matches.insert(mid, mv);
+        }
+        Msg::LobbyClosed { lobby } => {
+            carry.remove(&lobby);
+        }
         Msg::Close { mid } => {
-            matches.remove(&mid);
+            if let Some(mv) = matches.remove(&mid) {
+                // the lobby goes on: its next match starts with these clips
+                if let (Some(l), false) = (mv.lobby, mv.cache.is_empty()) {
+                    let now = now_ms();
+                    carry.retain(|_, x| now - x.0 < CARRY_MS);
+                    if carry.len() >= CARRY_LOBBIES {
+                        if let Some(old) = carry.iter().min_by_key(|x| x.1 .0).map(|x| x.0.clone()) {
+                            carry.remove(&old);
+                        }
+                    }
+                    carry.insert(l, (now, (mv.cache, mv.cache_order)));
+                }
+            }
             super::drop_owner(&mid);
         }
         Msg::Event { mid, v } => {
@@ -606,20 +839,30 @@ async fn handle(state: &Shared, matches: &mut HashMap<String, MatchVoice>, m: Ms
             match v["event"].as_str().unwrap_or("") {
                 "voice_style" => on_style(state, &mid, mv, &v).await,
                 "say" => on_say(state, &mid, mv, &v).await,
+                "say_many" => on_say_many(state, &mid, mv, &v).await,
                 "play" => on_play(state, &mid, mv, &v).await,
                 "cancel" => on_cancel(state, &mid, mv, &v),
+                "voice_progress_ask" => {
+                    let only = v["lines"].as_array().map(|a| a.as_slice());
+                    to_server(&mid, "voice_progress", progress(&mid, mv, only));
+                }
+                "media_play" => on_media(state, &mid, mv, &v, false).await,
+                "media_stop" => on_media(state, &mid, mv, &v, true).await,
                 _ => {}
             }
             push_status(state, &mid, mv);
+            push_progress(&mid, mv);
         }
         Msg::Done { mid, key, res } => {
             if let Some(mv) = matches.get_mut(&mid) {
                 on_done(state, &mid, mv, &key, res).await;
+                push_progress(&mid, mv);
             }
         }
         Msg::Health => {
             for (mid, mv) in matches.iter_mut() {
                 push_status(state, mid, mv);
+                push_progress(mid, mv);
             }
         }
         Msg::Guild { gid, on } => {

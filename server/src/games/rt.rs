@@ -1236,6 +1236,8 @@ pub async fn create_from(p: &Arc<Proc>, mid: &str, conf: &Conf, game: &str, opti
         },
     );
     p.matches.lock().unwrap().insert(mid.to_string());
+    // the lobby's speech id is the match now
+    PRE.remove(mid);
     let seed: u32 = rand::random();
     // the rates to run at (the admin's tick rate here, or the game's recommended ones)
     let mut req = json!({
@@ -1550,12 +1552,98 @@ pub fn voice_targets(mid: &str, to: &Value) -> Vec<VoiceTarget> {
         .collect()
 }
 
-/// A one-way line to the match's game server (voice_ready, voice_failed, voice_status).
+/// A one-way line to the match's game server (voice_ready, voice_failed, voice_status), or to
+/// the server holding a lobby's speech before its match starts.
 pub fn to_server(mid: &str, v: Value) {
-    let Some(n) = MATCHES.get(mid).map(|m| m.proc) else { return };
+    let n = match MATCHES.get(mid).map(|m| m.proc) {
+        Some(n) => n,
+        None => match PRE.get(mid).and_then(|p| p.proc) {
+            Some(n) => n,
+            None => return,
+        },
+    };
     if let Some(p) = PROCS.get(&n) {
         p.oneway(&v);
     }
+}
+
+// ---------------------------------------------------------------- speech in the lobby
+
+/// A lobby's speech before its match (manifest `speech.lobby`): the id the next match will
+/// have, the server that hears about it, and who's in the lobby.
+struct Pre {
+    proc: Option<u64>,
+    players: Value,
+    game: String,
+}
+
+/// match id (not created yet) -> its lobby's speech
+static PRE: Lazy<DashMap<String, Pre>> = Lazy::new(Default::default);
+
+fn send_pre(mid: &str) {
+    let Some(pre) = PRE.get(mid) else { return };
+    let Some(p) = pre.proc.and_then(|n| PROCS.get(&n).map(|p| p.clone())) else { return };
+    p.oneway(&json!({ "op": "voice_lobby", "match": mid, "game": pre.game, "players": pre.players }));
+}
+
+/// The lobby is waiting: its game server (started for it) gets `voice_lobby {match, game,
+/// players}` now and whenever the players change, so it can make lines ahead (names, say).
+#[allow(clippy::too_many_arguments)]
+pub fn pre_sync(state: &Shared, mid: &str, package: &str, version: &str, game: &str, lobby: &str, guild: Option<String>, players: Value) {
+    let start = match PRE.get_mut(mid) {
+        Some(mut p) => {
+            let alive = p.proc.map(|n| proc_of(n).is_some()).unwrap_or(true);
+            if p.players == players && alive {
+                return;
+            }
+            p.players = players;
+            if !alive {
+                p.proc = None;
+            }
+            !alive
+        }
+        None => {
+            PRE.insert(mid.to_string(), Pre { proc: None, players, game: game.to_string() });
+            true
+        }
+    };
+    if !start {
+        send_pre(mid);
+        return;
+    }
+    let (st, mid, package, version, lobby) = (state.clone(), mid.to_string(), package.to_string(), version.to_string(), lobby.to_string());
+    tokio::spawn(async move {
+        let p = match proc_for(&st, &package, &version, false).await {
+            Ok(p) => p,
+            Err((_, e)) => {
+                tracing::info!("lobby speech for {package}: no game server ({e})");
+                return;
+            }
+        };
+        match PRE.get_mut(&mid) {
+            Some(mut x) => x.proc = Some(p.n),
+            None => return,
+        }
+        crate::tts::games::pre_opened(&mid, &package, &version, &lobby, guild);
+        send_pre(&mid);
+    });
+}
+
+/// The lobby closed (or moved to another version) before its match: the server hears so.
+pub fn pre_close(mid: &str) {
+    if let Some((_, pre)) = PRE.remove(mid) {
+        if let Some(p) = pre.proc.and_then(|n| PROCS.get(&n).map(|p| p.clone())) {
+            p.oneway(&json!({ "op": "voice_lobby", "match": mid, "game": pre.game, "players": [], "closed": true }));
+        }
+        crate::tts::games::closed(mid);
+    }
+}
+
+/// The server that heard about the lobby's speech, if it's still there with room: the match
+/// starts on it, so its lines are where it expects them.
+pub fn pre_proc(mid: &str) -> Option<Arc<Proc>> {
+    let n = PRE.get(mid)?.proc?;
+    proc_of(n).filter(|p| p.matches.lock().unwrap().len() < p.cap)
 }
 
 /// The spectator delay (ms).
@@ -1610,8 +1698,9 @@ pub fn bin_frame(flags: u8, stream: u8, from: u8, hash: u32, tick: u32, payload:
 fn on_event(state: &Shared, p: &Arc<Proc>, v: &Value) {
     let ev = v["event"].as_str().unwrap_or("");
     let mid = v["match"].as_str().unwrap_or("").to_string();
-    // a process only speaks for its own matches
-    let mine = MATCHES.get(&mid).map(|m| m.proc == p.n).unwrap_or(false);
+    // a process only speaks for its own matches (and, for speech, a lobby's before its match)
+    let speech = matches!(ev, "voice_style" | "say" | "say_many" | "play" | "cancel" | "voice_progress_ask" | "media_play" | "media_stop");
+    let mine = MATCHES.get(&mid).map(|m| m.proc == p.n).unwrap_or(false) || (speech && PRE.get(&mid).and_then(|x| x.proc) == Some(p.n));
     if ev == "log" {
         log_line(state, p, if mine { Some(&mid) } else { None }, v);
         return;
@@ -1717,7 +1806,7 @@ fn on_event(state: &Shared, p: &Arc<Proc>, v: &Value) {
                 m.checkpoint = Some(v["state"].clone());
             }
         }
-        "voice_style" | "say" | "play" | "cancel" => {
+        "voice_style" | "say" | "say_many" | "play" | "cancel" | "voice_progress_ask" | "media_play" | "media_stop" => {
             // speech: Llamble's voice engine makes the lines (tts/games.rs)
             crate::tts::games::event(&mid, v);
         }

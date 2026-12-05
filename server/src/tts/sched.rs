@@ -8,12 +8,15 @@
 //!   3. game lines made ahead (`say` with priority "ahead")
 //!   4. background (voicemail greetings, "Hear it" previews); one waiting longer than
 //!      `age_promote_ms` moves up beside class 3, so it's never starved
+//!   5. warm-up (a game's fixed lines made into the shared cache after an install); always
+//!      last, and the warm-up only asks when nothing else is waiting (`idle`)
 //!
 //! The owner's max share for games: while Llamble's own speech waits and games used more than
 //! that share of the engine in the last `window_ms`, Llamble's speech goes next.
 //!
 //! Within a class, game lines go to the match that used the engine least in the window (fair
-//! share), then oldest first.
+//! share), then the earliest "needed by" (`need_by`, lines made ahead), then oldest first. A
+//! line past its need_by stays queued (it still plays when ready); only `deadline` drops one.
 //!
 //! The engine's real speed is measured on every job (real-time factor: engine time / audio
 //! length). It's smoothed, and with no new measurements it drifts back toward the normal speed
@@ -26,6 +29,7 @@ pub enum Class {
     Live,
     GameAhead,
     Background,
+    Warm,
 }
 
 impl Class {
@@ -38,6 +42,7 @@ impl Class {
             Class::Live => "live",
             Class::GameAhead => "game_ahead",
             Class::Background => "background",
+            Class::Warm => "warm",
         }
     }
 }
@@ -53,6 +58,8 @@ pub struct Job {
     pub enq: i64,
     /// dropped (late) if it hasn't started by then
     pub deadline: Option<i64>,
+    /// wanted by then (made-ahead lines): earliest first within a match; never dropped for it
+    pub need_by: Option<i64>,
 }
 
 #[derive(Clone, Debug)]
@@ -84,8 +91,11 @@ pub const JOB_OVERHEAD_MS: f64 = 150.0;
 pub const LIVE_MAX_WAIT_MS: i64 = 4_000;
 /// Lines due now waiting longer than this: not "fast".
 pub const NOW_MAX_WAIT_MS: i64 = 3_000;
-/// Game work queued beyond this: games are told the engine isn't available for now.
+/// Game lines due now queued beyond this: games are told the engine isn't available for now.
 pub const GAME_MAX_BACKLOG_MS: i64 = 30_000;
+/// Game lines made ahead queued beyond this (batches, a question bank): the same. Made-ahead
+/// work never holds up lines due now, so it may be longer.
+pub const GAME_AHEAD_MAX_BACKLOG_MS: i64 = 180_000;
 
 #[derive(Clone, Debug)]
 pub struct Rtf {
@@ -192,6 +202,22 @@ impl Sched {
         }
     }
 
+    /// A line wanted sooner (another line rode along with an earlier need_by): the earlier wins.
+    pub fn need_by(&mut self, id: u64, need_by: i64) -> bool {
+        match self.queue.iter_mut().find(|j| j.id == id) {
+            Some(j) => {
+                j.need_by = Some(j.need_by.map_or(need_by, |n| n.min(need_by)));
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Nothing queued and nothing running (the warm-up only asks then).
+    pub fn idle(&self) -> bool {
+        self.queue.is_empty() && self.running.is_none()
+    }
+
     /// Every queued job of a match (it closed).
     pub fn remove_owner(&mut self, owner: &str) -> Vec<Job> {
         let (gone, keep): (Vec<Job>, Vec<Job>) = self.queue.drain(..).partition(|j| j.owner.as_deref() == Some(owner));
@@ -281,6 +307,7 @@ impl Sched {
                     3
                 }
             }
+            Class::Warm => 4,
         };
         // over their share while Llamble's speech waits: it goes first
         if cap && j.class == Class::Live {
@@ -303,9 +330,30 @@ impl Sched {
         idx.sort_by_key(|&i| {
             let j = &self.queue[i];
             let fair = if j.class.is_game() { j.owner.as_deref().and_then(|o| share.get(o).copied()).unwrap_or(0) } else { 0 };
-            (self.tier(j, now, cap), fair, j.enq, j.id)
+            (self.tier(j, now, cap), fair, j.need_by.unwrap_or(i64::MAX), j.enq, j.id)
         });
         idx
+    }
+
+    /// When every queued (and the running) job of `owner` should be done, from now (ms), in
+    /// the queue's order as it stands. 0: nothing of theirs is waiting.
+    pub fn eta_owner(&self, now: i64, owner: &str) -> i64 {
+        let mut t: i64 = 0;
+        let mut last: i64 = 0;
+        if let Some((j, start)) = &self.running {
+            t = (j.est_ms - (now - start)).max(0);
+            if j.owner.as_deref() == Some(owner) {
+                last = t;
+            }
+        }
+        for i in self.ranked(now) {
+            let j = &self.queue[i];
+            t += j.est_ms;
+            if j.owner.as_deref() == Some(owner) {
+                last = t;
+            }
+        }
+        last
     }
 
     /// The next job, now running.
@@ -333,11 +381,11 @@ impl Sched {
 
     /// How long a new job of this class would wait before it starts (ms).
     pub fn wait_for(&self, now: i64, class: Class, owner: Option<&str>) -> i64 {
-        let probe = Job { id: u64::MAX, class, owner: owner.map(String::from), est_ms: 0, enq: now, deadline: None };
+        let probe = Job { id: u64::MAX, class, owner: owner.map(String::from), est_ms: 0, enq: now, deadline: None, need_by: None };
         let live_waiting = class == Class::Live || self.queue.iter().any(|j| j.class == Class::Live);
         let cap = live_waiting && self.games_over_share(now);
         let fair_of = |j: &Job| if j.class.is_game() { j.owner.as_deref().map(|o| self.match_used(now, o)).unwrap_or(0) } else { 0 };
-        let key = |j: &Job| (self.tier(j, now, cap), fair_of(j), j.enq, j.id);
+        let key = |j: &Job| (self.tier(j, now, cap), fair_of(j), j.need_by.unwrap_or(i64::MAX), j.enq, j.id);
         let pk = key(&probe);
         let mut wait: i64 = self.queue.iter().filter(|j| key(j) < pk).map(|j| j.est_ms).sum();
         if let Some((j, start)) = &self.running {
@@ -350,12 +398,13 @@ impl Sched {
         let rtf = self.rtf.effective(now);
         let now_wait = self.wait_for(now, Class::GameNow, None);
         let live_wait = self.wait_for(now, Class::Live, None);
-        let backlog: i64 = self.queue.iter().filter(|j| j.class.is_game()).map(|j| j.est_ms).sum();
+        let backlog: i64 = self.queue.iter().filter(|j| j.class == Class::GameNow).map(|j| j.est_ms).sum();
+        let ahead: i64 = self.queue.iter().filter(|j| j.class == Class::GameAhead).map(|j| j.est_ms).sum();
         Health {
             rtf,
             fast: rtf < FAST_RTF && now_wait <= NOW_MAX_WAIT_MS,
             live_ok: rtf < SLOW_RTF && live_wait <= LIVE_MAX_WAIT_MS,
-            games_ok: rtf < 2.0 * SLOW_RTF && backlog <= GAME_MAX_BACKLOG_MS,
+            games_ok: rtf < 2.0 * SLOW_RTF && backlog <= GAME_MAX_BACKLOG_MS && ahead <= GAME_AHEAD_MAX_BACKLOG_MS,
         }
     }
 }
@@ -365,7 +414,7 @@ mod tests {
     use super::*;
 
     fn job(id: u64, class: Class, owner: Option<&str>, enq: i64) -> Job {
-        Job { id, class, owner: owner.map(String::from), est_ms: 1000, enq, deadline: None }
+        Job { id, class, owner: owner.map(String::from), est_ms: 1000, enq, deadline: None, need_by: None }
     }
 
     fn order(s: &mut Sched, now: i64) -> Vec<u64> {
@@ -513,5 +562,80 @@ mod tests {
         s.push(job(2, Class::Live, None, 1));
         assert!(s.reclass(1, Class::GameNow, Some(9_999)));
         assert_eq!(s.start(10).unwrap().id, 1);
+    }
+
+    #[test]
+    fn need_by_orders_made_ahead_lines() {
+        let mut s = Sched::new(Policy { games_max_share: 1.0, ..Default::default() }, 30_000);
+        let mut a = job(1, Class::GameAhead, Some("m"), 0);
+        a.need_by = Some(9_000);
+        let b = job(2, Class::GameAhead, Some("m"), 1);
+        let mut c = job(3, Class::GameAhead, Some("m"), 2);
+        c.need_by = Some(3_000);
+        let mut d = job(4, Class::GameAhead, Some("m"), 3);
+        d.need_by = Some(6_000);
+        for j in [a, b, c, d] {
+            s.push(j);
+        }
+        // a line due now and Llamble's answers still go first (the classes)
+        s.push(job(5, Class::GameNow, Some("m"), 10));
+        s.push(job(6, Class::Live, None, 10));
+        // earliest need_by first, then the ones with none (oldest first)
+        assert_eq!(order(&mut s, 20), vec![5, 6, 3, 4, 1, 2]);
+    }
+
+    #[test]
+    fn need_by_stays_under_fair_share() {
+        let mut s = Sched::new(Policy::default(), 30_000);
+        // match a used 5 s already
+        s.push(job(1, Class::GameAhead, Some("a"), 0));
+        s.start(0);
+        s.finish(5_000, None);
+        let mut x = job(2, Class::GameAhead, Some("a"), 5_000);
+        x.need_by = Some(5_500);
+        s.push(x);
+        s.push(job(3, Class::GameAhead, Some("b"), 5_001));
+        assert_eq!(s.start(5_010).unwrap().id, 3, "b has used less: it goes first even with no need_by");
+    }
+
+    #[test]
+    fn past_need_by_still_runs_and_earlier_wins() {
+        let mut s = Sched::new(Policy::default(), 30_000);
+        let mut a = job(1, Class::GameAhead, Some("m"), 0);
+        a.need_by = Some(100);
+        s.push(a);
+        s.push(job(2, Class::GameAhead, Some("m"), 0));
+        assert!(s.expired(10_000).is_empty(), "missing need_by never drops a line");
+        assert!(s.need_by(2, 50));
+        assert!(s.need_by(2, 900), "a later need_by doesn't push it back");
+        assert_eq!(s.start(10_000).unwrap().id, 2);
+    }
+
+    #[test]
+    fn warm_goes_last_and_idle() {
+        let mut s = Sched::new(Policy::default(), 30_000);
+        assert!(s.idle());
+        s.push(job(1, Class::Warm, None, 0));
+        s.push(job(2, Class::Background, None, 100_000));
+        assert!(!s.idle());
+        assert_eq!(order(&mut s, 100_001), vec![2, 1]);
+        assert!(s.idle());
+        // warm-up isn't counted as games' backlog
+        s.push(job(3, Class::Warm, None, 0));
+        assert_eq!(s.wait_for(0, Class::GameAhead, Some("m")), 0);
+    }
+
+    #[test]
+    fn eta_for_a_match() {
+        let mut s = Sched::new(Policy { games_max_share: 1.0, ..Default::default() }, 30_000);
+        assert_eq!(s.eta_owner(0, "m"), 0);
+        s.push(job(1, Class::GameAhead, Some("m"), 0));
+        s.push(job(2, Class::GameNow, Some("o"), 0));
+        s.push(job(3, Class::Warm, None, 0));
+        // o's line due now first (1 s), then m's (1 s)
+        assert_eq!(s.eta_owner(0, "m"), 2_000);
+        assert_eq!(s.eta_owner(0, "o"), 1_000);
+        s.start(0);
+        assert_eq!(s.eta_owner(500, "m"), 1_500, "the running job's time left counts");
     }
 }

@@ -283,6 +283,30 @@ export function SpeechEngineAdmin() {
           </label>
         </div>
       )}
+      {s.game_voices && (
+        <>
+          <div className="perm-row">
+            <div>
+              <div className="bold">Warm up game voices when idle</div>
+              <div className="muted small">Games can list fixed lines (questions, announcements). After a game is installed or updated, Llamble makes them ahead, only when nothing else is waiting, and keeps them in the shared voice cache.</div>
+            </div>
+            <Toggle on={s.warm_up} onChange={(v) => save({ warm_up: v })} />
+          </div>
+          <label>
+            Shared voice cache (MB)
+            <input type="number" min={10} max={100000} defaultValue={s.shared_cache_mb} onBlur={(e) => save({ shared_cache_mb: Number(e.target.value) })} />
+          </label>
+          <div className="muted small">
+            Lines games use in every match, kept on disk: {Math.round((st.shared?.bytes || 0) / 1048576).toLocaleString()} MB used, {(st.shared?.lines || 0).toLocaleString()} lines. A game's lines are cleared when it updates or is removed; the least recently used go first when it's full.
+          </div>
+          {(st.warm || []).map((w: any) => (
+            <div className="small" key={w.package}>
+              {w.state === "done" ? "Warmed up" : w.state === "off" ? "Warm-up off" : w.state === "full" ? "Warm-up paused (cache full)" : "Warming up"}: {w.name} {w.done.toLocaleString()}/{w.total.toLocaleString()}
+              {w.failed ? ` · ${w.failed.toLocaleString()} couldn't be made` : ""}
+            </div>
+          ))}
+        </>
+      )}
       <div className="perm-row">
         <div>
           <div className="bold">Voice cloning</div>

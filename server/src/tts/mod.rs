@@ -13,12 +13,16 @@
 //! answers fall back (Kokoro, else text) and say so, and games are told (`voice_status`) so
 //! they plan fewer lines or use captions. It recovers by itself.
 //!
-//! Games ask through their game server (games.rs, SPEECH_PROTOCOL.md in the SDK).
+//! Games ask through their game server (games.rs, SPEECH_PROTOCOL.md in the SDK). Lines a
+//! game marks shared, and its warm-up lines (warm.rs, made only when the engine is idle), are
+//! kept on disk for every match (shared.rs).
 pub mod audio;
 pub mod games;
 pub mod lines;
 pub mod presets;
 pub mod sched;
+pub mod shared;
+pub mod warm;
 
 use crate::error::{new_id, now_ms, ApiResult, AppError};
 use crate::state::{AuthUser, Shared};
@@ -69,6 +73,10 @@ pub struct TtsSettings {
     pub clips_per_player: u32,
     /// the preset Llamble's own voice uses ("Hey Llamble", greetings) with Ming
     pub assistant_preset: String,
+    /// the shared voice cache on disk (game lines marked shared, and warm-up), in MB
+    pub shared_cache_mb: u32,
+    /// make games' fixed lines (their package's speech.warm) when the engine is idle
+    pub warm_up: bool,
 }
 
 impl Default for TtsSettings {
@@ -87,6 +95,8 @@ impl Default for TtsSettings {
             match_budget_s: 300,
             clips_per_player: 400,
             assistant_preset: "calm".into(),
+            shared_cache_mb: 500,
+            warm_up: true,
         }
     }
 }
@@ -123,6 +133,7 @@ fn tidy(mut s: TtsSettings) -> Result<TtsSettings, String> {
     s.max_chars = s.max_chars.clamp(20, MAX_CHARS);
     s.match_budget_s = s.match_budget_s.clamp(1, 3600);
     s.clips_per_player = s.clips_per_player.clamp(10, 5000);
+    s.shared_cache_mb = s.shared_cache_mb.clamp(10, 100_000);
     if presets::default_by_id(&s.assistant_preset).is_none() && !s.assistant_preset.starts_with("i:") {
         s.assistant_preset = "calm".into();
     }
@@ -507,6 +518,8 @@ pub struct Req {
     pub preset: Preset,
     pub text: String,
     pub deadline: Option<i64>,
+    /// made-ahead lines: wanted by then (ordering only)
+    pub need_by: Option<i64>,
 }
 
 struct Want {
@@ -554,7 +567,7 @@ pub fn submit(req: Req) -> (u64, oneshot::Receiver<Result<Clip, String>>) {
     {
         let mut s = SCHED.lock().unwrap();
         let est = s.estimate(now, req.text.chars().count());
-        s.push(Job { id, class: req.class, owner: req.owner.clone(), est_ms: est, enq: now, deadline: req.deadline });
+        s.push(Job { id, class: req.class, owner: req.owner.clone(), est_ms: est, enq: now, deadline: req.deadline, need_by: req.need_by });
     }
     WANTS.insert(id, Want { req, tx });
     WAKE.notify_one();
@@ -577,6 +590,21 @@ pub fn hurry(id: u64, deadline: Option<i64>) {
     if SCHED.lock().unwrap().reclass(id, Class::GameNow, deadline) {
         WAKE.notify_one();
     }
+}
+
+/// A line riding along with a queued one wants it by `at`: the earlier wins.
+pub fn need_by(id: u64, at: i64) {
+    SCHED.lock().unwrap().need_by(id, at);
+}
+
+/// Nothing queued or running: the warm-up may ask for a line.
+pub fn idle() -> bool {
+    SCHED.lock().unwrap().idle()
+}
+
+/// When a match's queued lines should all be made, from now (ms).
+pub fn eta_owner(owner: &str) -> i64 {
+    SCHED.lock().unwrap().eta_owner(now_ms(), owner)
 }
 
 /// A match closed: its queued lines go.
@@ -692,7 +720,7 @@ pub async fn speak_live(state: &Shared, text: &str, kokoro_voice: i64, speed: f6
         }
         p.speed = speed;
         p.kokoro_voice = kokoro_voice;
-        let r = speak(Req { class: Class::Live, owner: None, preset: p, text: text.into(), deadline: Some(now_ms() + sched::LIVE_MAX_WAIT_MS + 1000) }, Duration::from_secs(60)).await;
+        let r = speak(Req { class: Class::Live, owner: None, preset: p, text: text.into(), deadline: Some(now_ms() + sched::LIVE_MAX_WAIT_MS + 1000), need_by: None }, Duration::from_secs(60)).await;
         if let Ok(c) = r {
             return Live { wav: Some(c.wav), engine: c.engine, note: None };
         }
@@ -722,7 +750,7 @@ pub async fn speak_bg(state: &Shared, text: &str, kokoro_voice: i64, speed: f64,
     p.mode = "builtin".into();
     p.kokoro_voice = kokoro_voice;
     p.speed = speed;
-    speak(Req { class, owner: None, preset: p, text: text.into(), deadline: None }, wait).await
+    speak(Req { class, owner: None, preset: p, text: text.into(), deadline: None, need_by: None }, wait).await
 }
 
 // ---------------------------------------------------------------- presets: where they live
@@ -886,7 +914,7 @@ pub async fn hear(State(state): State<Shared>, auth: AuthUser, Json(req): Json<H
     if engine_now(&state) == "none" {
         return Err(AppError::bad("no voice is installed here yet (an admin turns them on in Voice AI)"));
     }
-    let c = speak(Req { class: Class::Background, owner: None, preset: p, text, deadline: None }, Duration::from_secs(120)).await.map_err(|e| AppError::bad(format!("couldn't make it ({e})")))?;
+    let c = speak(Req { class: Class::Background, owner: None, preset: p, text, deadline: None, need_by: None }, Duration::from_secs(120)).await.map_err(|e| AppError::bad(format!("couldn't make it ({e})")))?;
     Ok(([("content-type", "audio/wav"), ("x-voice-engine", c.engine)], c.wav).into_response())
 }
 
@@ -913,6 +941,8 @@ fn status_json(state: &Shared, st: &Status) -> Value {
         "queue_len": s.len(),
         "running": s.running().map(|j| j.class.name()),
         "matches": games::open_count(),
+        "shared": shared::summary(),
+        "warm": warm::summary(),
     })
 }
 
@@ -955,6 +985,8 @@ pub async fn put_admin(State(state): State<Shared>, auth: AuthUser, Json(req): J
     if restart {
         stop_worker().await;
     }
+    shared::set_cap(settings().shared_cache_mb as u64 * 1024 * 1024);
+    warm::wake();
     ensure_models(state.clone());
     games::health_changed();
     get_admin(State(state), auth).await
@@ -1032,6 +1064,8 @@ pub async fn boot(state: Shared) {
         let mut st = STATUS.write().await;
         st.ming = if ming_ready(&state) { "ready" } else { "idle" }.into();
     }
+    shared::load(state.cfg.data_dir.join("voice").join("shared"), settings().shared_cache_mb as u64 * 1024 * 1024).await;
     tokio::spawn(executor(state.clone()));
+    warm::start(state.clone());
     ensure_models(state);
 }
