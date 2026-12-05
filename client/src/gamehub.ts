@@ -14,7 +14,7 @@ import { api, session } from "./api";
 import { binaryHandler, sendGateway, sendGatewayBinary } from "./gateway";
 import { directFor, onDirect, onHostEvent, sendDirect, sendDirectBin } from "./gamehosting";
 import { onGameAsk, onStillHere } from "./gameask";
-import { onVoiceRooms, onVoiceRoute, setGameVoiceWanted, useGameVoice, type VoicePeople, type VoiceRoute } from "./gamevoice";
+import { onLobbyVoiceOff, onVoiceRooms, onVoiceRoute, setGameVoiceWanted, useGameVoice, type VoicePeople, type VoiceRoute } from "./gamevoice";
 import { useStore } from "./store";
 import { toast } from "./ui";
 import { toggleDeafen, toggleMute, useVoice } from "./voice";
@@ -327,6 +327,11 @@ export function onGameEvent(t: string, d: any) {
   if (msg?.op === "voice_route") {
     // where your voice goes (team voice): the game hears it as part of its voice event
     onVoiceRoute(msg as VoiceRoute);
+    return;
+  }
+  if (msg?.op === "lobby_voice") {
+    // your lobby voice ended on the server (you joined a voice room, maybe on another device)
+    if (!msg.on) onLobbyVoiceOff(msg.lobby);
     return;
   }
   if (msg?.op === "voice_rooms") {

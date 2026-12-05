@@ -35,6 +35,11 @@
 //!   (listen-only; in a competitive game only spectators the host trusts).
 //! - A kid's voice stays with the group their guardian approved: in their call they stay in
 //!   it, even when team voice is required.
+//! - One voice at a time: someone is in a voice room (a call) or in a lobby's own voice, never
+//!   both. Joining a voice room ends their lobby voice (their apps are told: `lobby_voice`),
+//!   and joining lobby voice takes them out of the voice room they were in. The lobby's own
+//!   call is the exception: it's that lobby's voice (people in it follow the game's rooms).
+//!   Who is in voice right now (`in` in `voice_rooms`) changes the moment they join or leave.
 
 use crate::state::Shared;
 use dashmap::DashMap;
@@ -195,10 +200,17 @@ struct Plan {
 
 static PLANS: Lazy<DashMap<String, Plan>> = Lazy::new(Default::default);
 
+/// Who is in a lobby's own voice ("Join lobby voice", or the game's `voice_join`): user ->
+/// lobby. Never at the same time as a voice room (other than the lobby's own call).
+static IN_LOBBY_VOICE: Lazy<DashMap<String, String>> = Lazy::new(Default::default);
+
 enum Cmd {
     Update(View),
     Closed(String),
     Resend(String, String),
+    /// someone joined or left a call: their place may change (the lobby's call), and who's in
+    /// voice did
+    Resync(String),
 }
 
 static TX: Lazy<(mpsc::UnboundedSender<Cmd>, std::sync::Mutex<Option<mpsc::UnboundedReceiver<Cmd>>>)> = Lazy::new(|| {
@@ -232,6 +244,12 @@ pub fn init(state: &Shared) {
                             }
                         }
                     }
+                    Some(Cmd::Resync(l)) => {
+                        let v = PLANS.get(&l).and_then(|p| p.view.clone());
+                        if let Some(v) = v {
+                            apply(&st, v).await;
+                        }
+                    }
                     None => return,
                 },
                 _ = t.tick() => sweep(&st).await,
@@ -250,6 +268,68 @@ pub fn closed(_state: &Shared, lobby: &str) {
 
 pub fn resend(_state: &Shared, lobby: &str, user: &str) {
     let _ = TX.0.send(Cmd::Resend(lobby.to_string(), user.to_string()));
+}
+
+/// The lobbies whose voice someone has a place in (a person is in one lobby at a time).
+fn lobbies_of(user: &str) -> Vec<String> {
+    PLANS.iter().filter(|p| p.places.contains_key(user)).map(|p| p.key().clone()).collect()
+}
+
+/// Someone joined or left a voice room (a call): everything about their game voice is worked
+/// out again (their place, and who's in voice for everyone in the lobby).
+pub fn resync_user(_state: &Shared, user: &str) {
+    for l in lobbies_of(user) {
+        let _ = TX.0.send(Cmd::Resync(l));
+    }
+}
+
+/// Someone joined a voice room (`channel`): one voice at a time, so their lobby voice ends.
+/// Their apps are told (`lobby_voice` off), so another device of theirs in the lobby's voice
+/// leaves it too.
+pub fn joined_call(state: &Shared, user: &str, channel: &str) {
+    if let Some((_, lobby)) = IN_LOBBY_VOICE.remove(user) {
+        let package = PLANS.get(&lobby).and_then(|p| p.view.as_ref().map(|v| v.package.clone()));
+        if let Some(package) = package {
+            super::lobby::send(state, user, &package, json!({ "op": "lobby_voice", "lobby": lobby, "on": false, "channel": channel }));
+        }
+    }
+    resync_user(state, user);
+}
+
+/// "Join lobby voice" (POST /api/games/voice/join): they're in the lobby's own voice now, and
+/// out of the voice room they were in (unless it's the lobby's own call: that's its voice).
+pub async fn join(state: &Shared, user: &str, lobby: &str) -> Result<Value, (u16, String)> {
+    let origin = {
+        let p = PLANS.get(lobby).ok_or((404, "No game voice in that lobby".to_string()))?;
+        if !p.places.contains_key(user) {
+            return Err((403, "You're not in that lobby".into()));
+        }
+        p.view.as_ref().and_then(|v| v.origin.clone())
+    };
+    IN_LOBBY_VOICE.insert(user.to_string(), lobby.to_string());
+    let call = state.hub.voice.get(user).map(|v| v.channel_id.clone());
+    let left_call = match call {
+        Some(c) if Some(&c) != origin.as_ref() => {
+            crate::api::voice::leave_voice(state, user).await;
+            true
+        }
+        _ => false,
+    };
+    let _ = TX.0.send(Cmd::Resync(lobby.to_string()));
+    Ok(json!({ "ok": true, "left_call": left_call }))
+}
+
+/// Out of the lobby's own voice (POST /api/games/voice/leave; no lobby: whichever).
+pub fn leave(_state: &Shared, user: &str, lobby: Option<&str>) {
+    let gone = IN_LOBBY_VOICE.remove_if(user, |_, l| lobby.map(|x| x == l).unwrap_or(true));
+    if let Some((_, l)) = gone {
+        let _ = TX.0.send(Cmd::Resync(l));
+    }
+}
+
+/// In this lobby's voice right now: in its own voice, or in the call it started from.
+fn in_voice(state: &Shared, user: &str, v: &View) -> bool {
+    IN_LOBBY_VOICE.get(user).map(|l| *l == v.lobby).unwrap_or(false) || in_call(state, user, &v.origin)
 }
 
 fn in_call(state: &Shared, user: &str, origin: &Option<String>) -> bool {
@@ -323,11 +403,12 @@ fn in_room(places: &HashMap<String, Place>, room: &str, but: &str) -> Vec<String
     places.iter().filter(|(o, p)| *o != but && p.grant(room).is_some()).map(|(o, _)| o.clone()).collect()
 }
 
-/// What everyone in the lobby sees of each other's game voice (Llamble's lobby page).
-fn summary(v: &View, places: &HashMap<String, Place>) -> Value {
+/// What everyone in the lobby sees of each other's game voice (Llamble's lobby page): where
+/// each person's voice goes, and whether they're in voice right now (`in`).
+fn summary(state: &Shared, v: &View, places: &HashMap<String, Place>) -> Value {
     let mut people = serde_json::Map::new();
     for (u, p) in places {
-        people.insert(u.clone(), json!({ "room": p.label, "rooms": p.rooms_json(), "team": p.team, "state": p.state(), "alone": p.alone }));
+        people.insert(u.clone(), json!({ "room": p.label, "rooms": p.rooms_json(), "team": p.team, "state": p.state(), "alone": p.alone, "in": in_voice(state, u, v) }));
     }
     json!({ "op": "voice_rooms", "lobby": v.lobby, "split": split(v), "dead_voice": v.dead_voice, "people": people })
 }
@@ -391,7 +472,7 @@ async fn apply(state: &Shared, v: View) {
         h.sort();
         p.hear = h;
     }
-    let sum = summary(&v, &places);
+    let sum = summary(state, &v, &places);
     let (before, was_off, rooms, sum_changed) = {
         let mut e = PLANS.entry(v.lobby.clone()).or_default();
         let before = std::mem::take(&mut e.places);
@@ -409,6 +490,7 @@ async fn apply(state: &Shared, v: View) {
     for u in before.keys().filter(|u| !places.contains_key(*u)) {
         // out of the lobby: out of its voice
         tell(state, &v, u, None);
+        IN_LOBBY_VOICE.remove_if(u, |_, l| *l == v.lobby);
     }
     if sum_changed {
         for u in places.keys() {
@@ -500,6 +582,7 @@ fn tell(state: &Shared, v: &View, user: &str, p: Option<&Place>) {
 
 async fn closed_now(state: &Shared, lobby: &str) {
     let Some((_, plan)) = PLANS.remove(lobby) else { return };
+    IN_LOBBY_VOICE.retain(|_, l| l != lobby);
     let Some(v) = plan.view else { return };
     for u in plan.places.keys() {
         tell(state, &v, u, None);

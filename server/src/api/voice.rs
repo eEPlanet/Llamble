@@ -76,6 +76,8 @@ pub async fn leave_voice(state: &Shared, user_id: &str) {
         broadcast_voice(state, &vs.channel_id, json!({ "user_id": user_id, "channel_id": null, "guild_id": vs.guild_id })).await;
         crate::api::watch::left_room(state, &vs.channel_id, user_id).await;
         crate::api::stage::left_room(state, &vs.channel_id, user_id).await;
+        // a lobby's call: their game voice follows (and they're out of voice for its people)
+        crate::games::voice::resync_user(state, user_id);
         // the call is over: people added to it can't come back in
         if empty {
 
@@ -165,6 +167,8 @@ pub async fn join(State(state): State<Shared>, auth: AuthUser, Path(cid): Path<S
     };
     state.hub.voice.insert(auth.id.clone(), vs.clone());
     broadcast_voice(&state, &cid, serde_json::to_value(&vs).unwrap()).await;
+    // one voice at a time: in a voice room, out of a lobby's own voice
+    crate::games::voice::joined_call(&state, &auth.id, &cid);
     ring_on_join(&state, &cid, &auth.id).await;
     if ch.kind == "watch" {
         // a movie that stopped when everyone left carries on for whoever comes back

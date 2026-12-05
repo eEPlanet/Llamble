@@ -907,7 +907,8 @@ function GameVoice({ lobby }: { lobby: Lobby }) {
       {people && (
         <div className="voice-rooms small">
           {lobby.members
-            .filter((m) => !m.bot && people[m.user])
+            // only people in voice right now (someone who joined a voice room drops off)
+            .filter((m) => !m.bot && people[m.user] && people[m.user].in !== false)
             .map((m) => {
               const p = people[m.user];
               const rooms = p.rooms.length ? p.rooms.map((g) => roomName(g.room, p.team, teamName) + (g.talk ? "" : " (listening)")).join(" + ") : "Call";
@@ -1388,6 +1389,10 @@ function prog(a: any): number {
 export function GameHubButtons() {
   const s = useGames();
   const selected = useStore((x) => x.selectedGuild);
+  // your voice is in this game's lobby voice (not a voice room): its side line is green, like a
+  // server's when you're in one of its rooms (one voice at a time: never both)
+  const lobbyVoice = useGameVoice((g) => (g.joined ? g.route?.lobby ?? null : null));
+  const inRoom = useVoice((v) => !!v.channelId);
   useEffect(() => {
     loadGames();
     const t = setInterval(loadGames, 30000);
@@ -1400,6 +1405,7 @@ export function GameHubButtons() {
     <>
       {hubs.map((p) => (
         <div key={p.id} className="guild-wrap">
+          {!inRoom && !!lobbyVoice && s.lobby?.package === p.id && s.lobby.id === lobbyVoice && <span className="guild-pill active voice" title="You're in this game's lobby voice" />}
           <button className={"guild-btn game-hub-btn" + (selected === "@game:" + p.id ? " active" : "")} title={`${p.name}${p.playing ? ` · ${p.playing} playing` : ""}`} onClick={() => openGameHub(p.id)}>
             <Icon name="gamepad" size={22} />
             {s.lobby?.package === p.id && <span className="discover-dot" />}

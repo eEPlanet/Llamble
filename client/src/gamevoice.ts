@@ -10,10 +10,14 @@
 //   the host picks "Move players to lobby voice" (the room is off for them meanwhile), and back
 //   after (or when they go back on their own).
 // - Everyone else joins only when they press "Join lobby voice" (or the game asks: voice_join).
+// One voice at a time: joining lobby voice leaves the voice room you're in (not the lobby's own
+// call: that is the lobby's voice), joining a voice room or pressing Leave voice anywhere
+// leaves lobby voice, and the server is told each time so everyone's lists stay right (and
+// your other devices follow).
 import { Room, RoomEvent, Track, type RemoteTrack } from "livekit-client";
 import { create } from "zustand";
 import { api } from "./api";
-import { onPushToTalk, pttIsOpen, restoreCallMic, useVoice } from "./voice";
+import { gameVoiceHooks, leaveVoice, onPushToTalk, pttIsOpen, restoreCallMic, useVoice } from "./voice";
 
 export type VoiceRoomGrant = {
   /** "lobby" | "team" | "spectators" | "dead" */
@@ -49,7 +53,8 @@ export type VoicePeople = {
   lobby: string;
   split: boolean;
   dead_voice?: string;
-  people: Record<string, { room: string; rooms: VoiceRoomGrant[]; team: number | null; state: string; alone: boolean }>;
+  /** `in`: in voice right now (the lobby's own voice, or its call); false: not in any of it */
+  people: Record<string, { room: string; rooms: VoiceRoomGrant[]; team: number | null; state: string; alone: boolean; in?: boolean }>;
 };
 
 type GV = {
@@ -105,9 +110,30 @@ export function onVoiceRooms(p: VoicePeople) {
   useGameVoice.setState({ people: p });
 }
 
-/** "Join lobby voice" (or leave it). */
+/** "Join lobby voice" (or leave it). One voice at a time: joining leaves the voice room you're
+ *  in, unless it's the lobby's own call (that is the lobby's voice). */
 export function setGameVoiceWanted(lobby: string | null) {
+  const { wanted: before, route } = useGameVoice.getState();
+  if (lobby && useVoice.getState().channelId && !(route && route.lobby === lobby && inLobbyCall(route))) {
+    // (cleared first, so leaving the room doesn't also tell the server you left lobby voice)
+    useGameVoice.setState({ wanted: null });
+    leaveVoice();
+  }
   useGameVoice.setState({ wanted: lobby, error: null });
+  if (lobby) api("/api/games/voice/join", { body: { lobby } }).catch(() => {});
+  else if (before) api("/api/games/voice/leave", { body: { lobby: before } }).catch(() => {});
+  sync();
+}
+
+/** Joined a voice room or pressed Leave voice (voice.ts): out of lobby voice. */
+gameVoiceHooks.drop = () => {
+  if (useGameVoice.getState().wanted) setGameVoiceWanted(null);
+};
+
+/** The server ended your lobby voice (you joined a voice room, maybe on another device). */
+export function onLobbyVoiceOff(lobby: string) {
+  if (useGameVoice.getState().wanted !== lobby) return;
+  useGameVoice.setState({ wanted: null });
   sync();
 }
 

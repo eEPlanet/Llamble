@@ -20,6 +20,9 @@
 # invites; people outside the server, bans and kids checked; lists only show lobbies you may
 # join), "Move players to lobby voice" moves the lobby's people out of the room into the
 # lobby's own and back; Games inside a server: open, the server's people or invites.
+# One voice at a time: joining a lobby's own voice takes you out of the voice room you're in (not
+# the lobby's own call), joining a voice room ends your lobby voice (your apps are told), and the
+# lobby's list of who's in voice changes at once, also when you join or leave its call.
 # Needs the external voice server settings (LIVEKIT_URL, key and secret),
 # LIVEKIT_INTERNAL_URL=http://127.0.0.1:8087, LLAMBLE_GAME_VOICE_MS=300 and
 # LLAMBLE_STORE_URL=http://127.0.0.1:8188 (run_all.sh sets them).
@@ -87,7 +90,7 @@ AID, WID, XID, YID, ZID = me(A), me(W), me(X), me(Y), me(Z)
 class Ear:
     def __init__(self, t):
         self.ev = []
-        self.hub = []  # other game events: GAME_ASK, GAME_LOBBIES, GAME_INVITE
+        self.hub = []  # other game events: GAME_ASK, GAME_LOBBIES, GAME_INVITE (and voice rooms' VOICE_STATE_UPDATE)
         self.ws = create_connection(B.replace("http", "ws") + "/api/gateway?access_token=" + t)
         self.ready = json.loads(self.ws.recv())["d"]
         threading.Thread(target=self.loop, daemon=True).start()
@@ -100,7 +103,7 @@ class Ear:
             if isinstance(raw, bytes): continue
             m = json.loads(raw)
             if m.get("t") == "GAME": self.ev.append(m["d"]["msg"])
-            elif m.get("t") in ("GAME_ASK", "GAME_PULLED", "GAME_LOBBIES", "GAME_INVITE"): self.hub.append((m["t"], m["d"]))
+            elif m.get("t") in ("GAME_ASK", "GAME_PULLED", "GAME_LOBBIES", "GAME_INVITE", "VOICE_STATE_UPDATE"): self.hub.append((m["t"], m["d"]))
     def wait(self, pred, what, timeout=8):
         end = time.time() + timeout
         while time.time() < end:
@@ -742,4 +745,62 @@ assert any(l["id"] == AO for l in ok(requests.get(B + "/api/games/lobbies?adult=
 ek.clear(); call(K, {"op": "list_lobbies", "filters": {"adult": True}})
 assert not any(l["id"] == AO for l in ek.wait(lambda m: m["op"] == "lobby_list", "list")["lobbies"]), "never for a kid"
 call(W, {"op": "leave"})
+# ---- one voice at a time: a voice room or a lobby's own voice, never both (the lobby's own
+# call is that lobby's voice); who's in voice (`in`) changes for everyone the moment it does
+for t in (X, Y): call(t, {"op": "leave"}); voice_out(t)
+lv_join = lambda t, l: requests.post(B + "/api/games/voice/join", headers=H(t), json={"lobby": l})
+lv_leave = lambda t, l=None: ok(requests.post(B + "/api/games/voice/leave", headers=H(t), json={"lobby": l} if l else {}))
+def is_in(e, lid, who, val, what):
+    return e.wait(lambda m: m["op"] == "voice_rooms" and m["lobby"] == lid and who in m["people"] and m["people"][who].get("in") is val, what)
+def voice_state(e, who, ch, what):
+    return e.got("VOICE_STATE_UPDATE", lambda d: d["user_id"] == who and d.get("channel_id") == ch, timeout=8)
+for e in (ex, ey): e.clear()
+assert call(X, {"op": "host", "game": "plain"})["ok"]
+P3 = lobby_of(ex, lambda l: l["game"] == "plain")["id"]
+assert call(Y, {"op": "join", "id": P3})["ok"]
+is_in(ey, P3, XID, False, "nobody's in voice yet")
+assert lv_join(Z, P3).status_code == 403, "not in that lobby"
+assert lv_join(X, "nope").status_code == 404
+# xena is in the server's voice room, then joins lobby voice: she's out of the room
+voice_in(X, room)
+voice_state(ey, XID, room, "xena in the room")
+for e in (ex, ey): e.clear()
+r = ok(lv_join(X, P3))
+assert r["left_call"] is True, r
+voice_state(ey, XID, None, "everyone sees xena leave the room")
+assert not any(v["user_id"] == XID for v in Ear(Y).ready["voice_states"]), "the server no longer lists her in the room"
+is_in(ey, P3, XID, True, "xena in lobby voice")
+assert ok(lv_join(Y, P3))["left_call"] is False, "yuri wasn't in a room"
+is_in(ex, P3, YID, True, "yuri in lobby voice")
+# xena joins the room again: her lobby voice ends (her apps are told), the lobby's list drops her
+for e in (ex, ey): e.clear()
+voice_in(X, room)
+off = ex.wait(lambda m: m["op"] == "lobby_voice", "lobby voice off")
+assert off["lobby"] == P3 and off["on"] is False and off["channel"] == room, off
+is_in(ey, P3, XID, False, "xena off the lobby's voice list")
+assert any(v["user_id"] == XID and v["channel_id"] == room for v in Ear(Y).ready["voice_states"]), "listed in the room"
+# leaving lobby voice: off the list
+for e in (ex, ey): e.clear()
+lv_leave(Y, P3)
+is_in(ex, P3, YID, False, "yuri left lobby voice")
+voice_out(X)
+for t in (X, Y): call(t, {"op": "leave"})
+# a lobby started from the voice room: the room is its voice (joining lobby voice doesn't take
+# you out of it); someone joining that room is in its voice; leaving the room updates it at once
+voice_in(X, room)
+for e in (ex, ey): e.clear()
+assert call(X, {"op": "host", "game": "plain", "origin": room})["ok"]
+P4 = lobby_of(ex, lambda l: l["game"] == "plain" and l["origin"]["channel"] == room)["id"]
+voice_in(Y, room); assert call(Y, {"op": "join", "id": P4})["ok"]; voice_out(Y)
+is_in(ex, P4, XID, True, "xena in the lobby's call")
+is_in(ex, P4, YID, False, "yuri in no voice")
+for e in (ex, ey): e.clear()
+assert ok(lv_join(X, P4))["left_call"] is False, "the lobby's own call is its voice"
+assert any(v["user_id"] == XID and v["channel_id"] == room for v in Ear(X).ready["voice_states"]), "still in the call"
+voice_in(Y, room)
+is_in(ex, P4, YID, True, "yuri joined the lobby's call: in its voice")
+for e in (ex, ey): e.clear()
+voice_out(Y)
+is_in(ex, P4, YID, False, "yuri left the call: out of its voice at once")
+for t in (X, Y): call(t, {"op": "leave"}); voice_out(t)
 print("games voice ok")

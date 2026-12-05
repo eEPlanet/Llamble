@@ -19,7 +19,8 @@ import { FriendsSidebar, PartiesSidebar } from "./Friends";
 import { useShallow } from "zustand/react/shallow";
 import { BOARD_NAME } from "../names";
 import { logout } from "../App";
-import { hubPackage, isGameHub, useGames } from "../gamehub";
+import { gameName, hubPackage, isGameHub, openGameHub, useGames } from "../gamehub";
+import { setGameVoiceWanted, useGameVoice } from "../gamevoice";
 
 export function Sidebar() {
   const gid = useStore((s) => s.selectedGuild);
@@ -741,7 +742,7 @@ function VoicePanel() {
   const guild = useStore((s) => (channel?.guild_id ? s.guilds[channel.guild_id] : undefined));
   const recipient = useStore((s) => (channel?.kind === "dm" ? channel.recipients?.find((r) => r.id !== s.me?.id) : undefined));
   const ringing = useCalls((c) => !!c.outgoing && c.outgoing.channel_id === v.channelId);
-  if (v.status === "idle" && !v.error) return null;
+  if (v.status === "idle" && !v.error) return <LobbyVoicePanel />;
   if (v.status === "idle" && v.error) {
     return (
       <div className="voice-panel error">
@@ -783,6 +784,29 @@ function VoicePanel() {
         </button>
       </div>
       )}
+    </div>
+  );
+}
+
+/** The voice bar while you're in a game lobby's own voice (one voice at a time: never with a
+ *  voice room's bar). Disconnect leaves it. */
+function LobbyVoicePanel() {
+  const joined = useGameVoice((g) => (g.joined ? g.route?.lobby ?? null : null));
+  const lobby = useGames((s) => s.lobby);
+  if (!joined || !lobby || lobby.id !== joined) return null;
+  return (
+    <div className="voice-panel lobby-voice-panel">
+      <div className="voice-panel-top">
+        <div className="voice-status" onClick={() => openGameHub(lobby.package)}>
+          <div className="voice-label connected">
+            <Icon name="gamepad" size={14} /> Lobby voice
+          </div>
+          <div className="muted small ellipsis">{gameName(lobby.package, lobby.game)}</div>
+        </div>
+        <button className="icon-btn" title="Disconnect" onClick={() => setGameVoiceWanted(null)}>
+          <Icon name="phoneOff" size={20} />
+        </button>
+      </div>
     </div>
   );
 }

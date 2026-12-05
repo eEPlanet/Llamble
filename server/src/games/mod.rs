@@ -1256,3 +1256,28 @@ pub async fn voice_token(State(state): State<Shared>, auth: AuthUser, headers: a
         Err((_, m)) => Err(AppError::bad(m)),
     }
 }
+
+#[derive(Deserialize)]
+pub struct LobbyVoiceReq {
+    #[serde(default)]
+    pub lobby: Option<String>,
+}
+
+/// "Join lobby voice" (or the game's voice_join): one voice at a time, so this takes you out
+/// of the voice room you're in (not the lobby's own call: that's its voice).
+pub async fn voice_join(State(state): State<Shared>, auth: AuthUser, Json(r): Json<LobbyVoiceReq>) -> ApiResult<Json<Value>> {
+    require_enabled(&state)?;
+    let lobby = r.lobby.ok_or_else(|| AppError::bad("which lobby?"))?;
+    match voice::join(&state, &auth.id, &lobby).await {
+        Ok(v) => Ok(Json(v)),
+        Err((403, m)) => Err(AppError::forbidden_msg(&m)),
+        Err((404, _)) => Err(AppError::not_found()),
+        Err((_, m)) => Err(AppError::bad(m)),
+    }
+}
+
+/// Out of a lobby's own voice (no lobby: whichever you're in).
+pub async fn voice_leave(State(state): State<Shared>, auth: AuthUser, Json(r): Json<LobbyVoiceReq>) -> ApiResult<Json<Value>> {
+    voice::leave(&state, &auth.id, r.lobby.as_deref());
+    Ok(Json(json!({ "ok": true })))
+}

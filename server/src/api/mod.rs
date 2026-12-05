@@ -101,6 +101,8 @@ pub fn router(state: Shared) -> Router<Shared> {
         // (a blob_put carries up to 2 MB, base64)
         .route("/api/games/call", post(crate::games::call).layer(DefaultBodyLimit::max(4 * 1024 * 1024)))
         .route("/api/games/voice", post(crate::games::voice_token))
+        .route("/api/games/voice/join", post(crate::games::voice_join))
+        .route("/api/games/voice/leave", post(crate::games::voice_leave))
         .route("/api/games/invite", post(crate::games::invite))
         .route("/api/games/lobbies", get(crate::games::lobbies))
         .route("/api/games/lobbies/{id}", get(crate::games::get_lobby))

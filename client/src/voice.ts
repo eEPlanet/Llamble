@@ -557,6 +557,10 @@ function attachAudio(track: RemoteTrack, p: RemoteParticipant) {
 /** The tutorial's practice rooms: joining one is handled by the tutorial, not a real call. */
 export const voiceHooks: { join?: (channelId: string) => boolean; leave?: () => void } = {};
 
+/** Lobby voice (gamevoice.ts) hooks in here: one voice at a time on a device, so joining a
+ *  voice room and "Leave voice" (the voice bar, the space) drop lobby voice too. */
+export const gameVoiceHooks: { drop?: () => void } = {};
+
 export async function joinVoice(channelId: string) {
   if (voiceHooks.join?.(channelId)) return;
   if (vget().channelId === channelId && room) return;
@@ -576,6 +580,8 @@ export async function joinVoice(channelId: string) {
     });
     return;
   }
+  // one voice at a time: out of lobby voice (the server ends it for your other devices too)
+  gameVoiceHooks.drop?.();
   if (room) await leaveVoice(false);
   if (!window.isSecureContext) {
     vset({ error: "Voice and video need a secure (https://) connection in a browser. Use the desktop app, or open Llamble through its HTTPS address." });
@@ -773,6 +779,8 @@ if (typeof window !== "undefined" && !window.llambleNative && !isAndroidApp) {
 
 export async function leaveVoice(notify = true) {
   voiceHooks.leave?.();
+  // "Leave voice" leaves whatever you're in (lobby voice too); moving rooms (notify off) doesn't
+  if (notify) gameVoiceHooks.drop?.();
   wanted = null;
   // the phone stops capturing its screen too
   if (appSound) {
