@@ -199,7 +199,9 @@ onEvent((t, d) => {
     if (d.channel_id === useVoice.getState().channelId) useBotVoice.setState({ thinking: { channel: d.channel_id, question: d.question, at: Date.now() } });
   } else if (t === "BOT_SPEAK") {
     if (d.channel_id !== useVoice.getState().channelId) return;
-    useBotVoice.setState({ thinking: null, caption: { text: d.text, at: Date.now(), asked_by: d.asked_by } });
+    // a note when it fell back (the main voice was busy): shown with the words
+    const text = d.note ? `${d.text} (${d.note})` : d.text;
+    useBotVoice.setState({ thinking: null, caption: { text, at: Date.now(), asked_by: d.asked_by } });
     if (d.audio_url && !useVoice.getState().deafened) {
       const a = new Audio(media(d.audio_url));
       a.volume = Math.min(1, Number(prefs.get("botVolume", "1")));
@@ -212,10 +214,10 @@ onEvent((t, d) => {
       a.play().catch(() => useBotVoice.setState({ speaking: false }));
       a.onended = () => {
         setTimeout(() => useBotVoice.setState({ speaking: false }), 500);
-        setTimeout(() => clearCaption(d.text), 2500);
+        setTimeout(() => clearCaption(text), 2500);
       };
       a.onerror = () => useBotVoice.setState({ speaking: false });
-    } else setTimeout(() => clearCaption(d.text), Math.max(4000, d.text.length * 70));
+    } else setTimeout(() => clearCaption(text), Math.max(4000, text.length * 70));
   }
 });
 

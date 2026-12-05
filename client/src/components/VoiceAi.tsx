@@ -83,7 +83,7 @@ export function VoiceAiAdmin() {
     <div>
       <div className="profile-section">Talking with Llamble in voice calls</div>
       <p className="muted small">
-        People say "Hey Llamble" in a voice call and it answers out loud for everyone. Speech is turned into text here on the NAS (Whisper) and answers are spoken with Kokoro, a natural-sounding voice that runs on the CPU. Nothing is
+        People say "Hey Llamble" in a voice call and it answers out loud for everyone. Speech is turned into text here on the NAS (Whisper) and answers are spoken by the speech engine below (Ming, or the light voice Kokoro). Nothing is
         sent anywhere else. Each server's owner decides whether Llamble listens in their server (Server Settings → AI Bot).
       </p>
       {!d.installed && <p className="error-text">This server build doesn't include the speech tools. Update the Llamble image.</p>}
@@ -180,6 +180,175 @@ export function VoiceAiAdmin() {
         </>
       )}
     </div>
+  );
+}
+
+/** Master Admin: Llamble's speech engine (Ming, the light voice Kokoro), who goes first, and
+ * what games may ask for. */
+export function SpeechEngineAdmin() {
+  const [d, setD] = useState<any>(null);
+  const [live, setLive] = useState<any>(null);
+  const load = () => api("/api/admin/voices").then(setD).catch(() => {});
+  useEffect(() => {
+    load();
+    const t = setInterval(load, 3000);
+    return () => clearInterval(t);
+  }, []);
+  if (!d) return null;
+  const s = d.settings;
+  const st = d.status;
+  const dl = st.download;
+  const save = (patch: any) =>
+    api("/api/admin/voices", { method: "PUT", body: patch })
+      .then(setD)
+      .catch((e) => toast(e.message, "error"));
+  const hear = async (id: string) => {
+    try {
+      const r = await fetch(`${session.server}/api/voices/hear`, {
+        method: "POST",
+        headers: { Authorization: "Bearer " + session.token, "content-type": "application/json" },
+        body: JSON.stringify({ id }),
+      });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "couldn't make speech");
+      new Audio(URL.createObjectURL(await r.blob())).play();
+    } catch (e: any) {
+      toast(e.message, "error");
+    }
+  };
+  const pct = dl.total_bytes ? Math.round((dl.done_bytes / dl.total_bytes) * 100) : 0;
+  const engine = st.engine === "ming" ? "Ming" : st.engine === "kokoro" ? "Kokoro (light voice)" : "none: captions only";
+  return (
+    <div>
+      <div className="profile-section">Generated voices</div>
+      <p className="muted small">
+        One speech engine for everything that talks: "Hey Llamble" answers, voicemail greetings and games. Ming is the main voice (about 3 GB, downloaded once from Hugging Face); it runs on this computer's graphics when the container can
+        use them, else on the CPU. Kokoro is a small light voice for when Ming is busy or slow. Nothing is sent anywhere else.
+      </p>
+      {!st.installed && <p className="error-text">This server build doesn't include the Ming voice engine. Update the Llamble image.</p>}
+      <div className="perm-row">
+        <div>
+          <div className="bold">Generated voices (Ming)</div>
+          <div className="muted small">Speaking now with: {engine}</div>
+        </div>
+        <Toggle on={s.enabled} onChange={(v) => save({ enabled: v })} />
+      </div>
+      {s.enabled && (
+        <div className={"rs " + (dl.ming === "ready" ? "ok" : dl.error ? "err" : "off")}>
+          <b>Ming</b> {dl.ming === "downloading" ? `downloading ${dl.file || ""}… ${pct}%` : dl.error ? dl.error : dl.ming === "ready" ? `ready${dl.device ? ` (running on the ${dl.device.toUpperCase()})` : ""}` : "waiting to download"}
+        </div>
+      )}
+      <div className="perm-row">
+        <div>
+          <div className="bold">Light voice (Kokoro)</div>
+          <div className="muted small">Small and quick on the CPU. Used when Ming isn't installed, and for Llamble's own answers when Ming can't keep up.</div>
+        </div>
+        <Toggle on={s.kokoro} onChange={(v) => save({ kokoro: v })} />
+      </div>
+      <label>
+        Where it runs
+        <select value={s.device} onChange={(e) => save({ device: e.target.value })}>
+          <option value="auto">This computer's graphics if it has them, else the CPU</option>
+          <option value="gpu">Graphics (GPU)</option>
+          <option value="cpu">CPU</option>
+          <option value="off">Off: captions only</option>
+        </select>
+      </label>
+      <label>
+        When games and Llamble both want to talk
+        <select value={s.first} onChange={(e) => save({ first: e.target.value })}>
+          <option value="games">Games first (lines due now)</option>
+          <option value="llamble">Llamble's answers first</option>
+        </select>
+      </label>
+      <label>
+        Most of the engine games may use while Llamble waits: {s.games_max_share}%
+        <input type="range" min={10} max={100} step={5} defaultValue={s.games_max_share} onMouseUp={(e) => save({ games_max_share: Number((e.target as HTMLInputElement).value) })} onTouchEnd={(e) => save({ games_max_share: Number((e.target as HTMLInputElement).value) })} />
+      </label>
+      <div className="perm-row">
+        <div>
+          <div className="bold">Game voices</div>
+          <div className="muted small">Games may ask Llamble to say lines (announcers, characters). Off: games show captions instead. Each server's managers can also turn them off there.</div>
+        </div>
+        <Toggle on={s.game_voices} onChange={(v) => save({ game_voices: v })} />
+      </div>
+      {s.game_voices && (
+        <div className="row gap">
+          <label>
+            Lines a minute per match
+            <input type="number" min={1} max={120} defaultValue={s.lines_per_min} onBlur={(e) => save({ lines_per_min: Number(e.target.value) })} />
+          </label>
+          <label>
+            Engine seconds per match
+            <input type="number" min={1} max={3600} defaultValue={s.match_budget_s} onBlur={(e) => save({ match_budget_s: Number(e.target.value) })} />
+          </label>
+        </div>
+      )}
+      <div className="perm-row">
+        <div>
+          <div className="bold">Voice cloning</div>
+          <div className="muted small">Presets may copy a voice from a recording. Each one needs a yes that the person allowed it, and cloned voices are never offered to kids.</div>
+        </div>
+        <Toggle on={s.cloning} onChange={(v) => save({ cloning: v })} />
+      </div>
+      <div className="small">
+        Right now: {st.measured ? `${st.rtf}× real time` : "not measured yet"}
+        {st.fast ? " · fast enough for games" : " · slow: games get captions or fewer lines"}
+        {st.live_ok ? "" : " · Llamble's answers use the light voice or text"} · {st.queue_len} waiting · games used {st.games_share}% of the last minute
+      </div>
+      <div className="row gap" style={{ flexWrap: "wrap", marginTop: 6 }}>
+        {d.defaults.map((p: any) => (
+          <button key={p.id} className="btn" disabled={st.engine === "none"} onClick={() => hear(p.id)} title={p.test_line}>
+            ▶ {p.name}
+          </button>
+        ))}
+        <button className="btn" onClick={() => api("/api/admin/voices/live-test", { method: "POST", body: {} }).then(setLive).catch((e) => toast(e.message, "error"))}>
+          Test Llamble's voice now
+        </button>
+      </div>
+      {live && <p className="small">{live.engine === "none" ? "Text only" : `Speaks with ${live.engine === "ming" ? "Ming" : "Kokoro"}`}{live.note ? `: ${live.note}` : ""}</p>}
+    </div>
+  );
+}
+
+/** Server managers: games may talk in this server (or show captions). */
+export function GuildGameVoices({ guildId }: { guildId: string }) {
+  const [on, setOn] = useState<boolean | null>(null);
+  useEffect(() => {
+    api(`/api/guilds/${guildId}/game-voices`).then((r: any) => setOn(r.game_voices)).catch(() => {});
+  }, [guildId]);
+  if (on === null) return null;
+  return (
+    <div className="perm-row">
+      <div>
+        <div className="bold">Game voices</div>
+        <div className="muted small">Games started in this server may have Llamble say lines out loud. Off: they show captions.</div>
+      </div>
+      <Toggle
+        on={on}
+        onChange={(v) =>
+          api(`/api/guilds/${guildId}/game-voices`, { method: "PUT", body: { game_voices: v } })
+            .then(() => setOn(v))
+            .catch((e) => toast(e.message, "error"))
+        }
+      />
+    </div>
+  );
+}
+
+/** Your "Game voices" volume (0 mutes them: captions only). Kept on the server, so every app
+ * and the games get it. */
+export function GameVoicesVolume() {
+  const [v, setV] = useState<number | null>(null);
+  useEffect(() => {
+    api("/api/users/@me/game-voices").then((r: any) => setV(r.volume)).catch(() => {});
+  }, []);
+  if (v === null) return null;
+  const put = (n: number) => api("/api/users/@me/game-voices", { method: "PUT", body: { volume: n } }).then((r: any) => setV(r.volume)).catch((e) => toast(e.message, "error"));
+  return (
+    <label>
+      Game voices (lines games ask Llamble to say){v === 0 ? ": muted, captions only" : ""}
+      <input type="range" min={0} max={100} step={5} defaultValue={v} onMouseUp={(e) => put(Number((e.target as HTMLInputElement).value))} onTouchEnd={(e) => put(Number((e.target as HTMLInputElement).value))} />
+    </label>
   );
 }
 

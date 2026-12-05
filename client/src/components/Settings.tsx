@@ -26,7 +26,7 @@ import { Family, ResetRequests } from "./Family";
 import { RecoveryCodeSection } from "./Recovery";
 import { CameraFxPicker } from "./CameraFx";
 import { PicturesAdmin } from "./PicturesAdmin";
-import { BotToolsAdmin, GuildVoiceListen, MicTest, VoiceAiAdmin } from "./VoiceAi";
+import { BotToolsAdmin, GameVoicesVolume, GuildGameVoices, GuildVoiceListen, MicTest, SpeechEngineAdmin, VoiceAiAdmin } from "./VoiceAi";
 import { WatchAdmin } from "./Watch";
 import { JOIN_MODES } from "./Discover";
 import { GreetingSettings } from "./VoiceMessage";
@@ -584,6 +584,7 @@ function BotSettings({ guildId }: { guildId: string }) {
         <Toggle on={s.enabled} onChange={(v) => save({ enabled: v })} />
       </div>
       <GuildVoiceListen guildId={guildId} botEnabled={s.enabled} value={!!s.voice_listen} onChange={(v) => setS({ ...s, voice_listen: v })} />
+      <GuildGameVoices guildId={guildId} />
       <label>
         Personality / instructions
         <textarea
@@ -703,6 +704,7 @@ export function UserSettings({ tab: initial }: { tab?: string }) {
           <BotToolsAdmin />
           <PicturesAdmin />
           <VoiceAiAdmin />
+          <SpeechEngineAdmin />
         </div>
       )}
       {tab === "about" && <About />}
@@ -990,6 +992,7 @@ function VoiceSettings() {
         Llamble's voice volume (in calls)
         <input type="range" min={0} max={1} step={0.05} defaultValue={prefs.get("botVolume", "1")} onChange={(e) => set("botVolume", e.target.value)} />
       </label>
+      <GameVoicesVolume />
       <div className="profile-section">Camera effects</div>
       <CameraFxPicker preview />
     </div>
