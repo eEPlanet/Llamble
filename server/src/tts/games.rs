@@ -115,6 +115,7 @@ struct MatchVoice {
     cache: HashMap<String, Arc<GameClip>>,
     cache_order: VecDeque<String>,
     gate: LineGate,
+    ahead_gate: LineGate,
     budget: Budget,
     per_conn: HashMap<String, u32>,
     kids: HashMap<String, bool>,
@@ -505,13 +506,14 @@ async fn on_say(state: &Shared, mid: &str, mv: &mut MatchVoice, v: &Value) {
     }
     // the owner's limits as they are now
     mv.gate.per_min = s.lines_per_min as usize;
+    mv.ahead_gate.per_min = s.ahead_lines_per_min as usize;
     mv.budget.max_ms = s.match_budget_s as i64 * 1000;
     let st = status_of(state, mv);
     let refuse = if !st.0 {
         Some(st.3.unwrap_or("not_available"))
     } else if mv.pending.len() >= MAX_PENDING {
         Some("busy")
-    } else if !mv.gate.allow(now_ms()) {
+    } else if !(if now_class { mv.gate.allow(now_ms()) } else { mv.ahead_gate.allow(now_ms()) }) {
         Some("rate_limited")
     } else {
         None
@@ -785,6 +787,7 @@ async fn new_voice(state: &Shared, package: String, version: String, guild: Opti
         cache,
         cache_order,
         gate: LineGate::new(s.lines_per_min as usize),
+        ahead_gate: LineGate::new(s.ahead_lines_per_min as usize),
         budget: Budget::new(s.match_budget_s as i64 * 1000),
         per_conn: HashMap::new(),
         kids: HashMap::new(),

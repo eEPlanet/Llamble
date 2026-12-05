@@ -64,8 +64,10 @@ pub struct TtsSettings {
     pub games_max_share: u32,
     /// games may ask for speech at all
     pub game_voices: bool,
-    /// per match
+    /// per match: new lines due now a minute
     pub lines_per_min: u32,
+    /// per match: new lines made ahead a minute (lines already in a cache are free)
+    pub ahead_lines_per_min: u32,
     pub max_chars: u32,
     /// engine time per match (seconds)
     pub match_budget_s: u32,
@@ -91,6 +93,7 @@ impl Default for TtsSettings {
             games_max_share: 70,
             game_voices: true,
             lines_per_min: 20,
+            ahead_lines_per_min: 120,
             max_chars: 200,
             match_budget_s: 300,
             clips_per_player: 400,
@@ -130,6 +133,7 @@ fn tidy(mut s: TtsSettings) -> Result<TtsSettings, String> {
     }
     s.games_max_share = s.games_max_share.clamp(10, 100);
     s.lines_per_min = s.lines_per_min.clamp(1, 120);
+    s.ahead_lines_per_min = s.ahead_lines_per_min.clamp(1, 600);
     s.max_chars = s.max_chars.clamp(20, MAX_CHARS);
     s.match_budget_s = s.match_budget_s.clamp(1, 3600);
     s.clips_per_player = s.clips_per_player.clamp(10, 5000);

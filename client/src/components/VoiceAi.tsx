@@ -274,8 +274,12 @@ export function SpeechEngineAdmin() {
       {s.game_voices && (
         <div className="row gap">
           <label>
-            Lines a minute per match
+            Lines due now a minute per match
             <input type="number" min={1} max={120} defaultValue={s.lines_per_min} onBlur={(e) => save({ lines_per_min: Number(e.target.value) })} />
+          </label>
+          <label>
+            Lines made ahead a minute per match
+            <input type="number" min={1} max={600} defaultValue={s.ahead_lines_per_min} onBlur={(e) => save({ ahead_lines_per_min: Number(e.target.value) })} />
           </label>
           <label>
             Engine seconds per match
