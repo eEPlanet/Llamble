@@ -2,7 +2,8 @@
 //! made into the shared cache in the background after it's installed or updated, so matches
 //! find them ready. Lowest priority: a line is asked for only when nothing else is waiting
 //! (the scheduler is idle), one at a time. It picks up where it was (what's in the shared cache
-//! is done), pauses while the shared cache is full, and the owner can turn it off.
+//! is done), pauses while the shared cache is full. It's off unless the owner turns it on, and
+//! it can't run when the owner keeps no voice lines (there'd be nowhere to put them).
 //!
 //! The file: `{"styles": {"host": "announcer", ...}, "lines": [{"line", "text", "style"}...]}`
 //! (or just the list of lines). A style is a preset id (the game's own `voices`, Llamble's
@@ -47,6 +48,11 @@ static WAKE: Lazy<Notify> = Lazy::new(Notify::new);
 
 fn poll_ms() -> u64 {
     std::env::var("LLAMBLE_TTS_WARM_POLL_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(1000)
+}
+
+/// Warm-up may run: the owner turned it on and voice lines are kept.
+pub fn may_run(s: &super::TtsSettings) -> bool {
+    s.warm_up && s.keep_lines != "none"
 }
 
 /// Something changed (settings, a game, the engine got free): look again.
@@ -169,7 +175,7 @@ pub fn start(state: Shared) {
                 _ = WAKE.notified() => {}
                 _ = tokio::time::sleep(Duration::from_millis(poll_ms())) => {}
             }
-            if !settings().warm_up || super::engine_now(&state) == "none" || shared::full() || !super::idle() {
+            if !may_run(&settings()) || super::engine_now(&state) == "none" || shared::full() || !super::idle() {
                 continue;
             }
             let Some((package, version, line)) = next() else { continue };
@@ -209,8 +215,11 @@ pub fn start(state: Shared) {
 }
 
 /// A game's warm lines: (ready, total), for voice_progress. None: it has none (or that
-/// version isn't the installed one).
+/// version isn't the installed one, or no voice lines are kept).
 pub fn progress_for(package: &str, version: &str) -> Option<(usize, usize)> {
+    if shared::off() {
+        return None;
+    }
     let g = PKGS.lock().unwrap();
     let p = g.get(package).filter(|p| p.version == version && !p.lines.is_empty())?;
     let done = p.lines.iter().filter(|l| shared::has(package, version, &l.key)).count();
@@ -219,7 +228,8 @@ pub fn progress_for(package: &str, version: &str) -> Option<(usize, usize)> {
 
 /// For admins (Settings → AI Model → Generated voices).
 pub fn summary() -> Value {
-    let on = settings().warm_up;
+    let s = settings();
+    let (on, kept) = (s.warm_up, s.keep_lines != "none");
     let full = shared::full();
     let g = PKGS.lock().unwrap();
     let mut out: Vec<Value> = g
@@ -227,7 +237,9 @@ pub fn summary() -> Value {
         .map(|(id, p)| {
             let done = p.lines.iter().filter(|l| shared::has(id, &p.version, &l.key)).count();
             let total = p.lines.len();
-            let state = if done + p.failed.len() >= total {
+            let state = if !kept {
+                "not_kept"
+            } else if done + p.failed.len() >= total {
                 "done"
             } else if !on {
                 "off"

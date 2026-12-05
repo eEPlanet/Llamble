@@ -10,12 +10,15 @@
 # voicemail greetings in Ming's voice. Then (a second game, sp.quiz): warm-up of the game's fixed
 # lines only when the engine is idle (and picking up where it paused), lines made in the lobby
 # (voice_lobby) carried into the match, say_many, need_by_ms ordering, voice_progress (asked and
-# pushed), the shared cache across matches (and cleared on update and removal), and media_play
-# only for clips the manifest names.
+# pushed), the shared cache across matches (and cleared on update and removal), media_play
+# only for clips the manifest names, and the owner's saved voice lines (warm-up off by default,
+# each game's space, clear one or all, keep none: nothing written and warm-up blocked, keep
+# days: lines not used expire).
 # Needs LLAMBLE_MING_BIN=tests/fake_ming.py, FAKE_MING_RTF_FILE=/tmp/fake_ming_rtf,
 # FAKE_MING_LOG=/tmp/fake_ming.log, FAKE_MING_NO_GPU=1, LLAMBLE_TTS_RECOVER_MS=1500,
 # LLAMBLE_HF_ENDPOINT=http://127.0.0.1:8097 (mock_hf.py), LLAMBLE_VOICE_MODELS_URL=http://127.0.0.1:8094,
-# LLAMBLE_TTS_BIN=tests/fake_tts.py, LLAMBLE_STORE_URL=http://127.0.0.1:8188 (run_all.sh sets them).
+# LLAMBLE_TTS_BIN=tests/fake_tts.py, LLAMBLE_STORE_URL=http://127.0.0.1:8188,
+# LLAMBLE_TTS_DAY_MS=6000, LLAMBLE_TTS_EXPIRE_POLL_MS=200 (run_all.sh sets them).
 import base64, functools, io, json, os, sys, tarfile, threading, time, requests
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from websocket import create_connection
@@ -149,8 +152,10 @@ def ming_log():
 def admin(**kw):
     return ok(requests.put(B + "/api/admin/voices", headers=H(A), json=kw))
 
-# warm-up waits for the second game's part (it would make lines whenever the engine is idle)
-assert admin(warm_up=False)["settings"]["warm_up"] is False
+# warm-up is off by default (the owner turns it on); lines are kept until the cache is full
+g0 = ok(requests.get(B + "/api/admin/voices", headers=H(A)))["settings"]
+assert g0["warm_up"] is False and g0["keep_lines"] == "until_full" and g0["keep_days"] == 30, g0
+assert requests.put(B + "/api/admin/voices", headers=H(A), json={"keep_lines": "forever"}).status_code == 400
 
 # ---- no voice installed: the game hears so at the start, and a line due now shows as words
 st = got(lambda v: v["op"] == "voice_status", "first voice_status")
@@ -505,6 +510,75 @@ r1 = until(lambda: next((v for v in x3voice() if v["op"] == "voice_ready" and v.
 r2 = until(lambda: next((v for v in x3voice() if v["op"] == "voice_ready" and v.get("line") == "p1"), None), "p1 in another match")
 assert r1["cached"] is True and r2["cached"] is False, (r1, r2)
 assert [l["text"] for l in ming_log()[n:] if not l["text"].endswith(" is here!")] == ["Good luck, wren!"], "only the line that wasn't shared was made again"
+
+# ---- saved voice lines: each game's space, clear one, days, keep none, clear all
+def sv():
+    return ok(requests.get(B + "/api/admin/voices/saved", headers=H(A)))
+def qsaved():
+    return next((x for x in sv()["games"] if x["package"] == Q), None)
+def x3ready(line):
+    return until(lambda: next((v for v in x3voice() if v["op"] == "voice_ready" and v.get("line") == line), None), line + " in match 3", 15)
+assert requests.get(B + "/api/admin/voices/saved", headers=H(W)).status_code == 403
+assert requests.delete(f"{B}/api/admin/voices/saved/{Q}", headers=H(W)).status_code == 403
+assert requests.delete(B + "/api/admin/voices/saved", headers=H(W)).status_code == 403
+l0 = sv()
+assert qsaved() == {"package": Q, "name": "Quiz Night", "bytes": shared_before["bytes"], "lines": 7}, l0
+assert l0["lines"] == 7 and l0["bytes"] == shared_before["bytes"] and l0["keep_lines"] == "until_full", l0
+# clear one game (warm-up off so it doesn't make them again): the match goes on, lines are made again
+admin(warm_up=False)
+r = ok(requests.delete(f"{B}/api/admin/voices/saved/{Q}", headers=H(A)))
+assert r["lines"] == 7 and r["bytes"] == shared_before["bytes"], r
+assert qsaved() is None and sv()["lines"] == 0
+assert warm()["done"] == 0
+n = len(ming_log())
+x3({"event": "say", "line": "r2", "text": "Round two!", "style": "host", "shared": True},
+   {"event": "say", "line": "w1b", "text": WARM[0]["text"], "style": "host", "shared": True})
+assert x3ready("r2")["cached"] is False and x3ready("w1b")["cached"] is False
+assert [l["text"] for l in ming_log()[n:]] == ["Round two!", WARM[0]["text"]], "cleared lines are made again"
+until(lambda: (qsaved() or {}).get("lines") == 2, "made again and saved")
+# a line the match already has still plays from its own cache
+x3({"event": "say", "line": "w1c", "text": "Welcome to Quiz Night!", "style": "host", "shared": True})
+assert x3ready("w1c")["cached"] is True
+
+# keep days (a "day" is 6 s here): a line used since stays, the rest go
+admin(warm_up=True)
+until(lambda: warm()["done"] == 6, "warmed again", 30)
+admin(warm_up=False)
+assert sv()["lines"] == 7
+s1 = admin(keep_lines="days", keep_days=0)["settings"]
+assert s1["keep_lines"] == "days" and s1["keep_days"] == 1, s1
+time.sleep(2)
+x3({"event": "say", "line": "w2b", "text": WARM[1]["text"], "style": "host", "shared": True})
+assert x3ready("w2b")["cached"] is True
+until(lambda: sv()["lines"] == 1, "lines not used in a day gone", 15)
+assert warm()["done"] == 1, warm()
+until(lambda: sv()["lines"] == 0, "the used one goes a day after its use", 15)
+
+# keep none: what's there is deleted, nothing new is written, warm-up can't run
+admin(keep_lines="until_full", warm_up=True)
+until(lambda: sv()["lines"] == 6, "warmed for keep none", 30)
+s2 = admin(keep_lines="none")
+assert s2["settings"]["keep_lines"] == "none" and s2["settings"]["warm_up"] is True
+assert sv()["games"] == [] and sv()["lines"] == 0 and s2["status"]["shared"]["lines"] == 0
+assert warm()["state"] == "not_kept" and warm()["done"] == 0, warm()
+n = len(ming_log())
+x3({"event": "say", "line": "r3", "text": "Round three!", "style": "host", "shared": True})
+assert x3ready("r3")["cached"] is False
+time.sleep(1.5)
+assert [l["text"] for l in ming_log()[n:]] == ["Round three!"], "warm-up doesn't run"
+assert sv()["lines"] == 0 and warm()["done"] == 0
+pn = len([v for v in x3voice() if v["op"] == "voice_progress"])
+x3({"event": "voice_progress_ask"})
+pg = until(lambda: (lambda ps: ps[-1] if len(ps) > pn else None)([v for v in x3voice() if v["op"] == "voice_progress"]), "progress with keep none")
+assert "warm" not in pg, pg
+
+# clear all
+admin(keep_lines="until_full")
+until(lambda: sv()["lines"] == 6, "warmed for clear all", 30)
+admin(warm_up=False)
+r = ok(requests.delete(B + "/api/admin/voices/saved", headers=H(A)))
+assert r["lines"] == 6 and r["bytes"] > 0, r
+assert sv() == {"games": [], "bytes": 0, "lines": 0, "keep_lines": "until_full", "keep_days": 1}, sv()
 call(X, {"op": "leave"}, Q)
 
 # ---- an update clears the game's shared lines (and warms the new version); removal clears all

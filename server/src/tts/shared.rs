@@ -1,8 +1,13 @@
 //! The shared voice cache: game lines that are the same in every match (a game marks them
 //! `shared: true`, and its warm-up lines) kept on disk per game package + version + voice +
-//! text, so a later match gets them at once without the engine. A size cap (the owner's
-//! setting, 500 MB by default) drops the least recently used first. A game's lines go when it
+//! text, so a later match gets them at once without the engine. The owner picks how long lines
+//! are kept (Settings → AI Model → Generated voices, "Keep voice lines"): until the cache is
+//! full (a size cap, 500 MB by default, drops the least recently used first), lines not used in
+//! N days (checked at start and every hour), or none (nothing is written; turning it on deletes
+//! what's there). The owner can also clear one game's lines, or all. A game's lines go when it
 //! updates (other versions) or is removed. Only the installed (active) version is written.
+//! Clearing never breaks a match: a clip already read is already sent, and a line asked for
+//! later is simply made again.
 //!
 //! Files: `<data>/voice/shared/<package>/<version>/<hash>-<ms>.<ogg|wav>`; the index is rebuilt
 //! from them at start (a file's modified time is when it was last used).
@@ -23,11 +28,13 @@ pub struct Entry {
     pub format: String,
     pub bytes: u64,
     used: u64,
+    /// when it was last used (ms since 1970), for "not used in N days"
+    pub last: i64,
 }
 
 impl Entry {
     pub fn new(package: &str, version: &str, hash: &str, ms: i64, format: &str, bytes: u64) -> Self {
-        Entry { package: package.into(), version: version.into(), hash: hash.into(), ms, format: format.into(), bytes, used: 0 }
+        Entry { package: package.into(), version: version.into(), hash: hash.into(), ms, format: format.into(), bytes, used: 0, last: 0 }
     }
     fn id(&self) -> String {
         id_of(&self.package, &self.version, &self.hash)
@@ -60,12 +67,13 @@ impl Index {
     pub fn has(&self, package: &str, version: &str, hash: &str) -> bool {
         self.entries.contains_key(&id_of(package, version, hash))
     }
-    /// Look one up (it counts as used now).
-    pub fn get(&mut self, package: &str, version: &str, hash: &str) -> Option<Entry> {
+    /// Look one up (it counts as used at `now`).
+    pub fn get(&mut self, package: &str, version: &str, hash: &str, now: i64) -> Option<Entry> {
         self.tick += 1;
         let t = self.tick;
         let e = self.entries.get_mut(&id_of(package, version, hash))?;
         e.used = t;
+        e.last = e.last.max(now);
         Some(e.clone())
     }
     /// Add one (used now). Returns the entries dropped to stay under the cap (the new one too,
@@ -101,6 +109,38 @@ impl Index {
         }
         gone
     }
+    /// "Not used in N days": the lines last used before `before` go.
+    pub fn expire(&mut self, before: i64) -> Vec<Entry> {
+        let ids: Vec<String> = self.entries.values().filter(|e| e.last < before).map(|e| e.id()).collect();
+        self.remove_ids(ids)
+    }
+    /// The owner cleared one game's lines (every version), or all (None).
+    pub fn clear(&mut self, package: Option<&str>) -> Vec<Entry> {
+        let ids: Vec<String> = self.entries.values().filter(|e| package.is_none_or(|p| e.package == p)).map(|e| e.id()).collect();
+        self.remove_ids(ids)
+    }
+    fn remove_ids(&mut self, ids: Vec<String>) -> Vec<Entry> {
+        let mut gone = vec![];
+        for id in ids {
+            if let Some(e) = self.entries.remove(&id) {
+                self.total -= e.bytes;
+                gone.push(e);
+            }
+        }
+        gone
+    }
+    /// Each game's lines: (package, bytes, lines), biggest first.
+    pub fn by_package(&self) -> Vec<(String, u64, usize)> {
+        let mut m: HashMap<&str, (u64, usize)> = HashMap::new();
+        for e in self.entries.values() {
+            let x = m.entry(e.package.as_str()).or_default();
+            x.0 += e.bytes;
+            x.1 += 1;
+        }
+        let mut out: Vec<(String, u64, usize)> = m.into_iter().map(|(p, (b, n))| (p.to_string(), b, n)).collect();
+        out.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        out
+    }
     #[cfg(test)]
     pub fn count(&self, package: &str, version: &str) -> usize {
         self.entries.values().filter(|e| e.package == package && e.version == version).count()
@@ -129,6 +169,29 @@ fn seg(s: &str) -> String {
 
 fn path_of(e: &Entry) -> Option<PathBuf> {
     Some(DIR.get()?.join(seg(&e.package)).join(seg(&e.version)).join(e.file_name()))
+}
+
+/// What the owner chose to keep: until_full | days | none.
+fn keep() -> String {
+    super::settings().keep_lines
+}
+
+/// Nothing is kept ("Keep voice lines": none).
+pub fn off() -> bool {
+    keep() == "none"
+}
+
+/// How long a day is (tests make it short).
+fn day_ms() -> i64 {
+    std::env::var("LLAMBLE_TTS_DAY_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(86_400_000)
+}
+
+fn expire_poll_ms() -> u64 {
+    std::env::var("LLAMBLE_TTS_EXPIRE_POLL_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(3_600_000)
+}
+
+fn now() -> i64 {
+    crate::error::now_ms()
 }
 
 fn remove_files(gone: Vec<Entry>) {
@@ -165,8 +228,10 @@ pub async fn load(dir: PathBuf, cap: u64) {
                     if !(fmt == "ogg" || fmt == "wav") {
                         continue;
                     }
-                    let e = Entry::new(&p.file_name().to_string_lossy(), &v.file_name().to_string_lossy(), h, ms, fmt, meta.len());
-                    found.push((meta.modified().unwrap_or(std::time::UNIX_EPOCH), e));
+                    let mut e = Entry::new(&p.file_name().to_string_lossy(), &v.file_name().to_string_lossy(), h, ms, fmt, meta.len());
+                    let t = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+                    e.last = t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+                    found.push((t, e));
                 }
             }
         }
@@ -186,6 +251,71 @@ pub async fn load(dir: PathBuf, cap: u64) {
         gone
     };
     remove_files(gone);
+    // what the owner keeps may have changed while it was off
+    if off() {
+        clear(None).await;
+    } else {
+        expire_now();
+    }
+}
+
+/// "Not used in N days": checked every hour (and at start).
+pub fn start_expiry() {
+    tokio::spawn(async {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(expire_poll_ms())).await;
+            expire_now();
+        }
+    });
+}
+
+/// Lines not used in the owner's N days go (when that's what they keep).
+pub fn expire_now() -> usize {
+    let s = super::settings();
+    if s.keep_lines != "days" {
+        return 0;
+    }
+    let before = now() - s.keep_days.clamp(1, 365) as i64 * day_ms();
+    let gone = IDX.lock().unwrap().expire(before);
+    let n = gone.len();
+    remove_files(gone);
+    n
+}
+
+/// The owner changed what's kept: none deletes what's there; days checks now.
+pub async fn keep_changed() {
+    if off() {
+        clear(None).await;
+    } else {
+        expire_now();
+    }
+}
+
+/// The owner cleared one game's saved lines (every version), or all (None): (lines, bytes).
+/// A match that already read a clip has it; a line asked for later is made again.
+pub async fn clear(package: Option<&str>) -> (usize, u64) {
+    let gone = IDX.lock().unwrap().clear(package);
+    let n = (gone.len(), gone.iter().map(|e| e.bytes).sum());
+    let Some(dir) = DIR.get().cloned() else { return n };
+    let target = package.map(|p| dir.join(seg(p)));
+    let _ = tokio::task::spawn_blocking(move || match target {
+        Some(d) => {
+            let _ = std::fs::remove_dir_all(d);
+        }
+        None => {
+            let Ok(pkgs) = std::fs::read_dir(&dir) else { return };
+            for p in pkgs.flatten() {
+                let _ = std::fs::remove_dir_all(p.path());
+            }
+        }
+    })
+    .await;
+    n
+}
+
+/// Each game's saved lines: (package, bytes, lines), biggest first.
+pub fn by_package() -> Vec<(String, u64, usize)> {
+    IDX.lock().unwrap().by_package()
 }
 
 /// The owner changed the size cap.
@@ -211,7 +341,7 @@ pub fn has(package: &str, version: &str, key: &str) -> bool {
 /// A line from the cache: (the clip's bytes, its format, its length in ms).
 pub async fn get(package: &str, version: &str, key: &str) -> Option<(Vec<u8>, String, i64)> {
     let h = hash(key);
-    let e = IDX.lock().unwrap().get(package, version, &h)?;
+    let e = IDX.lock().unwrap().get(package, version, &h, now())?;
     let p = path_of(&e)?;
     match tokio::fs::read(&p).await {
         Ok(b) => {
@@ -236,10 +366,11 @@ pub async fn get(package: &str, version: &str, key: &str) -> Option<(Vec<u8>, St
 
 /// Keep a line (only for the installed version of its game).
 pub async fn put(package: &str, version: &str, key: &str, bytes: &[u8], format: &str, ms: i64) {
-    if ACTIVE.get(package).map(|v| v.as_str() != version).unwrap_or(true) {
+    if off() || ACTIVE.get(package).map(|v| v.as_str() != version).unwrap_or(true) {
         return;
     }
-    let e = Entry::new(package, version, &hash(key), ms, format, bytes.len() as u64);
+    let mut e = Entry::new(package, version, &hash(key), ms, format, bytes.len() as u64);
+    e.last = now();
     let Some(p) = path_of(&e) else { return };
     if let Some(d) = p.parent() {
         if tokio::fs::create_dir_all(d).await.is_err() {
@@ -249,6 +380,11 @@ pub async fn put(package: &str, version: &str, key: &str, bytes: &[u8], format: 
     let part = p.with_extension("part");
     if tokio::fs::write(&part, bytes).await.is_err() || tokio::fs::rename(&part, &p).await.is_err() {
         let _ = tokio::fs::remove_file(&part).await;
+        return;
+    }
+    // switched to keep none (or cleared) while it was being written: not kept
+    if off() {
+        let _ = tokio::fs::remove_file(&p).await;
         return;
     }
     let gone = IDX.lock().unwrap().put(e);
@@ -285,7 +421,7 @@ pub async fn set_active(package: &str, version: Option<&str>) {
 
 pub fn summary() -> Value {
     let idx = IDX.lock().unwrap();
-    json!({ "bytes": idx.total, "cap_bytes": idx.cap, "lines": idx.len() })
+    json!({ "bytes": idx.total, "cap_bytes": idx.cap, "lines": idx.len(), "keep": keep() })
 }
 
 #[cfg(test)]
@@ -304,7 +440,7 @@ mod tests {
         assert!(idx.put(e("g", "1", "c", 100)).is_empty());
         assert_eq!(idx.total, 300);
         // a was used again: b is now the oldest
-        assert!(idx.get("g", "1", "a").is_some());
+        assert!(idx.get("g", "1", "a", 0).is_some());
         let gone = idx.put(e("g", "1", "d", 100));
         assert_eq!(gone.iter().map(|x| x.hash.as_str()).collect::<Vec<_>>(), vec!["b"]);
         assert!(idx.has("g", "1", "a") && idx.has("g", "1", "c") && idx.has("g", "1", "d") && !idx.has("g", "1", "b"));
@@ -352,6 +488,85 @@ mod tests {
         idx.clear_package("party", None);
         assert_eq!(idx.count("party", "1.1"), 0);
         assert_eq!((idx.len(), idx.total), (1, 10));
+    }
+
+    fn at(p: &str, h: &str, bytes: u64, last: i64) -> Entry {
+        let mut x = e(p, "1", h, bytes);
+        x.last = last;
+        x
+    }
+
+    #[test]
+    fn days_policy_drops_lines_not_used_since() {
+        const DAY: i64 = 86_400_000;
+        let now = 100 * DAY;
+        let mut idx = Index::new(u64::MAX);
+        idx.put(at("g", "old", 10, now - 40 * DAY));
+        idx.put(at("g", "used", 10, now - 40 * DAY));
+        idx.put(at("g", "new", 10, now - DAY));
+        idx.put(at("h", "edge", 10, now - 30 * DAY));
+        // "old" and "used" were made long ago, but "used" was played just now
+        assert!(idx.get("g", "1", "used", now).is_some());
+        // keep 30 days: last used before now - 30 days goes (exactly 30 days stays)
+        let gone = idx.expire(now - 30 * DAY);
+        assert_eq!(gone.iter().map(|x| x.hash.as_str()).collect::<Vec<_>>(), vec!["old"]);
+        assert!(idx.has("g", "1", "used") && idx.has("g", "1", "new") && idx.has("h", "1", "edge"));
+        assert_eq!((idx.len(), idx.total), (3, 30));
+        // a day later the edge one goes too
+        let gone = idx.expire(now + DAY - 30 * DAY);
+        assert_eq!(gone.iter().map(|x| x.hash.as_str()).collect::<Vec<_>>(), vec!["edge"]);
+        // a use never moves the time back
+        idx.get("g", "1", "new", 0);
+        assert!(idx.expire(now - 2 * DAY).is_empty());
+    }
+
+    #[test]
+    fn clear_one_game_or_all_and_list() {
+        let mut idx = Index::new(u64::MAX);
+        idx.put(e("party", "1.0", "a", 10));
+        idx.put(e("party", "1.1", "b", 20));
+        idx.put(e("trivia", "2.0", "a", 5));
+        assert_eq!(idx.by_package(), vec![("party".to_string(), 30, 2), ("trivia".to_string(), 5, 1)]);
+        // one game: every version of it, nothing else
+        let gone = idx.clear(Some("party"));
+        assert_eq!(gone.len(), 2);
+        assert_eq!(idx.by_package(), vec![("trivia".to_string(), 5, 1)]);
+        assert_eq!(idx.total, 5);
+        // a game with nothing saved: nothing happens
+        assert!(idx.clear(Some("nope")).is_empty());
+        // all
+        idx.put(e("party", "1.1", "c", 7));
+        assert_eq!(idx.clear(None).len(), 2);
+        assert_eq!((idx.len(), idx.total), (0, 0));
+        assert!(idx.by_package().is_empty());
+    }
+
+    /// Keep none: nothing is written, and switching to it deletes what's on disk.
+    #[tokio::test]
+    async fn none_policy_writes_nothing_and_deletes() {
+        let dir = std::env::temp_dir().join(format!("llamble-shared-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        load(dir.clone(), u64::MAX).await;
+        ACTIVE.insert("np.game".into(), "1".into());
+        let set = |k: &str| super::super::SETTINGS.lock().unwrap().keep_lines = k.into();
+        set("until_full");
+        put("np.game", "1", "voice|Hello", b"RIFFdata", "wav", 500).await;
+        assert!(has("np.game", "1", "voice|Hello"));
+        let file = dir.join("np.game").join("1");
+        assert_eq!(std::fs::read_dir(&file).unwrap().count(), 1);
+        // switched to none: what's there is deleted
+        set("none");
+        keep_changed().await;
+        assert!(!has("np.game", "1", "voice|Hello"));
+        assert!(!file.exists());
+        // and nothing new is written
+        put("np.game", "1", "voice|Again", b"RIFFdata", "wav", 500).await;
+        assert!(!has("np.game", "1", "voice|Again"));
+        assert!(!dir.join("np.game").exists());
+        assert!(get("np.game", "1", "voice|Hello").await.is_none());
+        set("until_full");
+        ACTIVE.remove("np.game");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

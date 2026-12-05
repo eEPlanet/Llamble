@@ -259,6 +259,8 @@ pub fn router(state: Shared) -> Router<Shared> {
         .route("/api/voice-ai/test", post(crate::voicebot::test_hearing))
         .route("/api/admin/voices", get(crate::tts::get_admin).put(crate::tts::put_admin))
         .route("/api/admin/voices/live-test", post(crate::tts::live_test))
+        .route("/api/admin/voices/saved", get(crate::tts::saved).delete(crate::tts::clear_all_saved))
+        .route("/api/admin/voices/saved/{package}", delete(crate::tts::clear_saved))
         .route("/api/voices/presets", get(crate::tts::list_presets).post(crate::tts::create_preset))
         .route("/api/voices/presets/{id}", delete(crate::tts::delete_preset))
         .route("/api/voices/hear", post(crate::tts::hear))

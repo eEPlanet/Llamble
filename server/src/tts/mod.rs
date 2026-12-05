@@ -77,8 +77,14 @@ pub struct TtsSettings {
     pub assistant_preset: String,
     /// the shared voice cache on disk (game lines marked shared, and warm-up), in MB
     pub shared_cache_mb: u32,
-    /// make games' fixed lines (their package's speech.warm) when the engine is idle
+    /// make games' fixed lines (their package's speech.warm) when the engine is idle (off
+    /// unless the owner turns it on; it can't run when no lines are kept)
     pub warm_up: bool,
+    /// how long saved voice lines (the shared cache) are kept: until_full (the least recently
+    /// used go when it's full) | days (lines not used in keep_days go) | none (nothing is kept)
+    pub keep_lines: String,
+    /// with keep_lines = days: 1..365
+    pub keep_days: u32,
 }
 
 impl Default for TtsSettings {
@@ -99,7 +105,9 @@ impl Default for TtsSettings {
             clips_per_player: 400,
             assistant_preset: "calm".into(),
             shared_cache_mb: 500,
-            warm_up: true,
+            warm_up: false,
+            keep_lines: "until_full".into(),
+            keep_days: 30,
         }
     }
 }
@@ -138,6 +146,10 @@ fn tidy(mut s: TtsSettings) -> Result<TtsSettings, String> {
     s.match_budget_s = s.match_budget_s.clamp(1, 3600);
     s.clips_per_player = s.clips_per_player.clamp(10, 5000);
     s.shared_cache_mb = s.shared_cache_mb.clamp(10, 100_000);
+    if !["until_full", "days", "none"].contains(&s.keep_lines.as_str()) {
+        return Err("keep_lines is until_full, days or none".into());
+    }
+    s.keep_days = s.keep_days.clamp(1, 365);
     if presets::default_by_id(&s.assistant_preset).is_none() && !s.assistant_preset.starts_with("i:") {
         s.assistant_preset = "calm".into();
     }
@@ -980,9 +992,9 @@ pub async fn put_admin(State(state): State<Shared>, auth: AuthUser, Json(req): J
     let s: TtsSettings = serde_json::from_value(cur).map_err(|e| AppError::bad(e.to_string()))?;
     let s = tidy(s).map_err(AppError::bad)?;
     sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES ('tts', ?)").bind(serde_json::to_string(&s).unwrap()).execute(&state.db).await?;
-    let restart = {
+    let (restart, keep) = {
         let old = settings();
-        old.device != s.device || old.engine != s.engine || (old.enabled && !s.enabled)
+        (old.device != s.device || old.engine != s.engine || (old.enabled && !s.enabled), old.keep_lines != s.keep_lines || old.keep_days != s.keep_days)
     };
     SCHED.lock().unwrap().policy = policy(&s);
     *SETTINGS.lock().unwrap() = s;
@@ -990,10 +1002,56 @@ pub async fn put_admin(State(state): State<Shared>, auth: AuthUser, Json(req): J
         stop_worker().await;
     }
     shared::set_cap(settings().shared_cache_mb as u64 * 1024 * 1024);
+    if keep {
+        let s = settings();
+        tracing::info!("admin {}: keep voice lines set to {}{}", auth.id, s.keep_lines, if s.keep_lines == "days" { format!(" ({} days)", s.keep_days) } else { String::new() });
+        shared::keep_changed().await;
+    }
     warm::wake();
     ensure_models(state.clone());
     games::health_changed();
     get_admin(State(state), auth).await
+}
+
+/// GET /api/admin/voices/saved — saved voice lines (the shared cache) per game: how much
+/// space each uses.
+pub async fn saved(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json<Value>> {
+    if !auth.is_master {
+        return Err(AppError::forbidden());
+    }
+    let mut games = vec![];
+    let (mut bytes, mut lines) = (0u64, 0usize);
+    for (package, b, n) in shared::by_package() {
+        let name = crate::games::active(&state, &package).await.and_then(|(_, m)| m["name"].as_str().map(String::from)).unwrap_or_else(|| package.clone());
+        games.push(json!({ "package": package, "name": name, "bytes": b, "lines": n }));
+        bytes += b;
+        lines += n;
+    }
+    let s = settings();
+    Ok(Json(json!({ "games": games, "bytes": bytes, "lines": lines, "keep_lines": s.keep_lines, "keep_days": s.keep_days })))
+}
+
+/// DELETE /api/admin/voices/saved/{package} — clear one game's saved voice lines. A match
+/// playing them keeps what it has; lines asked for later are made again.
+pub async fn clear_saved(auth: AuthUser, Path(package): Path<String>) -> ApiResult<Json<Value>> {
+    if !auth.is_master {
+        return Err(AppError::forbidden());
+    }
+    let (n, b) = shared::clear(Some(&package)).await;
+    tracing::info!("admin {}: cleared saved voice lines for {package} ({n} lines, {b} bytes)", auth.id);
+    warm::wake();
+    Ok(Json(json!({ "ok": true, "lines": n, "bytes": b })))
+}
+
+/// DELETE /api/admin/voices/saved — clear every game's saved voice lines.
+pub async fn clear_all_saved(auth: AuthUser) -> ApiResult<Json<Value>> {
+    if !auth.is_master {
+        return Err(AppError::forbidden());
+    }
+    let (n, b) = shared::clear(None).await;
+    tracing::info!("admin {}: cleared all saved voice lines ({n} lines, {b} bytes)", auth.id);
+    warm::wake();
+    Ok(Json(json!({ "ok": true, "lines": n, "bytes": b })))
 }
 
 #[derive(Deserialize)]
@@ -1069,7 +1127,33 @@ pub async fn boot(state: Shared) {
         st.ming = if ming_ready(&state) { "ready" } else { "idle" }.into();
     }
     shared::load(state.cfg.data_dir.join("voice").join("shared"), settings().shared_cache_mb as u64 * 1024 * 1024).await;
+    shared::start_expiry();
     tokio::spawn(executor(state.clone()));
     warm::start(state.clone());
     ensure_models(state);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_and_keep_settings() {
+        let d = TtsSettings::default();
+        // warm-up is off unless the owner turns it on; lines are kept until the cache is full
+        assert!(!d.warm_up);
+        assert_eq!((d.keep_lines.as_str(), d.keep_days), ("until_full", 30));
+        // settings saved before these existed keep what they had and get the rest by default
+        let old: TtsSettings = serde_json::from_str(r#"{"warm_up": true, "shared_cache_mb": 800}"#).unwrap();
+        assert!(old.warm_up && old.shared_cache_mb == 800 && old.keep_lines == "until_full");
+        let t = |k: &str, days: u32| tidy(TtsSettings { keep_lines: k.into(), keep_days: days, ..Default::default() });
+        assert_eq!(t("days", 0).unwrap().keep_days, 1);
+        assert_eq!(t("days", 9999).unwrap().keep_days, 365);
+        assert!(t("none", 30).is_ok());
+        assert!(t("forever", 30).is_err());
+        // keep none: warm-up can't run, even when it's on
+        assert!(!warm::may_run(&TtsSettings { warm_up: true, keep_lines: "none".into(), ..Default::default() }));
+        assert!(warm::may_run(&TtsSettings { warm_up: true, ..Default::default() }));
+        assert!(!warm::may_run(&TtsSettings::default()));
+    }
 }

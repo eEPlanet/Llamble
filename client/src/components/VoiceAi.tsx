@@ -292,25 +292,24 @@ export function SpeechEngineAdmin() {
           <div className="perm-row">
             <div>
               <div className="bold">Warm up game voices when idle</div>
-              <div className="muted small">Games can list fixed lines (questions, announcements). After a game is installed or updated, Llamble makes them ahead, only when nothing else is waiting, and keeps them in the shared voice cache.</div>
+              <div className="muted small">
+                {s.keep_lines === "none"
+                  ? "Can't run while Keep voice lines is set to don't keep any: there's nowhere to keep what it makes."
+                  : "Games can list fixed lines (questions, announcements). After a game is installed or updated, Llamble makes them ahead, only when nothing else is waiting, and keeps them in the saved voice lines. Off by default: games work without it."}
+              </div>
             </div>
-            <Toggle on={s.warm_up} onChange={(v) => save({ warm_up: v })} />
+            <Toggle on={s.warm_up && s.keep_lines !== "none"} disabled={s.keep_lines === "none"} onChange={(v) => save({ warm_up: v })} />
           </div>
-          <label>
-            Shared voice cache (MB)
-            <input type="number" min={10} max={100000} defaultValue={s.shared_cache_mb} onBlur={(e) => save({ shared_cache_mb: Number(e.target.value) })} />
-          </label>
-          <div className="muted small">
-            Lines games use in every match, kept on disk: {Math.round((st.shared?.bytes || 0) / 1048576).toLocaleString()} MB used, {(st.shared?.lines || 0).toLocaleString()} lines. A game's lines are cleared when it updates or is removed; the least recently used go first when it's full.
-          </div>
-          {(st.warm || []).map((w: any) => (
-            <div className="small" key={w.package}>
-              {w.state === "done" ? "Warmed up" : w.state === "off" ? "Warm-up off" : w.state === "full" ? "Warm-up paused (cache full)" : "Warming up"}: {w.name} {w.done.toLocaleString()}/{w.total.toLocaleString()}
-              {w.failed ? ` · ${w.failed.toLocaleString()} couldn't be made` : ""}
-            </div>
-          ))}
+          {s.keep_lines !== "none" &&
+            (st.warm || []).map((w: any) => (
+              <div className="small" key={w.package}>
+                {w.state === "done" ? "Warmed up" : w.state === "off" ? "Warm-up off" : w.state === "full" ? "Warm-up paused (cache full)" : "Warming up"}: {w.name} {w.done.toLocaleString()}/{w.total.toLocaleString()}
+                {w.failed ? ` · ${w.failed.toLocaleString()} couldn't be made` : ""}
+              </div>
+            ))}
         </>
       )}
+      <SavedVoiceLines s={s} save={save} />
       <div className="perm-row">
         <div>
           <div className="bold">Voice cloning</div>
@@ -335,6 +334,82 @@ export function SpeechEngineAdmin() {
       </div>
       {live && <p className="small">{live.engine === "none" ? "Text only" : `Speaks with ${live.engine === "ming" ? "Ming" : "Kokoro"}`}{live.note ? `: ${live.note}` : ""}</p>}
     </div>
+  );
+}
+
+const mb = (b: number) => (b / 1048576).toLocaleString(undefined, { maximumFractionDigits: b < 10485760 ? 1 : 0 });
+
+/** Master Admin: saved voice lines (game lines kept on disk for every match): how much each
+ * game uses, clear one or all, and how long they're kept. */
+function SavedVoiceLines({ s, save }: { s: any; save: (patch: any) => Promise<any> }) {
+  const [d, setD] = useState<any>(null);
+  const load = () => api("/api/admin/voices/saved").then(setD).catch(() => {});
+  useEffect(() => {
+    load();
+    const t = setInterval(load, 5000);
+    return () => clearInterval(t);
+  }, []);
+  const clear = (g?: any) => {
+    const what = g ? `${g.name}'s saved voice lines (${mb(g.bytes)} MB, ${g.lines.toLocaleString()} lines)` : "every game's saved voice lines";
+    if (!window.confirm(`Clear ${what}? Matches playing now aren't affected; lines are made again when games ask for them.`)) return;
+    api(g ? `/api/admin/voices/saved/${encodeURIComponent(g.package)}` : "/api/admin/voices/saved", { method: "DELETE" })
+      .then(load)
+      .catch((e) => toast(e.message, "error"));
+  };
+  const keep = (v: string) => {
+    if (v === "none" && !window.confirm("Don't keep any voice lines? Every saved line is deleted now, nothing new is saved, every match makes its own lines, and warm-up can't run.")) return;
+    save({ keep_lines: v }).then(load);
+  };
+  return (
+    <>
+      <div className="profile-section">Saved voice lines</div>
+      <p className="muted small">
+        Lines games use in every match, kept on disk so later matches get them at once. A game's lines are cleared when it updates or is removed. Clearing never breaks a match being played: lines it asks for later are just made
+        again.
+      </p>
+      <label>
+        Keep voice lines
+        <select value={s.keep_lines} onChange={(e) => keep(e.target.value)}>
+          <option value="until_full">Until the space below is full (the least recently used go first)</option>
+          <option value="days">Delete lines not used in a number of days</option>
+          <option value="none">Don't keep any (every match makes its own)</option>
+        </select>
+      </label>
+      {s.keep_lines === "days" && (
+        <label>
+          Days a line is kept after it was last used (1 to 365)
+          <input type="number" min={1} max={365} defaultValue={s.keep_days} onBlur={(e) => Number(e.target.value) !== s.keep_days && save({ keep_days: Number(e.target.value) })} />
+        </label>
+      )}
+      {s.keep_lines !== "none" && (
+        <label>
+          Most space saved lines may use (MB)
+          <input type="number" min={10} max={100000} defaultValue={s.shared_cache_mb} onBlur={(e) => save({ shared_cache_mb: Number(e.target.value) })} />
+        </label>
+      )}
+      {d && (
+        <>
+          <div className="muted small">
+            {mb(d.bytes)} MB used, {d.lines.toLocaleString()} lines.
+          </div>
+          {d.games.map((g: any) => (
+            <div className="row gap" key={g.package} style={{ alignItems: "center" }}>
+              <div className="small" style={{ flex: 1 }}>
+                <b>{g.name}</b> · {mb(g.bytes)} MB · {g.lines.toLocaleString()} lines
+              </div>
+              <button className="btn" onClick={() => clear(g)}>
+                Clear
+              </button>
+            </div>
+          ))}
+          {d.games.length > 0 && (
+            <button className="btn" onClick={() => clear()}>
+              Clear all
+            </button>
+          )}
+        </>
+      )}
+    </>
   );
 }
 
