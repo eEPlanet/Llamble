@@ -383,8 +383,20 @@ declare global {
         on: (cb: (g: DetectedGame[]) => void) => () => void;
       };
       /** Windows app overlay (older app versions don't have it) */
+      /** the Windows app's hotkeys (older app versions don't have it): set them all (says which it
+       *  couldn't: another program has them), or pause them while a key is being recorded */
+      hotkeys?: {
+        set: (keys: Record<string, string>) => Promise<{ failed: string[] }>;
+        pause: (on: boolean) => void;
+      };
       overlay?: {
-        set: (o: { show: boolean; hideWhenFocused: boolean }) => void;
+        set: (o: { show: boolean; hideWhenFocused: boolean; hideAlarmsToo?: boolean; gameLayer?: boolean }) => void;
+        /** hide or show the whole overlay (like the hide key) */
+        hide?: (hidden: boolean) => void;
+        /** both windows ← hidden with the hide key, moving widgets */
+        onState?: (cb: (s: { hidden: boolean; editing: boolean }) => void) => () => void;
+        /** overlay ← a short note to show ("Overlay hidden (Ctrl+Shift+H)") */
+        onNote?: (cb: (text: string) => void) => () => void;
         update: (snap: unknown) => void;
         edit: (on: boolean) => void;
         editShown?: () => void;

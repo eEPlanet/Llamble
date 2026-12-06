@@ -332,6 +332,7 @@ ipcMain.handle("share-area-stop", () => {
 let replay = null; // { p, target, started, info, saves: Map }
 let replayOpts = null; // { keep, sound, fps, bpp } while it's on
 let replayTimer = null;
+let hotkeys = null; // ./hotkeys.cjs, once the app is ready
 function replayTarget() {
   const g = (require("./games.cjs").current() || []).find((x) => x.sourceId);
   return g ? { sourceId: g.sourceId, name: g.name } : { sourceId: "", name: "" };
@@ -408,14 +409,14 @@ async function replaySave(secs) {
 }
 function replaySet(o) {
   replayOpts = o && o.on ? { keep: Math.max(10, Math.min(300, Number(o.keep) || 60)), sound: o.sound === "all" || o.sound === "off" ? o.sound : "app", fps: o.fps === 30 ? 30 : 60, bpp: Math.max(0.03, Math.min(1, Number(o.bpp) || 0.2)) } : null;
-  try { globalShortcut.unregister("Alt+F10"); } catch {}
   clearInterval(replayTimer);
+  // the save-a-replay key is only taken while replay is on
+  if (hotkeys) hotkeys.refresh();
   if (!replayOpts) {
     replayStop();
     replaySend({ on: false });
     return;
   }
-  globalShortcut.register("Alt+F10", () => replaySave(replayOpts && replayOpts.keep));
   replayStart();
   // follow the game: switch when one starts or quits
   replayTimer = setInterval(() => {
@@ -795,9 +796,15 @@ app.whenReady().then(() => {
   require("./images.cjs").init((channel, payload) => { if (win && !win.isDestroyed()) win.webContents.send(channel, payload); });
 
   setupAutoUpdate();
-  globalShortcut.register("CommandOrControl+Shift+M", () => win && win.webContents.send("hotkey", "mute"));
-  globalShortcut.register("CommandOrControl+Shift+D", () => win && win.webContents.send("hotkey", "deafen"));
-  globalShortcut.register("CommandOrControl+Shift+O", () => setOverlayEdit(!overlayEditing));
+  // the defaults until the page sends the person's own keys (Settings → Overlay & replay)
+  hotkeys = require("./hotkeys.cjs").create(globalShortcut, {
+    mute: () => win && win.webContents.send("hotkey", "mute"),
+    deafen: () => win && win.webContents.send("hotkey", "deafen"),
+    edit: () => setOverlayEdit(!overlayEditing),
+    hide: () => setOverlayHidden(!overlayHidden),
+    replay: () => replaySave(replayOpts && replayOpts.keep),
+  }, (a) => a !== "replay" || !!replayOpts);
+  hotkeys.refresh();
 
   const link = process.argv.find((a) => a.startsWith("llamble://"));
   if (link) handleLink(link);
@@ -928,6 +935,15 @@ let lastSnap = null;
 let overlayAlarm = null; // a ringing alarm shows on the overlay even when the overlay is off
 let overlayAsk = null; // a game lobby question (Join / Not now) shows over another game too
 let overlayInteractive = false;
+// the hide key: everything off until pressed again (not a setting; a restart shows it again).
+// Alarms and game asks still show unless "Hide alarms and asks too" is on.
+let overlayHidden = false;
+let overlayHideAlarmsToo = false;
+// a full-screen game draws the overlay itself (Llamble Games SDK): the widgets are left to it,
+// and "move widgets" happens in the game
+let overlayGameLayer = false;
+let overlayNoteUntil = 0;
+let overlayNoteTimer = null;
 
 function makeOverlay() {
   const d = displays.getPrimaryDisplay();
@@ -953,17 +969,22 @@ function makeOverlay() {
   overlay.webContents.on("will-navigate", (e) => e.preventDefault());
   overlay.webContents.on("did-finish-load", () => {
     if (lastSnap) overlay.webContents.send("overlay-snapshot", lastSnap);
-    if (overlayAlarm) overlay.webContents.send("overlay-alarm", { ...overlayAlarm, only: !overlayWanted });
-    if (overlayAsk) overlay.webContents.send("overlay-ask", { ...overlayAsk, only: !overlayWanted });
+    if (overlayAlarm) overlay.webContents.send("overlay-alarm", { ...overlayAlarm, only: !overlayWanted || overlayHidden || overlayGameLayer });
+    if (overlayAsk) overlay.webContents.send("overlay-ask", { ...overlayAsk, only: !overlayWanted || overlayHidden || overlayGameLayer });
     // a window made just for "Move widgets" loads after we asked: tell it now
-    if (overlayEditing) overlay.webContents.send("overlay-edit", true);
+    if (overlayEditing && !overlayGameLayer) overlay.webContents.send("overlay-edit", true);
+    overlay.webContents.send("overlay-state", { hidden: overlayHidden, editing: overlayEditing });
+    if (Date.now() < overlayNoteUntil) overlay.webContents.send("overlay-note", "Overlay hidden" + (hotkeys && hotkeys.label("hide") ? ` (${hotkeys.label("hide")})` : ""));
   });
   overlay.on("closed", () => { overlay = null; overlayEditing = false; overlayInteractive = false; });
 }
 
 function syncOverlay() {
   const mainInFront = win && win.isFocused() && win.isVisible();
-  const show = overlayEditing || ((!!overlayAlarm || !!overlayAsk) && !mainInFront) || (overlayWanted && !(overlayHideWhenFocused && mainInFront));
+  const note = Date.now() < overlayNoteUntil;
+  const asks = (!!overlayAlarm || !!overlayAsk) && !mainInFront && !(overlayHidden && overlayHideAlarmsToo);
+  const widgets = overlayWanted && !overlayHidden && !(overlayHideWhenFocused && mainInFront);
+  const show = (overlayEditing && !overlayGameLayer) || asks || widgets || (note && !mainInFront);
   if (show && !overlay) makeOverlay();
   if (!overlay) return;
   if (show) {
@@ -974,6 +995,32 @@ function syncOverlay() {
   } else if (overlay.isVisible()) overlay.hide();
 }
 
+/** Hidden or editing changed: both windows hear it (the main one passes it on to a full-screen game). */
+function sendOverlayState() {
+  const st = { hidden: overlayHidden, editing: overlayEditing };
+  if (win && !win.isDestroyed()) win.webContents.send("overlay-state", st);
+  if (overlay && !overlay.isDestroyed()) overlay.webContents.send("overlay-state", st);
+}
+
+/** The hide key: the whole overlay off (or back), with a short note saying how to get it back. */
+function setOverlayHidden(on) {
+  overlayHidden = !!on;
+  if (overlayHidden && overlayEditing) setOverlayEdit(false);
+  sendOverlayState();
+  if (overlayHidden && !overlayGameLayer) {
+    const key = hotkeys ? hotkeys.label("hide") : "";
+    overlayNoteUntil = Date.now() + 2500;
+    if (!overlay) makeOverlay();
+    if (overlay && !overlay.isDestroyed()) overlay.webContents.send("overlay-note", "Overlay hidden" + (key ? ` (${key})` : ""));
+    clearTimeout(overlayNoteTimer);
+    overlayNoteTimer = setTimeout(syncOverlay, 2600);
+  } else {
+    overlayNoteUntil = 0;
+    if (overlay && !overlay.isDestroyed()) overlay.webContents.send("overlay-note", "");
+  }
+  syncOverlay();
+}
+
 // While moving widgets the overlay takes the mouse for the whole screen. If its page never
 // shows the "Done" bar (didn't load, crashed), that would lock the screen: so it must say
 // it's showing the bar within a few seconds, and Esc always gets you out.
@@ -981,6 +1028,16 @@ let editAckTimer = null;
 function setOverlayEdit(on) {
   overlayEditing = !!on;
   clearTimeout(editAckTimer);
+  if (overlayEditing && overlayHidden) { overlayHidden = false; overlayNoteUntil = 0; }
+  sendOverlayState();
+  // a full-screen game drawing the overlay: the game shows its own edit layer (the see-through
+  // window would take the game's focus away)
+  if (overlayGameLayer) {
+    try { globalShortcut.unregister("Escape"); } catch {}
+    if (overlay && !overlay.isDestroyed()) { overlay.webContents.send("overlay-edit", false); overlay.setIgnoreMouseEvents(!overlayInteractive, { forward: true }); overlay.setFocusable(false); }
+    syncOverlay();
+    return;
+  }
   if (overlayEditing) {
     editAckTimer = setTimeout(() => { if (overlayEditing) setOverlayEdit(false); }, 5000);
     try { globalShortcut.register("Escape", () => setOverlayEdit(false)); } catch {}
@@ -1000,6 +1057,13 @@ function setOverlayEdit(on) {
 ipcMain.on("overlay-set", (_e, o) => {
   overlayWanted = !!o.show;
   overlayHideWhenFocused = o.hideWhenFocused !== false;
+  overlayHideAlarmsToo = !!o.hideAlarmsToo;
+  const layer = !!o.gameLayer;
+  if (layer !== overlayGameLayer) {
+    overlayGameLayer = layer;
+    // editing moves between the see-through window and the game
+    if (overlayEditing) setOverlayEdit(true);
+  }
   syncOverlay();
 });
 ipcMain.on("overlay-update", (_e, snap) => {
@@ -1007,6 +1071,9 @@ ipcMain.on("overlay-update", (_e, snap) => {
   if (overlay && !overlay.isDestroyed()) overlay.webContents.send("overlay-snapshot", snap);
 });
 ipcMain.on("overlay-edit", (_e, on) => setOverlayEdit(on));
+ipcMain.on("overlay-hide", (_e, on) => { if (!!on !== overlayHidden) setOverlayHidden(on); });
+ipcMain.handle("hotkeys-set", (_e, keys) => ({ failed: hotkeys ? hotkeys.set(keys || {}) : [] }));
+ipcMain.on("hotkeys-pause", (_e, on) => { if (hotkeys) hotkeys.pause(on); });
 ipcMain.on("overlay-edit-shown", () => clearTimeout(editAckTimer));
 
 // Alarms: the main window sends the alarm to show over games (or null when none should).
@@ -1014,7 +1081,7 @@ ipcMain.on("overlay-edit-shown", () => clearTimeout(editAckTimer));
 ipcMain.on("overlay-alarm", (_e, p) => {
   overlayAlarm = p || null;
   if (overlayAlarm && !overlay) makeOverlay();
-  if (overlay && !overlay.isDestroyed()) overlay.webContents.send("overlay-alarm", overlayAlarm && { ...overlayAlarm, only: !overlayWanted });
+  if (overlay && !overlay.isDestroyed()) overlay.webContents.send("overlay-alarm", overlayAlarm && { ...overlayAlarm, only: !overlayWanted || overlayHidden || overlayGameLayer });
   if (!overlayAlarm && overlayInteractive) {
     overlayInteractive = false;
     if (overlay && !overlayEditing) overlay.setIgnoreMouseEvents(true, { forward: true });
@@ -1031,7 +1098,7 @@ ipcMain.on("overlay-ask", (_e, p) => {
     overlayAsk = { id: p.id, text: String(p.text || "").slice(0, 300), yes: String(p.yes || "OK").slice(0, 30), no: String(p.no || "Not now").slice(0, 30) };
   }
   if (overlayAsk && !overlay) makeOverlay();
-  if (overlay && !overlay.isDestroyed()) overlay.webContents.send("overlay-ask", overlayAsk && { ...overlayAsk, only: !overlayWanted });
+  if (overlay && !overlay.isDestroyed()) overlay.webContents.send("overlay-ask", overlayAsk && { ...overlayAsk, only: !overlayWanted || overlayHidden || overlayGameLayer });
   if (!overlayAsk && !overlayAlarm && overlayInteractive) {
     overlayInteractive = false;
     if (overlay && !overlayEditing) overlay.setIgnoreMouseEvents(true, { forward: true });

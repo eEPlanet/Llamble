@@ -409,6 +409,15 @@ function resetBridge(to: ((msg: any) => void) | null, w: Window | null = null) {
   post = to;
   ready = false;
   queue = [];
+  gameOverlayHook.reset?.();
+}
+
+/** The overlay a full-screen game draws itself (gameoverlay.ts): its messages, and a new game. */
+export const gameOverlayHook: { msg?: (m: any) => void; reset?: () => void } = {};
+
+/** A message for the open game (held until it says hello, like every other). */
+export function sendToGame(msg: any) {
+  toFrame(msg);
 }
 
 export function setFrameWindow(w: Window | null) {
@@ -474,6 +483,11 @@ function fromGame(msg: any) {
     const r = useGameVoice.getState().route;
     const lobby = r?.lobby ?? useGames.getState().lobby?.id ?? null;
     setGameVoiceWanted(msg.op === "voice_join" ? lobby : null);
+    return;
+  }
+  // the game draws Llamble's overlay itself (the SDK's LlambleOverlay layer): see gameoverlay.ts
+  if (msg.op === "overlay" || msg.op.startsWith("overlay_")) {
+    gameOverlayHook.msg?.(msg);
     return;
   }
   // the game asks for full screen (or to leave it); the app decides and answers fullscreen {on}

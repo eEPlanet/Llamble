@@ -22,6 +22,8 @@ import { pendingOpen, requestOpenChannel } from "./openchat";
 
 // handle for automated tests and troubleshooting from the dev console
 (window as any).llambleDebug = { tour: () => import("./tutorial"), selectChannel, joinVoice, leaveVoice, getRoom, voice: () => useVoice.getState(), useVoice, toggleCamera, setWatching, recorder: () => useRecorder.getState(), localrec, startPhoneCapture, openLibrary, micSound, setMicSound, PRESETS, openHome, openGuildView, requestOpenChannel, pendingOpen,
+  // tests: the game bridge and the overlay a full-screen game draws itself
+  gamehub: () => import("./gamehub"), gameOverlay: () => import("./gameoverlay"), overlay: () => import("./overlay"),
   // tests: the show's music player (file handed over as base64)
   showMusic: async (b64: string, name: string) => {
     const m = await import("./showmusic");

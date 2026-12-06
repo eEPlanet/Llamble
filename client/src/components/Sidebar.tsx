@@ -21,6 +21,7 @@ import { BOARD_NAME } from "../names";
 import { logout } from "../App";
 import { gameName, hubPackage, isGameHub, openGameHub, useGames } from "../gamehub";
 import { setGameVoiceWanted, useGameVoice } from "../gamevoice";
+import { hotkeyLabel } from "../overlay";
 
 export function Sidebar() {
   const gid = useStore((s) => s.selectedGuild);
@@ -851,10 +852,10 @@ function UserPanel() {
           </div>
         </div>
       </div>
-      <button className={"icon-btn" + (v.muted ? " red" : "")} title={v.muted ? "Unmute (Ctrl+Shift+M)" : "Mute (Ctrl+Shift+M)"} onClick={toggleMute}>
+      <button className={"icon-btn" + (v.muted ? " red" : "")} title={`${v.muted ? "Unmute" : "Mute"} (${hotkeyLabel("mute")})`} onClick={toggleMute}>
         <Icon name={v.muted ? "micOff" : "mic"} size={18} />
       </button>
-      <button className={"icon-btn" + (v.deafened ? " red" : "")} title={v.deafened ? "Silent is on: you hear nobody and nobody hears you (Ctrl+Shift+D)" : "Silent: mic off and hear nobody (Ctrl+Shift+D)"} onClick={toggleDeafen}>
+      <button className={"icon-btn" + (v.deafened ? " red" : "")} title={`${v.deafened ? "Silent is on: you hear nobody and nobody hears you" : "Silent: mic off and hear nobody"} (${hotkeyLabel("deafen")})`} onClick={toggleDeafen}>
         <Icon name={v.deafened ? "headsetOff" : "headset"} size={18} />
       </button>
       <FriendsButton />

@@ -10,6 +10,7 @@ import {
   openPopout,
   popoutSupported,
   setOverlayPrefs,
+  hotkeyLabel,
   useOverlayPrefs,
   usePopout,
 } from "../overlay";
@@ -775,7 +776,7 @@ function ReplayButton() {
   const keep = useReplay((r) => r.prefs.keep);
   if (!running) return null;
   return (
-    <button className="call-btn" disabled={saving} title={`Save the last ${keep >= 60 ? keep / 60 + " min" : keep + " s"} as a clip (Alt+F10)`} onClick={() => saveReplay()}>
+    <button className="call-btn" disabled={saving} title={`Save the last ${keep >= 60 ? keep / 60 + " min" : keep + " s"} as a clip (${hotkeyLabel("replay")})`} onClick={() => saveReplay()}>
       ⏪
     </button>
   );
@@ -825,7 +826,7 @@ function OverlayButton() {
       title={
         native
           ? on
-            ? "Turn off overlay (Ctrl+Shift+O moves it)"
+            ? `Turn off overlay (${hotkeyLabel("edit")} moves it)`
             : "Show overlay on top of games"
           : on
             ? "Close the pop-out overlay"
@@ -834,7 +835,7 @@ function OverlayButton() {
       onClick={async () => {
         if (native) {
           setOverlayPrefs({ enabled: !on });
-          if (!on) toast("Overlay on. Press Ctrl+Shift+O to move the widgets.");
+          if (!on) toast(`Overlay on. Press ${hotkeyLabel("edit")} to move the widgets.`);
           return;
         }
         if (on) return closePopout();

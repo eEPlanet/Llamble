@@ -18,6 +18,7 @@ import { toggleDeafen, toggleMute } from "./voice";
 import { sounds } from "./sounds";
 import { autoEffect, playEffect } from "./effects";
 import { pushOverlayAlert, startOverlayFeed } from "./overlay";
+import { startGameOverlay } from "./gameoverlay";
 import { avatarUrl } from "./api";
 import type { Message } from "./types";
 
@@ -87,7 +88,10 @@ export default function App() {
   }, []);
 
   // feed the overlay (Windows overlay window / browser pop-out)
-  useEffect(() => startOverlayFeed(), []);
+  useEffect(() => {
+    startOverlayFeed();
+    startGameOverlay();
+  }, []);
 
   // unread badge
   useEffect(() => useStore.subscribe((s) => window.llambleNative?.setUnread(totalUnreadBadge(s))), []);

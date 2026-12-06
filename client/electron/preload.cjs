@@ -164,8 +164,24 @@ contextBridge.exposeInMainWorld("llambleNative", {
     ipcRenderer.on("update-status", h);
     return () => ipcRenderer.removeListener("update-status", h);
   },
+  // the hotkeys (Settings → Overlay & replay): all set at once; paused while recording a key
+  hotkeys: {
+    set: (keys) => ipcRenderer.invoke("hotkeys-set", keys),
+    pause: (on) => ipcRenderer.send("hotkeys-pause", !!on),
+  },
   overlay: {
     set: (o) => ipcRenderer.send("overlay-set", o),
+    hide: (hidden) => ipcRenderer.send("overlay-hide", !!hidden),
+    onState: (cb) => {
+      const h = (_e, s) => cb(s);
+      ipcRenderer.on("overlay-state", h);
+      return () => ipcRenderer.removeListener("overlay-state", h);
+    },
+    onNote: (cb) => {
+      const h = (_e, t) => cb(t);
+      ipcRenderer.on("overlay-note", h);
+      return () => ipcRenderer.removeListener("overlay-note", h);
+    },
     update: (snap) => ipcRenderer.send("overlay-update", snap),
     edit: (on) => ipcRenderer.send("overlay-edit", on),
     editShown: () => ipcRenderer.send("overlay-edit-shown"),

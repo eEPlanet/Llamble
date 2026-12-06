@@ -9,7 +9,8 @@ import { MicSoundPanel } from "./MicSoundPanel";
 import { BITRATES } from "../micsound";
 import { PerformanceSettings } from "./Performance";
 import { CODEC_LABELS, clearBad, codecChoice, describe, hardwareEncoders, setCodecChoice, useEncoder, type CodecChoice } from "../encoder";
-import { closePopout, openPopout, popoutSupported, setOverlayPrefs, setWidget, useOverlayPrefs, usePopout, type WidgetId } from "../overlay";
+import { closePopout, forgetLayout, hotkeyLabel, isMac, openPopout, pauseHotkeys, popoutSupported, setOverlayPrefs, setWidget, useOverlayPrefs, useOverlayState, usePopout, type WidgetId } from "../overlay";
+import { acceleratorFromEvent, DEFAULT_KEYS, KEY_ACTIONS, KEY_NAMES, keyClashes, keyLabel, type KeyAction } from "../overlaylogic";
 import { useShallow } from "zustand/react/shallow";
 import React, { useEffect, useRef, useState } from "react";
 import { api, formatBytes, session, upload } from "../api";
@@ -983,7 +984,7 @@ function VoiceSettings() {
       <ShareDefault />
       <ShareAudioSetting />
       <EncoderSetting />
-      <p className="muted small">Global hotkeys: Ctrl+Shift+M mute, Ctrl+Shift+D deafen.</p>
+      <p className="muted small">Global hotkeys: {hotkeyLabel("mute")} mute, {hotkeyLabel("deafen")} deafen{window.llambleNative?.hotkeys ? " (change them in Overlay & replay)" : ""}.</p>
       {(useStore.getState().config as any).voice_ai?.available && <MicTest />}
       {flag("autoWatchStreams", "Watch screen shares automatically", "Off: a shared screen shows a Watch button first (saves bandwidth)", false)}
       {flag("autoWatchCameras", "Show cameras automatically", "Off: cameras show a Show video button first")}
@@ -2648,6 +2649,7 @@ function RequireHttps({ domain }: { domain: string }) {
 /** Instant replay (Windows app). */
 function ReplaySettings() {
   const r = useReplay();
+  const replayKey = useOverlayPrefs((o) => o.keys.replay);
   if (!canReplay()) return null;
   const p = r.prefs;
   return (
@@ -2657,7 +2659,7 @@ function ReplaySettings() {
         <input type="checkbox" checked={p.on} onChange={(e) => setReplayPrefs({ on: e.target.checked })} /> Keep the last stretch of my game, so I can save it after something happens
       </label>
       <p className="muted small">
-        Recorded on your graphics card and held in memory — nothing is saved or sent anywhere until you press <b>Alt+F10</b> (or ⏪ in a call or the overlay). Follows the game you're playing; without one, it keeps your main screen.
+        Recorded on your graphics card and held in memory — nothing is saved or sent anywhere until you press <b>{replayKey ? keyLabel(replayKey, isMac()) : "⏪"}</b> (or ⏪ in a call or the overlay). Follows the game you're playing; without one, it keeps your main screen.
       </p>
       {p.on && (
         <div className="row gap" style={{ flexWrap: "wrap" }}>
@@ -2704,6 +2706,77 @@ function ReplaySettings() {
   );
 }
 
+/** One hotkey: press the button, then the keys. */
+function KeyRecorder({ action }: { action: KeyAction }) {
+  const acc = useOverlayPrefs((p) => p.keys[action]);
+  const [rec, setRec] = useState(false);
+  useEffect(() => {
+    if (!rec) return;
+    // the hotkeys are off while recording, else pressing one would set it off (and the app wouldn't see it)
+    pauseHotkeys(true);
+    const down = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === "Escape" && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) return setRec(false);
+      const a = acceleratorFromEvent(e, isMac());
+      if (!a) return; // only modifiers so far (or a key that can't be one): keep listening
+      setOverlayPrefs({ keys: { ...useOverlayPrefs.getState().keys, [action]: a } });
+      setRec(false);
+    };
+    const stop = () => setRec(false);
+    window.addEventListener("keydown", down, true);
+    window.addEventListener("blur", stop);
+    return () => {
+      window.removeEventListener("keydown", down, true);
+      window.removeEventListener("blur", stop);
+      pauseHotkeys(false);
+    };
+  }, [rec, action]);
+  return (
+    <span className="row gap">
+      <button className={"btn small secondary key-rec" + (rec ? " listening" : "")} onClick={() => setRec(!rec)} aria-label={`${KEY_NAMES[action]}: ${keyLabel(acc, isMac())}. Press to change`}>
+        {rec ? "Press the keys… (Esc: cancel)" : keyLabel(acc, isMac())}
+      </button>
+      {acc && !rec && (
+        <button className="btn small secondary" title="No key for this" onClick={() => setOverlayPrefs({ keys: { ...useOverlayPrefs.getState().keys, [action]: "" } })}>
+          None
+        </button>
+      )}
+    </span>
+  );
+}
+
+/** The Windows app's hotkeys: they work while a game has the keyboard. */
+function HotkeySettings() {
+  const keys = useOverlayPrefs((p) => p.keys);
+  const replayOn = useReplay((r) => r.prefs.on);
+  const failed = useOverlayState((s) => s.failed);
+  const clashes = keyClashes(keys, isMac());
+  const changed = KEY_ACTIONS.some((a) => keys[a] !== DEFAULT_KEYS[a]);
+  return (
+    <div className="settings-block">
+      <h3>Keys</h3>
+      <p className="muted small">These work even while a game has the keyboard. Press a key's button, then the keys you want (with Ctrl, Alt or Win; F1–F12 work on their own).</p>
+      {KEY_ACTIONS.filter((a) => a !== "replay" || canReplay()).map((a) => (
+        <div className="perm-row" key={a}>
+          <div>
+            <div className="bold">{KEY_NAMES[a]}</div>
+            {clashes[a] && <div className="key-warn">Same key as {clashes[a]!.map((b) => KEY_NAMES[b]).join(" and ")}: only one of them can have it</div>}
+            {!clashes[a] && failed.includes(a) && <div className="key-warn">Couldn't set this key: another program on this PC is using it. Pick another.</div>}
+            {a === "replay" && !replayOn && <div className="muted small">Works while instant replay is on</div>}
+          </div>
+          <KeyRecorder action={a} />
+        </div>
+      ))}
+      {changed && (
+        <button className="btn small secondary" onClick={() => setOverlayPrefs({ keys: { ...DEFAULT_KEYS } })}>
+          Reset keys to defaults
+        </button>
+      )}
+    </div>
+  );
+}
+
 function OverlaySettings() {
   const p = useOverlayPrefs();
   const pop = usePopout((s) => s.win);
@@ -2733,8 +2806,33 @@ function OverlaySettings() {
             <button className="btn primary" onClick={() => window.llambleNative!.overlay!.edit(true)}>
               Move widgets
             </button>
-            <span className="muted small">Or press Ctrl+Shift+O any time, even in a game. Press it again (or Esc) when you're done.</span>
+            <span className="muted small">
+              Or press {hotkeyLabel("edit")} any time, even in a game. Press it again (or Esc) when you're done. {hotkeyLabel("hide")} hides the whole overlay (and brings it back) without changing anything here.
+            </span>
           </div>
+          {row(
+            "Hide alarms and asks too",
+            "Off: alarms and game questions (Join / Not now) still show while the overlay is hidden",
+            <Toggle on={p.hideAlarmsToo} onChange={(v) => setOverlayPrefs({ hideAlarmsToo: v })} />,
+          )}
+          {row(
+            "Remember a layout per game",
+            "Where the widgets go, their size and see-through, and which are on, kept for each game (Llamble games and games on this PC). Games you haven't arranged use the default.",
+            <Toggle on={p.perGame} onChange={(v) => setOverlayPrefs({ perGame: v })} />,
+          )}
+          {p.perGame && Object.keys(p.layouts).length > 0 && (
+            <div className="indent">
+              {Object.keys(p.layouts).map((k) =>
+                row(
+                  k.startsWith("pkg:") ? useGames.getState().packages.find((x) => x.id === k.slice(4))?.name || k.slice(4) : k.slice(4) + ".exe",
+                  "",
+                  <button className="btn small secondary" onClick={() => forgetLayout(k)}>
+                    Use the default
+                  </button>,
+                ),
+              )}
+            </div>
+          )}
         </>
       ) : popoutSupported() ? (
         <div className="row gap" style={{ margin: "8px 0 16px" }}>
@@ -2755,6 +2853,7 @@ function OverlaySettings() {
       )}
 
       <ReplaySettings />
+      {native && window.llambleNative?.hotkeys && <HotkeySettings />}
       <h3>What to show</h3>
       {widgetRow("voice", "Voice", "People in your voice room")}
       {p.widgets.voice.on && (

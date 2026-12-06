@@ -11,6 +11,9 @@ import { useVoice } from "./voice";
 import { useRecorder } from "./show";
 import { useNativeRec } from "./nativerec";
 import { useReplay } from "./replay";
+import { useGames as useLlambleGames } from "./gamehub";
+import { useGames as useDetectedGames } from "./games";
+import { DEFAULT_KEYS, editLayout, editTarget, effectiveLayout, gameRef, keyLabel, withDefaultKeys, type GameRef, type KeyAction, type Layout, type WidgetId, type WidgetPos } from "./overlaylogic";
 
 function recLine(): string | undefined {
   const n = useNativeRec.getState();
@@ -20,14 +23,7 @@ function recLine(): string | undefined {
   return [r.encoder, r.fps ? `${r.fpsNow ?? "…"}/${r.fps} fps` : ""].filter(Boolean).join(" · ") || "starting…";
 }
 
-export type WidgetId = "voice" | "chat" | "alerts";
-
-export interface WidgetPos {
-  on: boolean;
-  /** position of the widget's top-left corner, as a fraction of the screen */
-  x: number;
-  y: number;
-}
+export type { WidgetId, WidgetPos, Layout, KeyAction, GameRef };
 
 export interface OverlayPrefs {
   enabled: boolean;
@@ -35,6 +31,7 @@ export interface OverlayPrefs {
   when: "voice" | "always";
   /** Windows app: hide while the Llamble window itself is in front */
   hideWhenFocused: boolean;
+  /** the default layout (used everywhere, or for games without their own) */
   opacity: number;
   scale: number;
   widgets: Record<WidgetId, WidgetPos>;
@@ -47,6 +44,14 @@ export interface OverlayPrefs {
   /** seconds before a chat line fades away (0 = keep) */
   chatFade: number;
   alertsFade: number;
+  /** the hide key hides alarms and game asks too (off: they still show while the overlay is hidden) */
+  hideAlarmsToo: boolean;
+  /** remember a layout per game (by program, or Llamble game package) */
+  perGame: boolean;
+  /** each game's own layout ("pkg:<package>" or "exe:<program>") */
+  layouts: Record<string, Layout>;
+  /** the Windows app's hotkeys (Electron accelerators, "" = none) */
+  keys: Record<KeyAction, string>;
 }
 
 export const DEFAULT_PREFS: OverlayPrefs = {
@@ -66,6 +71,10 @@ export const DEFAULT_PREFS: OverlayPrefs = {
   chatCount: 5,
   chatFade: 20,
   alertsFade: 8,
+  hideAlarmsToo: false,
+  perGame: false,
+  layouts: {},
+  keys: { ...DEFAULT_KEYS },
 };
 
 const KEY = "llamble.overlay";
@@ -73,7 +82,7 @@ const KEY = "llamble.overlay";
 function load(): OverlayPrefs {
   try {
     const p = JSON.parse(localStorage.getItem(KEY) || "{}");
-    return { ...DEFAULT_PREFS, ...p, widgets: { ...DEFAULT_PREFS.widgets, ...(p.widgets || {}) } };
+    return { ...DEFAULT_PREFS, ...p, widgets: { ...DEFAULT_PREFS.widgets, ...(p.widgets || {}) }, layouts: p.layouts && typeof p.layouts === "object" ? p.layouts : {}, keys: withDefaultKeys(p.keys) };
   } catch {
     return DEFAULT_PREFS;
   }
@@ -89,10 +98,65 @@ export function setOverlayPrefs(patch: Partial<OverlayPrefs>) {
   } catch {}
 }
 
+/** Change the default layout's widget (Settings). */
 export function setWidget(id: WidgetId, patch: Partial<WidgetPos>) {
   const w = useOverlayPrefs.getState().widgets;
   setOverlayPrefs({ widgets: { ...w, [id]: { ...w[id], ...patch } } });
 }
+
+/** The layout in use for this game (or the default). */
+export function layoutFor(p: OverlayPrefs, game: string | null | undefined): Layout {
+  return effectiveLayout(p, p.layouts, p.perGame, game);
+}
+
+/** An edit from the overlay's edit layer: goes to this game's layout when per-game layouts are on. */
+export function editOverlay(game: string | null | undefined, patch: { widget?: WidgetId; pos?: Partial<WidgetPos>; scale?: number; opacity?: number }) {
+  const p = useOverlayPrefs.getState();
+  const r = editLayout(p, p.layouts, editTarget(p.perGame, game), patch);
+  setOverlayPrefs({ widgets: r.base.widgets, scale: r.base.scale, opacity: r.base.opacity, layouts: r.layouts });
+}
+
+/** × on a widget: off in the default layout and in this game's own layout (if it has one). */
+export function closeWidget(game: string | null | undefined, id: WidgetId) {
+  const p = useOverlayPrefs.getState();
+  let r = editLayout(p, p.layouts, null, { widget: id, pos: { on: false } });
+  if (game && p.layouts[game]) r = editLayout(r.base, r.layouts, game, { widget: id, pos: { on: false } });
+  setOverlayPrefs({ widgets: r.base.widgets, layouts: r.layouts });
+}
+
+/** "Hide for this game": off in this game's layout only (turns on per-game layouts if they were off). */
+export function hideWidgetForGame(game: string, id: WidgetId) {
+  const p = useOverlayPrefs.getState();
+  const r = editLayout(p, p.layouts, game, { widget: id, pos: { on: false } });
+  setOverlayPrefs({ perGame: true, layouts: r.layouts });
+}
+
+/** Forget a game's own layout (it goes back to the default). */
+export function forgetLayout(game: string) {
+  const layouts = { ...useOverlayPrefs.getState().layouts };
+  delete layouts[game];
+  setOverlayPrefs({ layouts });
+}
+
+/** A hotkey as shown to people ("Ctrl+Shift+H"). */
+export function hotkeyLabel(a: KeyAction): string {
+  return keyLabel(useOverlayPrefs.getState().keys[a], isMac());
+}
+export const isMac = () => window.llambleNative?.platform === "darwin";
+
+/** The game being played, for its own layout: the Llamble game that's open, else the PC game Llamble noticed. */
+export function currentGame(): GameRef | null {
+  const f = useLlambleGames.getState().frame;
+  const pkg = f ? useLlambleGames.getState().packages.find((x) => x.id === f.package) : undefined;
+  return gameRef(f ? { package: f.package, name: pkg?.name } : null, useDetectedGames.getState().list[0]);
+}
+
+// ---------------------------------------------------------------- the Windows app's own state
+
+/** Hidden with the hide key (not a setting: it comes back with the key or a restart), editing,
+ *  keys that couldn't be set (another program has them), and whether a full-screen game is
+ *  drawing the overlay itself (then the see-through window leaves the widgets to it). */
+export const useOverlayState = create<{ hidden: boolean; editing: boolean; failed: KeyAction[]; gameLayer: boolean }>(() => ({ hidden: false, editing: false, failed: [], gameLayer: false }));
 
 // the Windows overlay window shares localStorage with the main window
 window.addEventListener("storage", (e) => {
@@ -134,6 +198,10 @@ export interface OverlaySnapshot {
   rec?: string;
   /** instant replay is keeping your game: how long */
   replay?: string;
+  /** the game being played (its own layout, when per-game layouts are on) */
+  game?: GameRef | null;
+  /** the save-a-replay key, as shown */
+  replayKey?: string;
 }
 
 const alerts: OverlayLine[] = [];
@@ -208,6 +276,8 @@ export function buildSnapshot(): OverlaySnapshot {
     now: Date.now(),
     rec: recLine(),
     replay: useReplay.getState().running ? (useReplay.getState().prefs.keep >= 60 ? useReplay.getState().prefs.keep / 60 + " min" : useReplay.getState().prefs.keep + " s") : undefined,
+    game: currentGame(),
+    replayKey: p.keys.replay ? hotkeyLabel("replay") : "",
   };
 }
 
@@ -246,8 +316,33 @@ function sendNative(snap: OverlaySnapshot) {
   const n = window.llambleNative?.overlay;
   if (!n) return;
   const p = useOverlayPrefs.getState();
-  n.set({ show: overlayWanted(snap), hideWhenFocused: p.hideWhenFocused });
+  // a full-screen game drawing the overlay itself: the see-through window leaves the widgets to it
+  // (alarms and game asks still show there)
+  const gameLayer = useOverlayState.getState().gameLayer;
+  n.set({ show: overlayWanted(snap) && !gameLayer, hideWhenFocused: p.hideWhenFocused, hideAlarmsToo: p.hideAlarmsToo, gameLayer });
   n.update(snap);
+}
+
+/** The hotkeys to the Windows app (again whenever they change); it says which it couldn't set. */
+let sentKeys = "";
+function sendKeys() {
+  const h = window.llambleNative?.hotkeys;
+  if (!h) return;
+  const keys = useOverlayPrefs.getState().keys;
+  const j = JSON.stringify(keys);
+  if (j === sentKeys) return;
+  sentKeys = j;
+  h.set(keys).then((r) => useOverlayState.setState({ failed: (r?.failed || []) as KeyAction[] })).catch(() => {});
+}
+
+/** While a key is being recorded in Settings the hotkeys are off (else pressing one would set it off). */
+export function pauseHotkeys(on: boolean) {
+  window.llambleNative?.hotkeys?.pause(on);
+}
+
+/** Hide or show the whole overlay (the hide key does this too). */
+export function setOverlayHidden(hidden: boolean) {
+  window.llambleNative?.overlay?.hide?.(hidden);
 }
 
 let started = false;
@@ -261,6 +356,13 @@ export function startOverlayFeed() {
   useNativeRec.subscribe(bumpSnapshot);
   useReplay.subscribe(bumpSnapshot);
   useOverlayPrefs.subscribe(bumpSnapshot);
+  useOverlayState.subscribe(bumpSnapshot);
+  useLlambleGames.subscribe((s, b) => s.frame !== b.frame && bumpSnapshot());
+  useDetectedGames.subscribe(bumpSnapshot);
+  // the Windows app: hotkeys, and its hidden / editing state
+  sendKeys();
+  useOverlayPrefs.subscribe(sendKeys);
+  window.llambleNative?.overlay?.onState?.((st) => useOverlayState.setState({ hidden: !!st.hidden, editing: !!st.editing }));
   // fades are time based: refresh now and then even when nothing changes
   setInterval(() => listeners.size && bumpSnapshot(), 2000);
   bumpSnapshot();

@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import { ScreenOverlay } from "./components/Overlay";
 import { AlarmCard, type AlarmView } from "./components/Alarms";
-import type { OverlaySnapshot } from "./overlay";
+import { useOverlayPrefs, type OverlaySnapshot } from "./overlay";
 
 type AlarmPayload = AlarmView & { kind: "alarm"; only?: boolean };
 
@@ -11,6 +11,10 @@ export function OverlayApp() {
   const [edit, setEdit] = useState(false);
   const [alarm, setAlarm] = useState<AlarmPayload | null>(null);
   const [ask, setAsk] = useState<{ id: string; text: string; yes: string; no: string; only?: boolean } | null>(null);
+  // hidden with the hide key; a short note when that happens
+  const [hidden, setHidden] = useState(false);
+  const [note, setNote] = useState("");
+  const hideAlarmsToo = useOverlayPrefs((p) => p.hideAlarmsToo);
   useEffect(() => {
     document.body.classList.add("overlay-window");
     const n = window.llambleNative!.overlay!;
@@ -24,6 +28,13 @@ export function OverlayApp() {
       setAsk(p);
       if (!p) n.interactive?.(false);
     });
+    const e = n.onState?.((st) => setHidden(!!st.hidden));
+    let noteTimer: ReturnType<typeof setTimeout> | undefined;
+    const f = n.onNote?.((t) => {
+      setNote(t);
+      clearTimeout(noteTimer);
+      if (t) noteTimer = setTimeout(() => setNote(""), 2500);
+    });
     const key = (e: KeyboardEvent) => e.key === "Escape" && n.edit(false);
     window.addEventListener("keydown", key);
     return () => {
@@ -31,6 +42,9 @@ export function OverlayApp() {
       b();
       c?.();
       d?.();
+      e?.();
+      f?.();
+      clearTimeout(noteTimer);
       window.removeEventListener("keydown", key);
     };
   }, []);
@@ -40,10 +54,16 @@ export function OverlayApp() {
     n.alarmAction?.({ id: alarm.alarm.id, action, minutes });
     n.interactive?.(false);
   };
+  const quiet = hidden && hideAlarmsToo && !edit;
   return (
     <>
-      {!((alarm?.only || ask?.only) && !edit) && <ScreenOverlay snap={snap} edit={edit} onDone={() => n.edit(false)} />}
-      {ask && (
+      {!((alarm?.only || ask?.only || hidden) && !edit) && <ScreenOverlay snap={snap} edit={edit} onDone={() => n.edit(false)} />}
+      {note && (
+        <div className="ov-note" role="status">
+          {note}
+        </div>
+      )}
+      {ask && !quiet && (
         <div className="ask-ov-wrap" onMouseEnter={() => n.interactive?.(true)} onMouseLeave={() => n.interactive?.(false)}>
           <div className="ask-ov" role="alertdialog" aria-label={ask.text}>
             <div className="ask-ov-text">{ask.text}</div>
@@ -58,7 +78,7 @@ export function OverlayApp() {
           </div>
         </div>
       )}
-      {alarm && (
+      {alarm && !quiet && (
         <div className="al-ov-wrap" onMouseEnter={() => n.interactive?.(true)} onMouseLeave={() => n.interactive?.(false)}>
           <AlarmCard r={alarm} onSnooze={(m) => act("snooze", m)} onDismiss={() => act("dismiss")} />
         </div>

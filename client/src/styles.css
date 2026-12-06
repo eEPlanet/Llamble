@@ -649,7 +649,16 @@ body.overlay-window, body.overlay-window #root { background: transparent !import
 .ov-screen.edit { pointer-events: auto; background: rgba(0, 0, 0, 0.45); }
 .ov-widget { position: absolute; transform-origin: top left; min-width: 180px; max-width: 340px; background: rgba(17, 18, 20, 0.78); border-radius: 10px; padding: 8px 10px; box-shadow: 0 4px 18px rgba(0, 0, 0, 0.4); text-shadow: 0 1px 2px #000; }
 .ov-screen.edit .ov-widget { cursor: grab; outline: 2px dashed var(--brand); outline-offset: 2px; user-select: none; }
-.ov-grip { font-size: 12px; color: #aab; margin-bottom: 4px; }
+.ov-grip { font-size: 12px; color: #aab; margin-bottom: 4px; display: flex; align-items: center; gap: 6px; }
+.ov-grip > span { flex: 1; }
+.ov-grip-btn { font: inherit; font-size: 11px; color: #dde; background: rgba(255, 255, 255, 0.12); border: 0; border-radius: 6px; padding: 2px 7px; cursor: pointer; }
+.ov-grip-btn:hover { background: rgba(255, 255, 255, 0.24); }
+.ov-grip-btn.ov-close { font-size: 14px; line-height: 1; padding: 2px 6px; }
+.ov-which { color: #dde; font-size: 13px; white-space: nowrap; }
+.ov-note { position: fixed; left: 50%; top: 40px; transform: translateX(-50%); background: rgba(10, 14, 24, 0.88); color: #eef; padding: 8px 16px; border-radius: 10px; font-size: 14px; pointer-events: none; }
+.key-rec { min-width: 140px; font-family: inherit; }
+.key-rec.listening { outline: 2px solid var(--accent, #5b8cff); }
+.key-warn { color: var(--warn, #e0a030); font-size: 12px; }
 .ov-head { display: flex; align-items: center; gap: 6px; font-weight: 600; margin-bottom: 6px; color: #dde; }
 .ov-person { display: flex; align-items: center; gap: 8px; padding: 2px 0; color: #ccd; }
 .ov-person.speaking { color: #fff; }
