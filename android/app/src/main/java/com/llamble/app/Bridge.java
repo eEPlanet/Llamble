@@ -26,6 +26,8 @@ final class Bridge {
     private MainActivity app;
     private final Handler main = new Handler(Looper.getMainLooper());
     private WebMessagePort port;
+    /** events sent before the page was listening (a tapped notification on a cold start): handed over after "hello" */
+    private final java.util.ArrayList<String> queued = new java.util.ArrayList<>();
     // a file being saved in pieces (a recording from the Library)
     private Uri saving;
     private OutputStream savingOut;
@@ -55,6 +57,7 @@ final class Bridge {
         });
         web.postWebMessage(new WebMessage("llamble-android", new WebMessagePort[]{ch[1]}), Uri.parse(MainActivity.ORIGIN));
         send("hello", "version", app.version());
+        main.post(this::flush);
         sendRing();
         if (MainActivity.rejoin != null) {
             send("rejoin-call", "channel_id", MainActivity.rejoin);
@@ -75,14 +78,36 @@ final class Bridge {
 
     void send(String event, Object... kv) {
         main.post(() -> {
-            if (port == null) return;
             try {
                 JSONObject o = new JSONObject().put("event", event);
-                for (int i = 0; i + 1 < kv.length; i += 2) o.put((String) kv[i], kv[i + 1]);
+                for (int i = 0; i + 1 < kv.length; i += 2) o.put((String) kv[i], kv[i + 1] == null ? JSONObject.NULL : kv[i + 1]);
+                if (port == null) {
+                    // not listening yet (the page is still loading): keep it for after "hello"
+                    if (queued.size() < 50) queued.add(o.toString());
+                    return;
+                }
                 port.postMessage(new WebMessage(o.toString()));
             } catch (Exception ignored) {
             }
         });
+    }
+
+    private void flush() {
+        if (port == null) return;
+        for (String o : queued) port.postMessage(new WebMessage(o));
+        queued.clear();
+    }
+
+    /** a new page is loading: events wait for it instead of going to the old one */
+    void pageStarting() {
+        main.post(() -> {
+            if (port != null) port.close();
+            port = null;
+        });
+    }
+
+    private static String str(JSONObject m, String k) {
+        return m.has(k) && !m.isNull(k) ? m.optString(k) : null;
     }
 
     private void handle(String data) {
@@ -128,7 +153,8 @@ final class Bridge {
                     app.startActivity(new android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
                     break;
                 case "notify":
-                    Notify.message(app, m.optString("tag"), m.optString("title"), m.optString("body"));
+                    // the chat it's about (if any): tapping it opens that chat even after the page reloaded
+                    Notify.message(app, m.optString("tag"), m.optString("title"), m.optString("body"), str(m, "channel_id"), str(m, "guild_id"));
                     break;
                 case "notify-close":
                     Notify.cancel(app, m.optString("tag"));

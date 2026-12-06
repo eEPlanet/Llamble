@@ -342,6 +342,11 @@ public class MainActivity extends Activity {
         }
 
         @Override
+        public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+            bridge.pageStarting();
+        }
+
+        @Override
         public void onPageFinished(WebView view, String url) {
             bridge.connect(web);
         }

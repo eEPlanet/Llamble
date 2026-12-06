@@ -18,9 +18,10 @@ import * as localrec from "./localrec";
 import { startPhoneCapture } from "./phonescreen";
 import { api } from "./api";
 import { closeMenu, closeModal, openModal, useUI } from "./ui";
+import { pendingOpen, requestOpenChannel } from "./openchat";
 
 // handle for automated tests and troubleshooting from the dev console
-(window as any).llambleDebug = { tour: () => import("./tutorial"), selectChannel, joinVoice, leaveVoice, getRoom, voice: () => useVoice.getState(), useVoice, toggleCamera, setWatching, recorder: () => useRecorder.getState(), localrec, startPhoneCapture, openLibrary, micSound, setMicSound, PRESETS, openHome, openGuildView,
+(window as any).llambleDebug = { tour: () => import("./tutorial"), selectChannel, joinVoice, leaveVoice, getRoom, voice: () => useVoice.getState(), useVoice, toggleCamera, setWatching, recorder: () => useRecorder.getState(), localrec, startPhoneCapture, openLibrary, micSound, setMicSound, PRESETS, openHome, openGuildView, requestOpenChannel, pendingOpen,
   // tests: the show's music player (file handed over as base64)
   showMusic: async (b64: string, name: string) => {
     const m = await import("./showmusic");
@@ -99,9 +100,11 @@ if (isAndroidApp && !isOverlay) {
   onAndroid((m) => {
     if (m.event === "leave-voice") leaveVoice();
     if (m.event === "resume") checkGateway();
-    // a tapped notification from the listener: open that chat
-    if (m.event === "open-channel" && m.channel_id) wake();
-    if (m.event === "open-channel" && m.channel_id) selectChannel((m.guild_id as string) || homeOf(useStore.getState().channels[String(m.channel_id)]), String(m.channel_id));
+    // a tapped notification: open that chat (it waits until we're signed in and the chats have loaded)
+    if (m.event === "open-channel" && m.channel_id) {
+      wake();
+      requestOpenChannel(String(m.channel_id), m.guild_id ? String(m.guild_id) : null);
+    }
     // "Answer" on the phone's incoming-call screen (the app may only just be starting)
     if (m.event === "answer-call" && m.channel_id) (wake(), answerWhenReady(String(m.channel_id)));
     // the phone was woken by a ringing call: show it ringing (Accept / Decline), never answer

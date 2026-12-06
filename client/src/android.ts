@@ -59,7 +59,10 @@ if (isAndroidApp) {
       this.tag = opts.tag || `n${++n}`;
       clicks.set(this.tag, () => this.onclick?.());
       if (clicks.size > 50) clicks.delete(clicks.keys().next().value!);
-      androidSend("notify", { tag: this.tag, title, body: opts.body || "" });
+      // the chat it's about goes with it: a tap opens that chat even if the page has reloaded since
+      // (and lost this click handler)
+      const d = (opts.data || {}) as { channel_id?: string; guild_id?: string | null };
+      androidSend("notify", { tag: this.tag, title, body: opts.body || "", ...(d.channel_id ? { channel_id: d.channel_id } : {}), ...(d.guild_id ? { guild_id: d.guild_id } : {}) });
     }
     close() {
       androidSend("notify-close", { tag: this.tag });
