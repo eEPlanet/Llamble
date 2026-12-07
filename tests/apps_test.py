@@ -356,12 +356,16 @@ def listen():
         for l in r.iter_lines(decode_unicode=True):
             if l and l.startswith("data:"):
                 lines.append(json.loads(l[5:]))
+            elif l and l.startswith("retry:"):
+                lines.append(("retry", int(l[6:])))
 threading.Thread(target=listen, daemon=True).start()
 time.sleep(0.6)
 call(MOM, "push", {"to": {"people": [DAD_ID]}, "event": "phone.hi", "data": 3})
 until(lambda: [x for x in lines if isinstance(x, dict) and x.get("event") == "phone.hi"], "a push on the phone")
 assert lines[0] == "*"
 assert {"op": "event", "event": "phone.hi", "data": 3} in lines
+# the stream starts with when to try again if it drops: a random 1-5 s (not every phone at once)
+assert isinstance(lines[1], tuple) and 1000 <= lines[1][1] < 5000, lines[:3]
 # code sign-in: Sam's tablet, approved by Mom for Sam
 c = ok(requests.post(GW + "/signin/code/start", json={"device": "Sam's tablet"}))
 assert len(c["code"]) == 6 and c["expires_in"] == 600 and c["poll"], c

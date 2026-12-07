@@ -330,11 +330,27 @@ async fn events(state: Shared, app: String, uid: String, dev: String) -> Respons
     }
     let guard = Leave(app, uid, n);
     let stopping = crate::gateway::SHUTDOWN.subscribe();
-    let stream = futures::stream::unfold((rx, guard, stopping, state, dev), |(mut rx, guard, mut stopping, state, dev)| async move {
+    // a stream starts with when to try again if it drops: a random 1-5 s, so the phone apps
+    // (a browser's EventSource) don't all come back in the same second
+    let first = {
+        use rand::Rng;
+        Event::default().retry(Duration::from_millis(rand::thread_rng().gen_range(1_000..5_000))).comment("hello")
+    };
+    let hello = futures::stream::once(async move { Ok::<Event, Infallible>(first) });
+    let stream = futures::stream::unfold((rx, guard, stopping, state, dev, false), |(mut rx, guard, mut stopping, state, dev, done)| async move {
+        if done {
+            return None;
+        }
         loop {
             let got = tokio::select! {
                 m = rx.recv() => m,
-                _ = async { let _ = stopping.wait_for(|s| *s).await; } => None,
+                _ = async { let _ = stopping.wait_for(|s| *s).await; } => {
+                    // the server is stopping: at this stream's own random moment, say when to
+                    // come back (`retry:` for EventSource, the message for apps that read it) and end
+                    let retry = crate::gateway::shutdown_turn().await;
+                    let bye = Event::default().retry(Duration::from_millis(retry)).data(json!({ "op": "restarting", "retry_in_ms": retry }).to_string());
+                    return Some((Ok(bye), (rx, guard, stopping, state, dev, true)));
+                },
                 _ = tokio::time::sleep(Duration::from_secs(15)) => {
                     // still signed in? (a removed device's stream ends)
                     let ok: Option<i64> = sqlx::query_scalar("SELECT 1 FROM app_devices WHERE id = ?").bind(&dev).fetch_optional(&state.db).await.ok().flatten();
@@ -342,13 +358,14 @@ async fn events(state: Shared, app: String, uid: String, dev: String) -> Respons
                 }
             };
             match got {
-                Some(Some(s)) if s.is_empty() => return Some((Ok::<Event, Infallible>(Event::default().comment("ping")), (rx, guard, stopping, state, dev))),
-                Some(Some(s)) => return Some((Ok(Event::default().data(s)), (rx, guard, stopping, state, dev))),
+                Some(Some(s)) if s.is_empty() => return Some((Ok::<Event, Infallible>(Event::default().comment("ping")), (rx, guard, stopping, state, dev, false))),
+                Some(Some(s)) => return Some((Ok(Event::default().data(s)), (rx, guard, stopping, state, dev, false))),
                 _ => return None,
             }
         }
     });
-    let mut r = Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(30))).into_response();
+    use futures::StreamExt;
+    let mut r = Sse::new(hello.chain(stream)).keep_alive(KeepAlive::new().interval(Duration::from_secs(30))).into_response();
     r.headers_mut().insert("x-accel-buffering", HeaderValue::from_static("no"));
     cors(r)
 }

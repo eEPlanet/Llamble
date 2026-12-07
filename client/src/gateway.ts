@@ -1,16 +1,38 @@
 import { api, session } from "./api";
+import { Backoff } from "./backoff";
 import { handleEvent, useStore } from "./store";
 
 let ws: WebSocket | null = null;
 let stopped = false;
-let attempt = 0;
+// when to try again after a drop: random and growing, so a server restart doesn't bring every
+// device back in the same second (see backoff.ts)
+const backoff = new Backoff();
 let pingTimer: number | undefined;
 let retryTimer: number | undefined;
+let retryAt = 0;
 // when we last heard anything from the server (a dead connection can look open for a long
 // time, e.g. after a phone froze the app in the background)
 let lastHeard = 0;
 // the server said it's restarting and when to come back (spread out, so everyone doesn't reconnect at once)
 let comeBackIn = 0;
+let restartingAt = 0;
+
+/** The server said just now that it's restarting (voice uses this to wait its turn too). */
+export const serverRestarting = () => restartingAt > 0 && Date.now() - restartingAt < 30_000;
+
+function retryIn(ms: number) {
+  clearTimeout(retryTimer);
+  retryAt = Date.now() + ms;
+  retryTimer = window.setTimeout(open, ms);
+}
+
+/** Network back or app on screen while disconnected: try in a moment (a little jitter, no wait-out). */
+function retrySoon() {
+  const ms = backoff.soon();
+  // a try already due sooner stays
+  if (retryTimer !== undefined && retryAt && retryAt - Date.now() <= ms) return;
+  retryIn(ms);
+}
 
 // A phone app opened only to show a ringing call doesn't make you look online: the connection
 // is "quiet" until you actually use the app (answer, or tap anything else). The phone app
@@ -47,6 +69,7 @@ export const isQuiet = () => quiet;
 
 export function connectGateway() {
   stopped = false;
+  backoff.reset();
   open();
 }
 
@@ -73,6 +96,8 @@ export function sendGatewayBinary(b: Uint8Array<ArrayBuffer>): boolean {
 
 function open() {
   clearTimeout(retryTimer);
+  retryTimer = undefined;
+  retryAt = 0;
   // only ever one connection: a second one (opened while the first was still connecting)
   // delivered every event twice
   const prev = ws;
@@ -88,7 +113,7 @@ function open() {
   sock.binaryType = "arraybuffer";
   ws = sock;
   sock.onopen = () => {
-    attempt = 0;
+    backoff.opened();
     lastHeard = Date.now();
     useStore.setState({ conn: "open" });
     clearInterval(pingTimer);
@@ -97,7 +122,7 @@ function open() {
       sendGateway("ping");
       // no answer at all within 10s: the connection is dead even if it looks open
       window.setTimeout(() => {
-        if (ws === sock && lastHeard < sent) restart();
+        if (ws === sock && lastHeard < sent) restart(backoff.next());
       }, 10000);
     }, 30000);
     window.dispatchEvent(new Event("llamble:gateway-open"));
@@ -111,7 +136,10 @@ function open() {
     }
     try {
       const { t, d } = JSON.parse(e.data);
-      if (t === "RESTARTING") comeBackIn = Number(d?.retry_in_ms) || 8000;
+      if (t === "RESTARTING") {
+        comeBackIn = Number(d?.retry_in_ms) || 0;
+        restartingAt = Date.now();
+      }
       else if (t && t !== "PONG") handleEvent(t, d);
     } catch (err) {
       console.error("gateway parse", err);
@@ -127,28 +155,25 @@ function open() {
       window.dispatchEvent(new Event("llamble:unauthorized"));
       return;
     }
-    if (attempt >= 2) api("/api/users/@me").catch(() => {}); // 401 here signs the user out
-    let delay = Math.min(30000, 1000 * 2 ** attempt) * (0.7 + Math.random() * 0.6);
-    if (comeBackIn || e.code === 1012) {
-      // the server is restarting (an update): come back when it said, not all at the same moment
-      delay = comeBackIn || 4000 + Math.random() * 20000;
-      comeBackIn = 0;
-    }
-    attempt++;
-    retryTimer = window.setTimeout(open, delay);
+    backoff.closed();
+    if (backoff.attempt >= 2) api("/api/users/@me").catch(() => {}); // 401 here signs the user out
+    // the server is restarting (an update): come back at a random moment of the few seconds it
+    // takes, not all at once; otherwise a random wait that grows with each failed try
+    const restarting = comeBackIn > 0 || e.code === 1012;
+    if (restarting && !serverRestarting()) restartingAt = Date.now();
+    const delay = restarting ? backoff.restarting(comeBackIn) : backoff.next();
+    comeBackIn = 0;
+    retryIn(delay);
   };
 }
 
-// reconnect fast when the network comes back / machine wakes
+// reconnect soon when the network comes back / machine wakes
 window.addEventListener("online", () => {
-  if (!stopped && !ws) {
-    attempt = 0;
-    open();
-  }
+  if (!stopped && !ws) retrySoon();
 });
 
-/** Throw away the current connection and open a new one right away. */
-function restart() {
+/** Throw away the current (dead) connection and open a new one after `ms`. */
+function restart(ms: number) {
   if (stopped) return;
   const old = ws;
   ws = null;
@@ -156,8 +181,8 @@ function restart() {
   try {
     old?.close();
   } catch {}
-  attempt = 0;
-  open();
+  useStore.setState({ conn: "closed" });
+  retryIn(ms);
 }
 
 /**
@@ -167,9 +192,7 @@ function restart() {
 export function checkGateway() {
   if (stopped || !session.token) return;
   if (!ws) {
-    clearTimeout(retryTimer);
-    attempt = 0;
-    open();
+    retrySoon();
     return;
   }
   if (ws.readyState !== WebSocket.OPEN) return; // already connecting
@@ -178,7 +201,7 @@ export function checkGateway() {
   const sock = ws;
   sendGateway("ping");
   window.setTimeout(() => {
-    if (ws === sock && lastHeard < sent) restart();
+    if (ws === sock && lastHeard < sent) restart(backoff.soon());
   }, 4000);
 }
 document.addEventListener("visibilitychange", () => {

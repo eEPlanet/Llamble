@@ -65,7 +65,7 @@ public class ListenerService extends Service {
         HttpURLConnection c = current;
         if (v && c != null) c.disconnect(); // the app has its own connection now
         Thread t = loop;
-        if (!v && t != null) t.interrupt(); // reconnect now rather than after a back-off
+        if (!v && t != null) t.interrupt(); // reconnect in a moment rather than after a back-off
     }
 
     @Override
@@ -92,7 +92,7 @@ public class ListenerService extends Service {
         return START_STICKY;
     }
 
-    // back on a network: reconnect now
+    // back on a network: reconnect in a moment (see pause)
     private final ConnectivityManager.NetworkCallback netBack = new ConnectivityManager.NetworkCallback() {
         @Override
         public void onAvailable(Network network) {
@@ -101,13 +101,37 @@ public class ListenerService extends Service {
         }
     };
 
+    // When to try again after the connection drops: a random wait that grows with each failed
+    // try (1-5 s, then up to 10, 20, 40, 60 s), starting over after a connection that stayed up.
+    // Every phone that lost the server in the same second (a restart for an update) coming back
+    // in the same second looks like an attack to some routers (CrowdSec banned the server for it).
+    static final long FIRST_MIN = 1000, FIRST_MAX = 5000, CAP = 60_000, STABLE = 30_000;
+    // the server said it's restarting: come back at a random moment in 2-15 s
+    static final long RESTART_MIN = 2000, RESTART_MAX = 15_000;
+
+    static long between(long lo, long hi) {
+        return lo + (long) (Math.random() * Math.max(0, hi - lo));
+    }
+
+    /** The wait before try number `attempt` (0 = the first after a drop). */
+    static long delayFor(int attempt) {
+        if (attempt <= 0) return between(FIRST_MIN, FIRST_MAX);
+        return between(FIRST_MIN, Math.min(CAP, FIRST_MAX << Math.min(attempt, 20)));
+    }
+
+    /** The server's "come back in" when it's in the restart range, else a random one in it. */
+    static long restartDelay(long hint) {
+        return hint >= RESTART_MIN && hint <= RESTART_MAX ? hint : between(RESTART_MIN, RESTART_MAX);
+    }
+
     private void run() {
-        long wait = 2000;
+        int attempt = 0;
         while (loop == Thread.currentThread()) {
             if (appVisible) {
                 sleep(30_000);
                 continue;
             }
+            long opened = 0, restartIn = -1;
             SharedPreferences p = prefs(this);
             String server = p.getString("server", null), token = p.getString("token", null);
             if (server == null || token == null || !p.getBoolean("on", false)) {
@@ -128,9 +152,7 @@ public class ListenerService extends Service {
                     return;
                 }
                 if (code != 200) throw new Exception("HTTP " + code);
-                // connected: if it drops later, come back after a few seconds, at a random moment
-                // (every phone reconnecting in the same instant looks like an attack to some routers)
-                wait = 3000 + (long) (Math.random() * 12_000);
+                opened = System.currentTimeMillis();
                 try (BufferedReader r = new BufferedReader(new InputStreamReader(c.getInputStream(), "UTF-8"))) {
                     String line, event = null;
                     while ((line = r.readLine()) != null && !appVisible) {
@@ -139,9 +161,9 @@ public class ListenerService extends Service {
                         else if (line.startsWith("data:") && "bye".equals(event)) {
                             // the server is restarting (an update) and said when to come back
                             try {
-                                wait = Math.max(5000, new JSONObject(line.substring(5).trim()).optLong("retry_in_ms", 20_000));
+                                restartIn = new JSONObject(line.substring(5).trim()).optLong("retry_in_ms", 0);
                             } catch (Exception ignored) {
-                                wait = 20_000;
+                                restartIn = 0;
                             }
                         }
                         else if (line.isEmpty()) event = null;
@@ -152,8 +174,16 @@ public class ListenerService extends Service {
                 current = null;
             }
             if (!appVisible) {
-                sleep((long) (wait * (0.8 + Math.random() * 0.4)));
-                wait = Math.min(wait * 2, 5 * 60_000);
+                if (opened > 0 && System.currentTimeMillis() - opened >= STABLE) attempt = 0;
+                long wait;
+                if (restartIn >= 0) {
+                    wait = restartDelay(restartIn);
+                    attempt = Math.max(attempt, 1);
+                } else {
+                    wait = delayFor(attempt);
+                    attempt++;
+                }
+                pause(wait);
             }
         }
     }
@@ -177,6 +207,15 @@ public class ListenerService extends Service {
             }
             Notify.message(this, m.optString("tag"), m.optString("title"), m.optString("body"), m.optString("channel_id"), m.isNull("guild_id") ? null : m.optString("guild_id"));
         } catch (Exception ignored) {
+        }
+    }
+
+    /** Wait before trying again; back on a network (or Llamble left the screen): try in a moment, a little jittered. */
+    private static void pause(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException e) {
+            sleep(between(0, 2000));
         }
     }
 

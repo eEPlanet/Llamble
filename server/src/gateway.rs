@@ -115,11 +115,29 @@ async fn ready_payload(state: &Shared, auth: &AuthUser) -> anyhow::Result<Value>
 }
 
 /// Set when the server is stopping (an update, a restart). Every connection is closed politely,
-/// spread over a couple of seconds, and each app is told to wait a random few seconds before
+/// spread over a few seconds (SHUTDOWN_SPREAD_MS), and each app is told to wait a random few seconds before
 /// reconnecting. Without this, every phone's connection broke in the same instant and they all
 /// reconnected at once: a burst a router's attack detection (e.g. CrowdSec's port-scan check)
 /// can mistake for an attack and ban the server for.
 pub static SHUTDOWN: once_cell::sync::Lazy<tokio::sync::watch::Sender<bool>> = once_cell::sync::Lazy::new(|| tokio::sync::watch::channel(false).0);
+
+/// Connections are closed at random moments over this long when the server stops.
+pub const SHUTDOWN_SPREAD_MS: u64 = 3_000;
+/// Apps are told to come back at a random moment in this range (if the server isn't back by
+/// then, they add their own random wait that grows with each try).
+pub const RESTART_RETRY_MS: std::ops::Range<u64> = 2_000..15_000;
+
+/// The server is stopping: wait this connection's random turn to close, then return when to
+/// tell its app to come back (ms).
+pub async fn shutdown_turn() -> u64 {
+    use rand::Rng;
+    let (pause, retry) = {
+        let mut r = rand::thread_rng();
+        (r.gen_range(0..SHUTDOWN_SPREAD_MS), r.gen_range(RESTART_RETRY_MS))
+    };
+    tokio::time::sleep(Duration::from_millis(pause)).await;
+    retry
+}
 
 pub static STATUSES: once_cell::sync::Lazy<dashmap::DashMap<String, String>> = once_cell::sync::Lazy::new(Default::default);
 
@@ -318,9 +336,7 @@ async fn session(state: Shared, auth: AuthUser, sock: WebSocket, quiet: bool, pe
     loop {
         tokio::select! {
             _ = async { let _ = stopping.wait_for(|s| *s).await; } => {
-                use rand::Rng;
-                let (pause, retry) = { let mut r = rand::thread_rng(); (r.gen_range(0..1500u64), r.gen_range(4_000..25_000u64)) };
-                tokio::time::sleep(Duration::from_millis(pause)).await;
+                let retry = shutdown_turn().await;
                 let _ = sink.send(WsMsg::Text(json!({ "t": "RESTARTING", "d": { "retry_in_ms": retry } }).to_string().into())).await;
                 let _ = sink.send(WsMsg::Close(Some(axum::extract::ws::CloseFrame { code: 1012, reason: "restarting".into() }))).await;
                 break;

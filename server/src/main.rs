@@ -178,7 +178,8 @@ async fn shutdown() {
     let _ = gateway::SHUTDOWN.send(true);
     // app servers finish their writes (shutdown) and exit
     apps::runtime::stop_all().await;
-    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+    // every connection closes at its own random moment within the spread
+    tokio::time::sleep(std::time::Duration::from_millis(gateway::SHUTDOWN_SPREAD_MS + 1000)).await;
 }
 
 async fn reset_password_cli(pool: &sqlx::SqlitePool, username: Option<String>) -> anyhow::Result<()> {

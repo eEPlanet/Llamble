@@ -47,10 +47,11 @@ pub async fn stream(auth: AuthUser) -> Sse<impl futures::Stream<Item = Result<Ev
         match got {
             Some(msg) => Some((Ok(Event::default().event("notify").data(msg?)), (rx, guard, stopping, false))),
             // the server is stopping: say goodbye (with when to come back) and end the stream politely
+            // at this stream's own random moment (not all in the same instant); `retry:` is when
+            // a browser's EventSource tries again
             None => {
-                use rand::Rng;
-                let retry: u64 = rand::thread_rng().gen_range(10_000..40_000);
-                Some((Ok(Event::default().event("bye").data(format!("{{\"retry_in_ms\":{retry}}}"))), (rx, guard, stopping, true)))
+                let retry = crate::gateway::shutdown_turn().await;
+                Some((Ok(Event::default().event("bye").retry(Duration::from_millis(retry)).data(format!("{{\"retry_in_ms\":{retry}}}"))), (rx, guard, stopping, true)))
             }
         }
     });

@@ -6,7 +6,8 @@ import {
   Room, RoomEvent, ScreenSharePresets, Track, VideoPreset, VideoPresets, LocalAudioTrack, LocalVideoTrack, type RemoteTrackPublication, type VideoCodec,
 } from "livekit-client";
 import { create } from "zustand";
-import { checkGateway } from "./gateway";
+import { checkGateway, serverRestarting } from "./gateway";
+import { Backoff } from "./backoff";
 import { api } from "./api";
 import { sounds } from "./sounds";
 import { helpers, needsChain, virtualKey, type MicSound, type PushToTalk } from "./micsound";
@@ -81,6 +82,19 @@ let localSpeaking = false;
 let wanted: string | null = null;
 let rejoinTimer: number | undefined;
 let rejoinStarted = 0;
+let rejoinAt = 0;
+// rejoining a dropped call waits a random time that grows with each failed try, so a server
+// restart doesn't bring every call back in the same second (see backoff.ts); LiveKit's own
+// quick reconnects inside a call use the same timing
+const rejoinBackoff = new Backoff();
+const livekitBackoff = new Backoff();
+const reconnectPolicy = {
+  nextRetryDelayInMs: (c: { retryCount: number; elapsedMs: number }) => {
+    if (c.retryCount >= 8 || c.elapsedMs > 45_000) return null; // then we rejoin by ourselves
+    if (c.retryCount === 0 && serverRestarting()) return livekitBackoff.restarting();
+    return livekitBackoff.delayFor(c.retryCount);
+  },
+};
 const audioBox = (() => {
   const d = document.createElement("div");
   d.style.display = "none";
@@ -589,12 +603,15 @@ export async function joinVoice(channelId: string) {
   }
   clearTimeout(rejoinTimer);
   rejoinStarted = 0;
+  rejoinBackoff.reset();
   wanted = channelId;
   await connect(channelId, false);
 }
 
-function scheduleRejoin(channelId: string) {
+function scheduleRejoin(channelId: string, restarting = false) {
   if (wanted !== channelId) return;
+  // the first try after the drop: the server restarting means a longer random wait
+  const first = !rejoinStarted;
   if (!rejoinStarted) rejoinStarted = Date.now();
   if (Date.now() - rejoinStarted > 3 * 60_000) {
     wanted = null;
@@ -603,10 +620,27 @@ function scheduleRejoin(channelId: string) {
     bump();
     return;
   }
-  const tries = Math.round((Date.now() - rejoinStarted) / 1000);
   vset({ channelId, status: "reconnecting", speaking: [] });
+  const ms = first && (restarting || serverRestarting()) ? rejoinBackoff.restarting() : rejoinBackoff.next();
+  rejoinAt = Date.now() + ms;
   clearTimeout(rejoinTimer);
-  rejoinTimer = window.setTimeout(() => connect(channelId, true), Math.min(15_000, 1000 + tries * 500));
+  rejoinTimer = window.setTimeout(() => connect(channelId, true), ms);
+}
+
+// network back or the app on screen while waiting to rejoin: try in a moment
+function rejoinSoon() {
+  const s = vget();
+  if (room || !wanted || s.status !== "reconnecting" || s.channelId !== wanted) return;
+  const ms = rejoinBackoff.soon();
+  if (rejoinAt - Date.now() <= ms) return;
+  const cid = wanted;
+  rejoinAt = Date.now() + ms;
+  clearTimeout(rejoinTimer);
+  rejoinTimer = window.setTimeout(() => connect(cid, true), ms);
+}
+if (typeof window !== "undefined") {
+  window.addEventListener("online", rejoinSoon);
+  document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && rejoinSoon());
 }
 
 async function connect(channelId: string, rejoining: boolean) {
@@ -645,6 +679,7 @@ async function connect(channelId: string, rejoining: boolean) {
     // a call ends only when someone hangs up: opening a link, switching apps or the page
     // starting to unload must never take you out of it
     disconnectOnPageLeave: false,
+    reconnectPolicy,
     // the desktop app keeps full video while minimized (a show may be recording)
     // bandwidth saver: video nobody's looking at isn't sent (video tiles re-attach when the app
     // comes back, so a paused video always restarts; see Tile)
@@ -720,7 +755,7 @@ async function connect(channelId: string, rejoining: boolean) {
       // dropped by the network or a server restart: rejoin by ourselves
       if (wanted === channelId && reason !== DisconnectReason.CLIENT_INITIATED && reason !== DisconnectReason.DUPLICATE_IDENTITY && reason !== DisconnectReason.PARTICIPANT_REMOVED) {
         console.warn("voice dropped, rejoining", reason);
-        scheduleRejoin(channelId);
+        scheduleRejoin(channelId, reason === DisconnectReason.SERVER_SHUTDOWN);
         return;
       }
       wanted = null;
@@ -750,6 +785,7 @@ async function connect(channelId: string, rejoining: boolean) {
   }
   if (room !== r) return;
   rejoinStarted = 0;
+  rejoinBackoff.opened();
   vset({ status: "connected", canSpeak: info.can_speak, held: !!info.held, canVideo: info.can_video, audioBlocked: !r.canPlaybackAudio });
   if (!r.canPlaybackAudio) r.startAudio().then(() => vset({ audioBlocked: !r.canPlaybackAudio })).catch(() => {});
   if (!rejoining) sounds.join();
@@ -793,6 +829,7 @@ export async function leaveVoice(notify = true) {
   }
   clearTimeout(rejoinTimer);
   rejoinStarted = 0;
+  rejoinBackoff.reset();
   const r = room;
   room = null;
   audioBox.innerHTML = "";

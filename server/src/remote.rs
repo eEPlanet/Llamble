@@ -799,7 +799,18 @@ pub async fn livekit_proxy(State(state): State<Shared>, Path(rest): Path<String>
                     }
                 }
             };
-            tokio::select! { _ = a => {}, _ = b => {} }
+            // the server stopping: close this call's connection at its own random moment and say
+            // it's restarting, so calls don't all reconnect in the same second
+            let mut stopping = crate::gateway::SHUTDOWN.subscribe();
+            let stop = async {
+                let _ = stopping.wait_for(|s| *s).await;
+                crate::gateway::shutdown_turn().await;
+            };
+            let restarting = tokio::select! { _ = a => false, _ = b => false, _ = stop => true };
+            if restarting {
+                let _ = cl_tx.send(AxMsg::Close(Some(axum::extract::ws::CloseFrame { code: 1012, reason: "restarting".into() }))).await;
+                let _ = up_tx.close().await;
+            }
         });
     }
     // plain HTTP (e.g. /rtc/validate)
