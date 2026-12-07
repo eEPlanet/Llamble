@@ -322,7 +322,8 @@ pub async fn unlink(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Js
 pub async fn browse(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json<Value>> {
     require_enabled(&state)?;
     let cat: Value = http().get(format!("{}/api/catalog", store_url())).send().await.map_err(|_| AppError::bad("Couldn't reach the Llamble Store"))?.json().await.map_err(|_| AppError::bad("The store's answer wasn't readable"))?;
-    let installed: Vec<String> = sqlx::query_scalar("SELECT DISTINCT id FROM game_packages").fetch_all(&state.db).await?;
+    let mut installed: Vec<String> = sqlx::query_scalar("SELECT DISTINCT id FROM game_packages").fetch_all(&state.db).await?;
+    installed.extend(crate::apps::installed_ids(&state).await);
     let items: Vec<Value> = cat["items"]
         .as_array()
         .cloned()

@@ -336,9 +336,10 @@ async fn open_package(state: &Shared, bytes: &[u8]) -> Result<(Value, String, BT
         }
         let mut buf = vec![];
         entry.read_to_end(&mut buf).map_err(|e| e.to_string())?;
-        if name == "llamble-game.json" {
+        // (apps: the store signs the same package, with the app's manifest)
+        if name == "llamble-game.json" || name == "llamble-app.json" {
             manifest = Some(buf);
-        } else if name == "llamble-game.sig" {
+        } else if name == "llamble-game.sig" || name == "llamble-app.sig" {
             sig = Some(hex::decode(String::from_utf8_lossy(&buf).trim()).map_err(|_| "bad signature file".to_string())?);
         } else if let Some(n) = name.strip_prefix("files/") {
             files.insert(n.to_string(), buf);
@@ -391,6 +392,10 @@ pub async fn install(State(state): State<Shared>, auth: AuthUser, body: Bytes) -
 pub async fn install_bytes(state: &Shared, by: &str, body: &[u8]) -> ApiResult<Value> {
     let state = state.clone();
     let (m, publisher, files, signed_manifest, sig) = open_package(&state, body).await.map_err(AppError::bad)?;
+    // an app (kind "app"): its own server and data, installed with the apps
+    if m["kind"].as_str() == Some("app") {
+        return crate::apps::install_package(&state, by, m, publisher, &files, &signed_manifest, &sig).await;
+    }
     let id = m["id"].as_str().unwrap_or("").to_string();
     let version = m["version"].as_str().unwrap_or("").to_string();
     if !safe(&id) || !safe(&version) {
@@ -793,7 +798,7 @@ pub fn speech_media(m: &Value) -> Vec<String> {
     m["speech"]["media"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).map(|s| s.trim_start_matches("./").to_string()).filter(|s| ok(s)).take(256).collect()
 }
 
-fn subtle_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn subtle_eq(a: &[u8], b: &[u8]) -> bool {
     a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 

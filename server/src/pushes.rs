@@ -124,6 +124,17 @@ pub async fn message_created(state: &Shared, ch: &Channel, msg: &Value, author_i
     }
 }
 
+/// An app's notice (notify.send): the app's name, its title and body, and where it opens.
+pub fn app_notice(user: &str, app: &str, app_name: &str, title: &str, body: &str, open: &Value) {
+    send(user, &json!({
+        "tag": format!("app:{app}:{}", crate::error::now_ms()),
+        "title": if title.is_empty() { app_name.to_string() } else { format!("{title} ({app_name})") },
+        "body": body,
+        "app": app,
+        "open": open,
+    }));
+}
+
 /// Someone is calling: the phone rings (full screen, with Answer / Decline) even with Llamble closed.
 pub fn call(user: &str, channel_id: &str, ring_id: u64, caller: &str, party: Option<&str>, from: &str, guest: bool, urgent: bool) {
     send(user, &json!({

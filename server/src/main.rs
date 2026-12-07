@@ -1,5 +1,6 @@
 mod ai;
 mod api;
+mod apps;
 mod bot;
 mod config;
 mod db;
@@ -105,6 +106,7 @@ async fn main() -> anyhow::Result<()> {
     tts::migrate(&state.db).await?;
     settings::load_into_cache(&state).await;
     games::init(&state).await;
+    apps::init(&state).await;
     // once: give servers made before role presets existed the standard roles
     let done: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'presets_v1'").fetch_optional(&state.db).await?;
     if done.is_none() {
@@ -141,7 +143,9 @@ async fn main() -> anyhow::Result<()> {
     let app = app
         .layer(CorsLayer::new().allow_origin(Any).allow_methods(Any).allow_headers(Any))
         .layer(TraceLayer::new_for_http())
-        .with_state(state.clone());
+        .with_state(state.clone())
+        // the app gateway answers its own CORS (phone apps send Authorization from their own origin)
+        .merge(apps::gateway_routes().with_state(state.clone()));
     remote::init(state.clone(), app.clone());
     voice_server::refresh(state.clone());
     api::voice::watch_calls(state.clone());
@@ -172,6 +176,8 @@ async fn shutdown() {
     // close every app connection politely, spread out (see gateway::SHUTDOWN), then stop
     tracing::info!("stopping: closing app connections");
     let _ = gateway::SHUTDOWN.send(true);
+    // app servers finish their writes (shutdown) and exit
+    apps::runtime::stop_all().await;
     tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
 }
 

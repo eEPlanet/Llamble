@@ -210,6 +210,9 @@ pub struct CreateChannel {
     /// put it in a new category with this name (made first)
     #[serde(default)]
     pub new_category: Option<String>,
+    /// app spaces (kind "app"): the app
+    #[serde(default)]
+    pub app_id: Option<String>,
 }
 
 /// Make a category at the bottom of the list (for "New category…" when adding or moving a space).
@@ -239,9 +242,21 @@ pub fn clean_channel_name(kind: &str, name: &str) -> String {
 
 pub async fn create_channel(State(state): State<Shared>, auth: AuthUser, Path(gid): Path<String>, Json(req): Json<CreateChannel>) -> ApiResult<Json<Channel>> {
     require_guild(&state.db, &gid, &auth.id, perms::MANAGE_CHANNELS).await?;
-    if !["text", "voice", "category", "watch", "forum", "stage"].contains(&req.kind.as_str()) {
-        return Err(AppError::bad("kind must be text, voice, watch, forum, stage or category"));
+    if !["text", "voice", "category", "watch", "forum", "stage", "app"].contains(&req.kind.as_str()) {
+        return Err(AppError::bad("kind must be text, voice, watch, forum, stage, app or category"));
     }
+    // an app space: an installed app that has spaces, that this person may use
+    let app_id = if req.kind == "app" {
+        let app = req.app_id.clone().unwrap_or_default();
+        let (_, m) = crate::apps::active(&state, &app).await.ok_or_else(|| AppError::bad("That app isn't installed here"))?;
+        if !crate::apps::has_surface(&m, "space") {
+            return Err(AppError::bad("This app has no space. Add a bookmark instead."));
+        }
+        crate::apps::seat_for_new_space(&state, &app, &m).await.map_err(AppError::forbidden_msg)?;
+        Some(app)
+    } else {
+        None
+    };
     if req.kind == "watch" && !state.s().watch_party {
         return Err(AppError::forbidden_msg("Watch Party is turned off on this Llamble"));
     }
@@ -256,10 +271,10 @@ pub async fn create_channel(State(state): State<Shared>, auth: AuthUser, Path(gi
     let pos: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(position)+1, 0) FROM channels WHERE guild_id = ? AND parent_id IS ?")
         .bind(&gid).bind(&req.parent_id).fetch_one(&state.db).await?;
     let id = new_id();
-    sqlx::query("INSERT INTO channels (id, guild_id, kind, name, topic, parent_id, position, created_at) VALUES (?,?,?,?,?,?,?,?)")
+    sqlx::query("INSERT INTO channels (id, guild_id, kind, name, topic, parent_id, position, created_at, app_id) VALUES (?,?,?,?,?,?,?,?,?)")
         .bind(&id).bind(&gid).bind(&req.kind).bind(&name).bind(req.topic.unwrap_or_default())
         .bind(if req.kind == "category" { None } else { req.parent_id })
-        .bind(pos).bind(now_ms())
+        .bind(pos).bind(now_ms()).bind(&app_id)
         .execute(&state.db).await?;
     let ch = load_channel(&state.db, &id).await?;
     state.emit_guild(&gid, "CHANNEL_CREATE", &ch).await;

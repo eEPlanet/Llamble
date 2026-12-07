@@ -296,6 +296,7 @@ impl Hub {
     }
 
     pub fn send_user(&self, user_id: &str, t: &str, d: &impl Serialize) {
+        crate::apps::places::event_sent(t);
         let payload = json!({ "t": t, "d": d }).to_string();
         self.send_raw(user_id, &payload);
     }
@@ -309,6 +310,7 @@ impl Hub {
     }
 
     pub fn send_users(&self, users: &[String], t: &str, d: &impl Serialize) {
+        crate::apps::places::event_sent(t);
         let payload = json!({ "t": t, "d": d }).to_string();
         for u in users {
             self.send_raw(u, &payload);

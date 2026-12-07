@@ -230,6 +230,8 @@ async fn migrate(pool: &SqlitePool) -> anyhow::Result<()> {
     add_column(pool, "channels", "locked", "INTEGER NOT NULL DEFAULT 0").await?;
     // forum spaces: their card colors (JSON: base, branch)
     add_column(pool, "channels", "style", "TEXT NOT NULL DEFAULT ''").await?;
+    // app spaces (kind 'app'): the app they belong to
+    add_column(pool, "channels", "app_id", "TEXT").await?;
     // "channels" became "spaces": the default groups get the new names (only if never renamed)
     sqlx::query("UPDATE channels SET name = 'Chat' WHERE kind = 'category' AND name = 'Text Channels'").execute(pool).await?;
     sqlx::query("UPDATE channels SET name = 'Voice & Video' WHERE kind = 'category' AND name = 'Voice Channels'").execute(pool).await?;

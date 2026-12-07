@@ -229,7 +229,7 @@ pub async fn proxy(State(state): State<Shared>, _auth: AuthUser, Query(q): Query
 
 // ---------- unfurling ----------
 
-fn meta_map(html: &str) -> (std::collections::HashMap<String, String>, Option<String>) {
+pub(crate) fn meta_map(html: &str) -> (std::collections::HashMap<String, String>, Option<String>) {
     let doc = scraper::Html::parse_document(html);
     let sel = scraper::Selector::parse("meta").unwrap();
     let mut m = std::collections::HashMap::new();
