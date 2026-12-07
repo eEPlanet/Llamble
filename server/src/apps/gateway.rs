@@ -178,7 +178,8 @@ struct SignIn {
     place: Option<String>,
 }
 
-/// Everything under `/apps/<app id>/gw/`.
+/// Everything under `/apps/<app id>/gw/`. Like the SDK's fake host, refusals are `{ok: false,
+/// error}` with 200; only a missing or removed token is 401 `signed_out`.
 pub async fn handle(State(state): State<Shared>, ClientIp(ip): ClientIp, Path((app, path)): Path<(String, String)>, method: Method, headers: HeaderMap, Query(q): Query<HashMap<String, String>>, body: Bytes) -> Response {
     if method == Method::OPTIONS {
         return cors(StatusCode::NO_CONTENT.into_response());
@@ -219,14 +220,14 @@ pub async fn handle(State(state): State<Shared>, ClientIp(ip): ClientIp, Path((a
             if !crate::api::auth::verify_password(b.password.clone(), hash).await || id.is_empty() || bot {
                 state.login_guard.fail(&ip, &b.username);
                 tracing::info!("failed app sign-in ({app}) for {:?} from {ip}", b.username.trim());
-                return refused(StatusCode::FORBIDDEN, "refused", "Wrong username or password.");
+                return refused(StatusCode::OK, "refused", "Wrong username or password.");
             }
             state.login_guard.success(&ip, &b.username);
             if kid {
-                return refused(StatusCode::FORBIDDEN, "refused", "Kids sign in with a code that a grown-up approves.");
+                return refused(StatusCode::OK, "refused", "Kids sign in with a code that a grown-up approves.");
             }
             if let Err((code, msg)) = access(&state, &app, &m, &id).await {
-                return refused(StatusCode::FORBIDDEN, &code, &msg);
+                return refused(StatusCode::OK, &code, &msg);
             }
             match new_token(&state, &app, &id, &b.device, None).await {
                 Ok(t) => reply(StatusCode::OK, json!({ "ok": true, "token": t, "me": places::person(&state, &id).await })),
@@ -268,7 +269,7 @@ pub async fn handle(State(state): State<Shared>, ClientIp(ip): ClientIp, Path((a
             }
             let uid = c.person.unwrap_or_default();
             if let Err((code, msg)) = access(&state, &app, &m, &uid).await {
-                return refused(StatusCode::FORBIDDEN, &code, &msg);
+                return refused(StatusCode::OK, &code, &msg);
             }
             match new_token(&state, &app, &uid, &c.device, c.approved_by.as_deref()).await {
                 Ok(t) => reply(StatusCode::OK, json!({ "ok": true, "status": "approved", "token": t, "me": places::person(&state, &uid).await })),
@@ -308,7 +309,7 @@ async fn check(state: &Shared, app: &str, m: &Value, uid: &str) -> Result<(), Re
     match access(state, app, m, uid).await {
         Ok(()) => Ok(()),
         Err((code, msg)) if code == "forbidden" && msg == "Unknown person" => Err(signed_out()),
-        Err((code, msg)) => Err(refused(StatusCode::FORBIDDEN, &code, &msg)),
+        Err((code, msg)) => Err(refused(StatusCode::OK, &code, &msg)),
     }
 }
 

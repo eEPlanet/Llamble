@@ -331,7 +331,7 @@ GW = f"{B}/apps/{APP}/gw"
 r = requests.options(GW + "/hello", headers={"Origin": "https://appassets.androidplatform.net", "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "authorization,content-type"})
 assert r.status_code < 300 and r.headers["access-control-allow-origin"] == "*" and "authorization" in r.headers["access-control-allow-headers"].lower(), r.headers
 r = requests.post(GW + "/signin/password", json={"username": "dad", "password": "wrong", "device": "Pixel"})
-assert r.status_code == 403 and r.json() == {"ok": False, "error": {"code": "refused", "message": "Wrong username or password."}} and r.headers["access-control-allow-origin"] == "*"
+assert r.status_code == 200 and r.json() == {"ok": False, "error": {"code": "refused", "message": "Wrong username or password."}} and r.headers["access-control-allow-origin"] == "*"
 r = requests.post(GW + "/signin/password", json={"username": "sam", "password": "kid-pass-123", "device": "Tablet"})
 assert r.json()["error"]["message"] == "Kids sign in with a code that a grown-up approves.", r.text
 r = ok(requests.post(GW + "/signin/password", json={"username": "dad", "password": "pass-word-123", "device": "Pixel 11"}))
