@@ -1,3 +1,4 @@
+import { AppCardEmbed } from "./Apps";
 import { memo, useEffect, useRef, useState } from "react";
 import { api, formatBytes, media } from "../api";
 import { QUICK_REACTIONS, pushRecentEmoji } from "../emoji";
@@ -391,6 +392,7 @@ export function EmbedView({ e }: { e: Embed }) {
   const [playing, setPlaying] = useState(false);
   if (e.type === "show") return <ShowEmbed e={e} />;
   if (e.type === "invite" && e.card_id) return <InviteCard cardId={e.card_id} guild={e.guild} />;
+  if (e.type === "app_card") return <AppCardEmbed e={e} />;
   if (e.type === "image" && e.image) {
     return (
       <img

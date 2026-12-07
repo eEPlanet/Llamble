@@ -1,3 +1,4 @@
+import { openAppLink } from "../apps";
 // The Notifications desk (Home), its section on the Home board, and the invite card that
 // shows in chats.
 import { goToForumPost } from "../forumnav";
@@ -92,6 +93,8 @@ function describe(n: Notice): { text: string; who?: any; guild?: any; open?: () 
       };
     case "server_removed":
       return { text: `You were ${d.banned ? "banned from" : "removed from"} ${d.guild?.name || "a server"}`, guild: d.guild };
+    case "app":
+      return { text: `${d.app_name || "An app"}: ${d.title || ""}${d.title && d.body ? " · " : ""}${d.body || ""}`, open: () => openAppLink(d.app, d.open) };
     default:
       return { text: "Something new" };
   }

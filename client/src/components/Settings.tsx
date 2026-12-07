@@ -1,3 +1,4 @@
+import { AppDevices, AppsAdmin, MyAppData } from "./Apps";
 import { canReplay, setReplayPrefs, useReplay, type ReplayPrefs } from "../replay";
 import { startTutorial, useTour } from "../tutorial";
 import type { RecQuality } from "../nativerec";
@@ -657,6 +658,7 @@ export function UserSettings({ tab: initial }: { tab?: string }) {
         { id: "performance", label: "Performance", hidden: !window.llambleNative?.metrics },
         { id: "recordings", label: "Recordings" },
         { id: "sessions", label: "Devices" },
+        { id: "appdata", label: "My data in apps" },
         { id: "blocked", label: "Blocked" },
         { id: "reports", label: "Reports", hidden: !me.is_admin && !ownsServer },
         { id: "family", label: "Family", hidden: !!me.is_kid },
@@ -667,6 +669,7 @@ export function UserSettings({ tab: initial }: { tab?: string }) {
         { id: "server", label: "Settings & Updates", hidden: me.instance_role !== "master" },
         { id: "aimodel", label: "AI Model", hidden: me.instance_role !== "master" },
         { id: "gamesadmin", label: "Games on this Llamble", hidden: !me.is_admin && !gamesManager },
+        { id: "appsadmin", label: "Apps on this Llamble", hidden: !me.is_admin && !gamesManager },
         { id: "remote", label: "Remote Access", hidden: me.instance_role !== "master" },
         { id: "end-section", label: "", section: true },
         { id: "tutorial", label: "Tutorial" },
@@ -688,6 +691,8 @@ export function UserSettings({ tab: initial }: { tab?: string }) {
       {tab === "performance" && <PerformanceSettings />}
       {tab === "recordings" && <Recordings />}
       {tab === "sessions" && <Sessions />}
+      {tab === "appdata" && <MyAppData />}
+      {tab === "appsadmin" && <AppsAdmin />}
       {tab === "admin" && <Admin />}
       {tab === "demo" && <DemoAccount />}
       {tab === "blocked" && <BlockedPeople />}
@@ -1384,6 +1389,7 @@ function Sessions() {
           </div>
         ))}
       </div>
+      <AppDevices />
     </div>
   );
 }

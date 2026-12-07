@@ -122,7 +122,7 @@ export interface Role {
   deny?: number;
 }
 
-export type ChannelKind = "text" | "voice" | "category" | "dm" | "party" | "watch" | "forum" | "stage";
+export type ChannelKind = "text" | "voice" | "category" | "dm" | "party" | "watch" | "forum" | "stage" | "app";
 
 export interface Channel {
   id: string;
@@ -146,6 +146,8 @@ export interface Channel {
   owner_id?: string | null;
   /** forum spaces: card colors as JSON {base, branch} ("" = defaults) */
   style?: string;
+  /** app spaces: the app they belong to */
+  app_id?: string;
 }
 
 export interface Member {
@@ -175,7 +177,7 @@ export interface EmbedMedia {
 }
 
 export interface Embed {
-  type: "link" | "image" | "video" | "gifv" | "show" | "invite";
+  type: "link" | "image" | "video" | "gifv" | "show" | "invite" | "app_card";
   /** type "invite": a server invite card (its live state comes from /api/invite-cards/{card_id}) */
   card_id?: string;
   guild?: { id: string; name?: string; icon_file_id?: string | null };

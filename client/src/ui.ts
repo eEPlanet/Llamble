@@ -22,7 +22,8 @@ export type ModalSpec =
   | { kind: "newDm" }
   | { kind: "llambleInvite" }
   | { kind: "discover"; guildId?: string }
-  | { kind: "report"; userId: string; messageId?: string };
+  | { kind: "report"; userId: string; messageId?: string }
+  | { kind: "addAppSpace"; app: string };
 
 export interface MenuItem {
   label: string;

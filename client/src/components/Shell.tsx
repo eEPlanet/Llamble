@@ -1,3 +1,5 @@
+import { AppPlacePicker, AppRail, AppSpaceView, AppsPage, AppView } from "./Apps";
+import { appOf, isAppView, openStartupLink } from "../apps";
 import { RecordingBar } from "./RecordingBar";
 import { StageView } from "./StageView";
 import { ForumView } from "./ForumView";
@@ -93,6 +95,10 @@ export function Shell() {
     [],
   );
   useEffect(() => window.llambleNative?.onUpdateReady((v) => setUpdate(v ?? "")), []);
+  // a link that opens an app (?app=<id>&screen=<screen>)
+  useEffect(() => {
+    if (ready) openStartupLink();
+  }, [ready]);
 
   if (!ready) {
     return (
@@ -144,6 +150,8 @@ export function Shell() {
               <Library />
             ) : homePage === "games" ? (
               <GamesPage />
+            ) : homePage === "apps" ? (
+              <AppsPage />
             ) : homePage === "profile" ? (
               <MyProfile />
             ) : homePage === "voicemail" ? (
@@ -154,6 +162,8 @@ export function Shell() {
             )
           ) : isGameHub(selectedGuild) ? (
             <GameHubView key={selectedGuild} scope={selectedGuild} />
+          ) : isAppView(selectedGuild) ? (
+            <AppView key={selectedGuild} app={appOf(selectedGuild)} />
           ) : guildView ? (
             <Board key={selectedGuild} scope={selectedGuild} />
           ) : channel ? (
@@ -173,6 +183,8 @@ export function Shell() {
               <ForumView key={channel.id} channel={channel} />
             ) : channel.kind === "stage" ? (
               <StageView key={channel.id} channel={channel} />
+            ) : channel.kind === "app" ? (
+              <AppSpaceView key={channel.id} channel={channel} />
             ) : (
               <ChatView key={channel.id} channel={channel} />
             )
@@ -198,6 +210,7 @@ export function Shell() {
       <StartLobbySheet />
       <GameLauncher />
       <GameInvitePicker />
+      <AppPlacePicker />
       <CallScreens />
       <UrgentAlert />
       <Modals />
@@ -349,6 +362,7 @@ function GuildBar() {
       </div>
       <div className="guild-sep" />
       <GameHubButtons />
+      <AppRail />
       {order.map((id) => {
         const g = guilds[id];
         if (!g) return null;

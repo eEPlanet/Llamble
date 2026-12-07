@@ -1,3 +1,4 @@
+import { isAppView } from "../apps";
 import { useEffect, useState } from "react";
 import { useStages } from "../stage";
 import { block, report, unblock } from "../safety";
@@ -8,7 +9,7 @@ import { sendGateway } from "../gateway";
 import { refreshVoicemailCount, useVoicemailCount, VoicemailInbox } from "./VoiceMessage";
 import { useCalls } from "../calls";
 import { useUnreadNotices } from "../notifications";
-import { can, canInvite, channelSort, currentChannelId, homeOf, isMessages, isUnread, memberName, notesForMe, openGamesPage, openGuildView, openHome, openLibrary, openMessages, openMyProfile, selectChannel, useStore, type MsgTab } from "../store";
+import { can, canInvite, channelSort, currentChannelId, homeOf, isMessages, isUnread, memberName, notesForMe, openAppsPage, openGamesPage, openGuildView, openHome, openLibrary, openMessages, openMyProfile, selectChannel, useStore, type MsgTab } from "../store";
 import { P, type Channel } from "../types";
 import { copy, openMenu, openModal, toggleCollapsed, toast, useUI } from "../ui";
 import { canShareScreen, joinVoice, leaveVoice, stopScreenShare, toggleCamera, toggleDeafen, toggleMute, setUserMuted, setUserVolume, userMuted, useVoice } from "../voice";
@@ -27,7 +28,7 @@ export function Sidebar() {
   const gid = useStore((s) => s.selectedGuild);
   return (
     <aside className="sidebar">
-      {gid === "@home" ? <HomeSidebar /> : isMessages(gid) ? <MessagesSidebar tab={gid as MsgTab} /> : gid === "@friends" ? <FriendsSidebar /> : isGameHub(gid) ? <GameHubSidebar scope={gid} /> : <ChannelList guildId={gid} />}
+      {gid === "@home" ? <HomeSidebar /> : isMessages(gid) ? <MessagesSidebar tab={gid as MsgTab} /> : gid === "@friends" ? <FriendsSidebar /> : isGameHub(gid) ? <GameHubSidebar scope={gid} /> : isAppView(gid) ? <HomeSidebar /> : <ChannelList guildId={gid} />}
       <VoicePanel />
       <UserPanel />
     </aside>
@@ -72,6 +73,7 @@ function GuildHeader({ guildId }: { guildId: string }) {
 
 /** Each kind of space has a full-color mark: 💬 chat, 🔊 voice & video, 🍿 watch party. */
 export function spaceEmoji(kind: string): string {
+  if (kind === "app") return "🧩";
   return kind === "voice" ? "🔊" : kind === "watch" ? "🍿" : kind === "forum" ? "🗂️" : kind === "stage" ? "🎙️" : "💬";
 }
 
@@ -82,6 +84,7 @@ const TYPE_GROUPS: { kind: Channel["kind"]; label: string }[] = [
   { kind: "watch", label: "Watch" },
   { kind: "stage", label: "Shows" },
   { kind: "forum", label: "Forums" },
+  { kind: "app", label: "Apps" },
 ];
 
 /** What's being dragged in the space list (a space, or a group to reorder). */
@@ -372,7 +375,7 @@ function ChannelRow({ ch }: { ch: Channel }) {
         draggable={manage}
         onDragStart={() => (dragging = { id: ch.id, group: false })}
         onDragEnd={() => (dragging = null)}
-        title={ch.kind === "text" ? "Chat space" : ch.kind === "voice" ? "Voice & Video space" : ch.kind === "watch" ? "Watch Party space" : ch.kind === "forum" ? "Forum space" : ch.kind === "stage" ? "Show space" : undefined}
+        title={ch.kind === "text" ? "Chat space" : ch.kind === "voice" ? "Voice & Video space" : ch.kind === "watch" ? "Watch Party space" : ch.kind === "forum" ? "Forum space" : ch.kind === "stage" ? "Show space" : ch.kind === "app" ? "App space" : undefined}
       >
         <span className="channel-icon channel-emoji-icon">{spaceEmoji(ch.kind)}</span>
         <span className="ellipsis">{ch.name}</span>
@@ -593,6 +596,10 @@ function HomeSidebar() {
         <div className={"channel" + (page === "library" ? " active" : "")} onClick={() => openLibrary()} title="Your recordings">
           <span className="channel-emoji">📚</span>
           <span className="ellipsis">My Media</span>
+        </div>
+        <div className={"channel" + (page === "apps" ? " active" : "")} onClick={() => openAppsPage()} title="Apps for you and the people you share with">
+          <span className="channel-emoji">🧩</span>
+          <span className="ellipsis">Apps</span>
         </div>
         {gamesOn && (
           <div className={"channel" + (page === "games" ? " active" : "")} onClick={() => openGamesPage()} title="Games to play together">

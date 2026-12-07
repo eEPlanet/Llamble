@@ -62,7 +62,7 @@ interface State {
   /** what each board shows ("@home" or a server id): everything, or one kind */
   boardFilter: Record<string, BoardFilter>;
   /** what Home's main area shows: the board, or the Library */
-  homePage: "board" | "library" | "profile" | "voicemail" | "games";
+  homePage: "board" | "library" | "profile" | "voicemail" | "games" | "apps";
   /** phones: showing the open page (true) or the server/channel list (false) */
   mobileMain: boolean;
   /** the friend whose page is open under Friends */
@@ -172,6 +172,12 @@ export function openMessages(tab?: MsgTab) {
 export function openGamesPage() {
   localStorage.setItem("llamble.lastGuild", "@home");
   set({ selectedGuild: "@home", homePage: "games" });
+}
+
+/** Home → Apps: the Apps library. */
+export function openAppsPage() {
+  localStorage.setItem("llamble.lastGuild", "@home");
+  set({ selectedGuild: "@home", homePage: "apps" });
 }
 
 export function openLibrary() {
@@ -357,6 +363,10 @@ export function onEvent(l: Listener) {
 // ---------- gateway events ----------
 
 export function handleEvent(t: string, d: any) {
+  if (t === "APP_EVENT" || t === "APPS_UPDATE" || t === "APP_BOOKMARKS" || t === "APP_DEVICES") {
+    import("./apps").then((m) => m.onAppEvent(t, d));
+    return;
+  }
   if (t === "GAME" || t === "GAME_RT" || t === "GAME_INVITE" || t === "GAME_PULLED" || t === "GAME_ASK" || t === "GAME_LOBBIES" || t === "GAMES_UPDATE" || t === "GAME_SUGGESTION" || t === "GAME_SERVER_WARNING") {
     import("./gamehub").then((m) => m.onGameEvent(t, d));
     return;

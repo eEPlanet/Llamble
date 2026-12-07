@@ -1,3 +1,4 @@
+import { AddAppSpace, useSpaceApps } from "./Apps";
 import { bannerCss, useProfile } from "./Profile";
 import { useShallow } from "zustand/react/shallow";
 import { KidChats } from "./Family";
@@ -78,6 +79,8 @@ function ModalBody({ m }: { m: ModalSpec }) {
       return <PartyModal partyId={m.partyId} with={m.with} />;
     case "newDm":
       return <NewDmModal />;
+    case "addAppSpace":
+      return <AddAppSpace app={m.app} />;
     case "llambleInvite":
       return <LlambleInvite />;
     case "discover":
@@ -109,8 +112,17 @@ function useSubmit<T>(fn: () => Promise<T>) {
 function CreateGuild() {
   const me = useStore((s) => s.me);
   const [name, setName] = useState(`${me?.display_name}'s server`);
+  const spaceApps = useSpaceApps();
+  const [withApp, setWithApp] = useState("");
   const { busy, error, run } = useSubmit(async () => {
     const g = await api("/api/guilds", { body: { name } });
+    // "Start with an app": the server starts with the app's space
+    const a = spaceApps.find((x) => x.id === withApp);
+    if (a) {
+      const ch = await api(`/api/guilds/${g.guild.id}/channels`, { body: { name: a.name, kind: "app", app_id: a.id } });
+      selectChannel(g.guild.id, ch.id);
+      return;
+    }
     selectChannel(g.guild.id, null);
   });
   return (
@@ -121,6 +133,19 @@ function CreateGuild() {
         Server name
         <input value={name} onChange={(e) => setName(e.target.value)} autoFocus maxLength={100} />
       </label>
+      {spaceApps.length > 0 && (
+        <label>
+          Start with an app
+          <select value={withApp} onChange={(e) => setWithApp(e.target.value)}>
+            <option value="">No app, just chat</option>
+            {spaceApps.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       {error && <div className="form-error">{error}</div>}
       <div className="modal-foot">
         <button type="button" className="btn link" onClick={closeModal}>
@@ -180,15 +205,17 @@ function JoinInvite({ code: initial }: { code?: string }) {
 }
 
 function CreateChannel({ guildId, parentId, kind: initialKind }: { guildId: string; parentId: string | null; kind?: "text" | "voice" | "category" }) {
-  const [kind, setKind] = useState<"text" | "voice" | "watch" | "forum" | "stage" | "category">(initialKind || "text");
+  const [kind, setKind] = useState<"text" | "voice" | "watch" | "forum" | "stage" | "app" | "category">(initialKind || "text");
+  const spaceApps = useSpaceApps();
+  const [appId, setAppId] = useState("");
   const watchOn = useStore((s) => s.config.watch?.on ?? false);
   const [name, setName] = useState("");
   // it lands under its type (Chat, Voice & Video, Watch), or in the group it was added from
   const group = useStore((s) => (parentId ? s.channels[parentId] : undefined));
   const pickKind = (k: typeof kind) => setKind(k);
   const { busy, error, run } = useSubmit(async () => {
-    const ch = await api(`/api/guilds/${guildId}/channels`, { body: { name, kind, parent_id: kind === "category" ? null : parentId } });
-    if (ch.kind === "text" || ch.kind === "forum" || ch.kind === "stage") selectChannel(guildId, ch.id);
+    const ch = await api(`/api/guilds/${guildId}/channels`, { body: { name, kind, parent_id: kind === "category" ? null : parentId, app_id: kind === "app" ? appId || spaceApps[0]?.id : undefined } });
+    if (ch.kind === "text" || ch.kind === "forum" || ch.kind === "stage" || ch.kind === "app") selectChannel(guildId, ch.id);
   });
   return (
     <form className="modal" onSubmit={run}>
@@ -206,7 +233,29 @@ function CreateChannel({ guildId, parentId, kind: initialKind }: { guildId: stri
               </div>
             </label>
           ))}
+          {spaceApps.length > 0 && (
+            <label className={"kind-opt" + (kind === "app" ? " on" : "")}>
+              <input type="radio" checked={kind === "app"} onChange={() => pickKind("app")} />
+              <span className="kind-emoji">🧩</span>
+              <div>
+                <b>App</b>
+                <div className="muted small">An app everyone in this space shares</div>
+              </div>
+            </label>
+          )}
         </div>
+      )}
+      {kind === "app" && (
+        <label>
+          App
+          <select value={appId || spaceApps[0]?.id || ""} onChange={(e) => setAppId(e.target.value)}>
+            {spaceApps.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.name}
+              </option>
+            ))}
+          </select>
+        </label>
       )}
       <label>
         Name
