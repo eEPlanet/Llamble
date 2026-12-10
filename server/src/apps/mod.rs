@@ -15,6 +15,7 @@ pub mod bridge;
 pub mod gateway;
 pub mod places;
 pub mod qr;
+pub mod running;
 pub mod runtime;
 pub mod services;
 pub mod storage;
@@ -121,16 +122,23 @@ CREATE TABLE IF NOT EXISTS app_bookmarks (
     .await;
     places::start(state.clone());
     storage::start(state.clone());
-    // start every installed app's server (its storage and membership events need it running)
+    // apps start when someone opens them (or Llamble has something for them); only always-on
+    // apps start now. Idle ones stop (runtime.rs).
     let st = state.clone();
     tokio::spawn(async move {
         let ids: Vec<String> = sqlx::query_scalar("SELECT DISTINCT id FROM app_packages WHERE active = 1").fetch_all(&st.db).await.unwrap_or_default();
         for id in ids {
+            let Some((_, m)) = active(&st, &id).await else { continue };
+            if !runtime::keep_of(&m, &storage::settings(&st, &id).await).kept {
+                continue;
+            }
             if let Err(e) = runtime::ensure(&st, &id).await {
                 tracing::warn!("app {id} didn't start: {e}");
             }
         }
     });
+    runtime::start_idle_stops(state.clone());
+    running::start(state.clone());
 }
 
 pub fn routes() -> Router<Shared> {
@@ -144,6 +152,8 @@ pub fn routes() -> Router<Shared> {
         .route("/api/apps/devices/{id}", delete(gateway::remove_device))
         .route("/api/apps/admin", get(storage::admin_get).put(storage::admin_put))
         .route("/api/apps/spaces", get(places::spaces_mine))
+        .route("/api/apps/running", get(running::list))
+        .route("/api/apps/running/stop", post(running::stop))
         .route("/api/apps/{id}", delete(uninstall))
         .route("/api/apps/{id}/restore", post(restore))
         .route("/api/apps/{id}/forget", post(forget_now))
@@ -152,6 +162,7 @@ pub fn routes() -> Router<Shared> {
         .route("/api/apps/{id}/icon", get(icon))
         .route("/api/apps/{id}/phone-qr.svg", get(phone_qr))
         .route("/api/apps/{id}/open", post(bridge::open))
+        .route("/api/apps/{id}/here", post(bridge::here))
         .route("/api/apps/{id}/context", post(bridge::context))
         .route("/api/apps/{id}/call", post(bridge::call).layer(axum::extract::DefaultBodyLimit::max(4 * 1024 * 1024)))
         .route("/api/apps/{id}/upload", post(bridge::upload).layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024)))
@@ -535,6 +546,7 @@ pub async fn restart(State(state): State<Shared>, auth: AuthUser, Path(id): Path
     }
     app_or_404(&state, &id).await?;
     runtime::stop(&id).await;
+    runtime::release(&id);
     let r = runtime::ensure(&state, &id).await;
     Ok(Json(json!({ "ok": r.is_ok(), "error": r.err() })))
 }
@@ -581,7 +593,7 @@ pub async fn app_json(state: &Shared, id: &str, version: &str, m: &Value, uid: &
         "icon": m["icon"].as_str().map(|_| format!("/api/apps/{id}/icon?v={version}")),
         "phone": phone_link(state, m).map(|l| json!({ "link": l, "qr": format!("/api/apps/{id}/phone-qr.svg") })),
         "can_use": ok.is_ok(), "why": ok.err().map(|e| e.1),
-        "status": runtime::status(id),
+        "status": runtime::status(id), "always_on": runtime::always_on(m),
     })
 }
 

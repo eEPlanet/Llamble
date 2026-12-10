@@ -28,7 +28,27 @@ export interface AppInfo {
   phone: { link: string; qr: string } | null;
   can_use: boolean;
   why: string | null;
-  status: { state: string; crashes?: number };
+  status: AppStatus;
+  /** the app asks to keep running (an admin can still set quiet hours or an idle stop) */
+  always_on?: boolean;
+}
+
+/** Whether an app's program runs: running | starting | stopped | crashed (an admin starts it again). */
+export interface AppStatus {
+  state: string;
+  crashes?: number;
+  since?: number;
+  stopped_at?: number | null;
+  stopped_why?: string | null;
+}
+
+/** The words people see for a program's state. Never "server": that's a Llamble community. */
+export function runText(state: string | undefined) {
+  if (state === "running") return "Running";
+  if (state === "starting") return "Starting…";
+  if (state === "stopping") return "Stopping…";
+  if (state === "crashed") return "Keeps stopping";
+  return "Not running";
 }
 
 /** How an app was opened: its home, one of its spaces, or a shortcut screen. */

@@ -4,7 +4,7 @@
 // the rail, phone apps in Devices, My data in apps, and Apps on this Llamble for admins.
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError, media, session } from "../api";
-import { appInfo, isBookmarked, listen, loadApps, loadBookmarks, openApp, openAppLink, openAppSpace, openPlace, PERMISSION_TEXT, pickPlace, toggleBookmark, useApps, type AppInfo, type Bookmark, type Door, type Place } from "../apps";
+import { appInfo, isBookmarked, listen, loadApps, loadBookmarks, openApp, openAppLink, openAppSpace, openPlace, PERMISSION_TEXT, pickPlace, runText, toggleBookmark, useApps, type AppInfo, type Bookmark, type Door, type Place } from "../apps";
 import { can, openHome, selectChannel, useStore } from "../store";
 import type { Channel } from "../types";
 import { P } from "../types";
@@ -45,6 +45,7 @@ export function AppFrame({ app, door }: { app: string; door: Door }) {
   const ref = useRef<HTMLIFrameElement>(null);
   const [src, setSrc] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [run, setRun] = useState<string>("running");
   const key = `${app}|${door.kind}|${door.place || ""}|${door.screen || ""}|${JSON.stringify(door.params ?? null)}`;
   useEffect(() => {
     let gone = false;
@@ -53,6 +54,7 @@ export function AppFrame({ app, door }: { app: string; door: Door }) {
     api(`/api/apps/${app}/open`, { body: { door: door.kind, place: door.place || null, screen: door.screen || null } })
       .then((r) => {
         if (gone) return;
+        setRun(r.status?.state === "running" ? "running" : "starting");
         const hash = door.screen ? `#${door.screen}${door.params ? "?" + encodeURIComponent(JSON.stringify(door.params)) : ""}` : "";
         setSrc(`${session.server}${r.url}${hash}`);
       })
@@ -61,6 +63,28 @@ export function AppFrame({ app, door }: { app: string; door: Door }) {
       gone = true;
     };
   }, [key]);
+  // the heartbeat: someone is in the app, so its program keeps running (it stops after a while
+  // with nobody in it, and starts again when someone opens it); every second while it starts
+  useEffect(() => {
+    if (!src) return;
+    let gone = false;
+    let t: ReturnType<typeof setTimeout> | undefined;
+    const beat = async () => {
+      let state = "running";
+      try {
+        const r = await api(`/api/apps/${app}/here`, { body: { door: door.kind, place: door.kind === "space" ? door.place || null : null } });
+        state = r.status?.state || "running";
+      } catch {}
+      if (gone) return;
+      setRun(state === "stopped" ? "starting" : state);
+      t = setTimeout(beat, state === "running" || state === "crashed" ? 30_000 : 1_000);
+    };
+    beat();
+    return () => {
+      gone = true;
+      clearTimeout(t);
+    };
+  }, [src]);
   useEffect(() => {
     if (!src) return;
     let helloSeen = false;
@@ -131,7 +155,12 @@ export function AppFrame({ app, door }: { app: string; door: Door }) {
   }, [src]);
   if (err) return <div className="app-frame-msg muted">{err}</div>;
   if (!src) return <div className="app-frame-msg muted">Opening…</div>;
-  return <iframe ref={ref} key={src} className="app-frame" src={src} sandbox="allow-scripts" allow="camera; clipboard-write; fullscreen" title="App" />;
+  return (
+    <>
+      {run !== "running" && <div className={"app-run-bar small" + (run === "crashed" ? " form-error" : " muted")}>{run === "crashed" ? "This app keeps stopping. An admin can start it again." : runText(run)}</div>}
+      <iframe ref={ref} key={src} className="app-frame" src={src} sandbox="allow-scripts" allow="camera; clipboard-write; fullscreen" title="App" />
+    </>
+  );
 }
 
 /** Llamble's own place picker: the spaces, DMs and parties an app can share to. */
@@ -400,6 +429,8 @@ function AppTile({ a }: { a: AppInfo }) {
   );
 }
 
+export const ALWAYS_ON_TEXT = "It keeps running on this Llamble even when nobody's using it (it works in the background). You can still set quiet hours or stop it when nobody's in it, in Settings → Apps on this Llamble.";
+
 function StoreApps() {
   const [items, setItems] = useState<any[] | null>(null);
   const [linked, setLinked] = useState(true);
@@ -428,6 +459,11 @@ function StoreApps() {
           <div key={i.slug} className="member-trow">
             <span className="grow">
               <b>{i.title}</b> <span className="muted small">{i.tagline}</span>
+              {i.always_on && (
+                <span className="role-chip" title={ALWAYS_ON_TEXT}>
+                  Always on
+                </span>
+              )}
             </span>
             {i.installed ? (
               <span className="role-chip has">Added</span>
@@ -435,14 +471,17 @@ function StoreApps() {
               <button
                 className="btn small primary"
                 disabled={busy}
-                onClick={() =>
-                  run(async () => {
-                    await api("/api/games/store/install", { body: { slug: i.slug } });
-                    toast(`${i.title} added`);
-                    load();
-                    loadApps();
-                  })
-                }
+                onClick={() => {
+                  const add = () =>
+                    run(async () => {
+                      await api("/api/games/store/install", { body: { slug: i.slug } });
+                      toast(`${i.title} added`);
+                      load();
+                      loadApps();
+                    });
+                  if (!i.always_on) return add();
+                  openModal({ kind: "confirm", title: `Add ${i.title}?`, body: `${i.title} is always on. ${ALWAYS_ON_TEXT}`, confirmLabel: "Add", onConfirm: add });
+                }}
               >
                 Add
               </button>
@@ -718,7 +757,8 @@ export function AppsAdmin() {
             <b className="grow">
               {a.name} <span className="muted small">{a.version}</span>
             </b>
-            <span className={"role-chip" + (a.status.state === "running" ? " has" : "")}>{a.status.state}</span>
+            {a.always_on && <span className="role-chip">Always on</span>}
+            <span className={"role-chip" + (a.status.state === "running" ? " has" : "")}>{runText(a.status.state)}</span>
             <button className="btn small secondary" onClick={() => setOpen(open === a.id ? null : a.id)}>
               {open === a.id ? "Close" : "Manage"}
             </button>
@@ -756,6 +796,53 @@ export function AppsAdmin() {
         <input type="number" min={0} max={3650} defaultValue={d.all.person_keep_days} style={{ width: 80, marginLeft: 6 }} onBlur={(e) => put({ person_keep_days: Number(e.target.value) })} /> days
       </label>
     </div>
+  );
+}
+
+/** When the app's program runs: it stops after a while with nobody in it (10 minutes unless set
+ *  here); an always-on app keeps running, with quiet hours if wanted. */
+function AppWhenRuns({ a, put }: { a: any; put: (b: any) => void }) {
+  const s = a.settings;
+  const idle = a.idle || {};
+  const mode = s.idle_stop_s === 0 ? "never" : s.idle_stop_s ? "after" : "default";
+  const [mins, setMins] = useState<string>(String(s.idle_stop_s ? Math.max(1, Math.round(s.idle_stop_s / 60)) : Math.round((idle.default_s || 600) / 60)));
+  const q = s.quiet_hours;
+  const offset = -new Date().getTimezoneOffset();
+  const defaultText = a.always_on ? "Keep it running (it's always on)" : `Stop it after ${Math.round((idle.default_s || 600) / 60)} minutes (the default)`;
+  return (
+    <>
+      <h4>When it runs</h4>
+      <p className="muted">
+        {runText(a.status.state)}
+        {a.status.state === "stopped" && a.status.stopped_why ? ` · ${a.status.stopped_why}` : ""}. It starts when someone opens it. {a.always_on ? "This app is always on: it asks to keep running." : ""}
+      </p>
+      <label>
+        With nobody in it and no work in progress:{" "}
+        <select value={mode} onChange={(e) => put({ app: a.id, idle_stop: e.target.value === "after" ? Math.max(1, Number(mins) || 10) * 60 : e.target.value })}>
+          <option value="default">{defaultText}</option>
+          <option value="after">Stop it after…</option>
+          <option value="never">Keep it running</option>
+        </select>
+      </label>
+      {mode === "after" && (
+        <label>
+          <input type="number" min={1} max={10080} value={mins} style={{ width: 70 }} onChange={(e) => setMins(e.target.value)} onBlur={() => put({ app: a.id, idle_stop: Math.max(1, Number(mins) || 10) * 60 })} /> minutes
+        </label>
+      )}
+      {a.always_on && (
+        <>
+          <label className="check">
+            <input type="checkbox" checked={!!q} onChange={(e) => put({ app: a.id, quiet_hours: e.target.checked ? { start: "23:00", end: "07:00", utc_offset_min: offset } : false })} /> Quiet hours: it isn't kept running, and stops when nobody's in it
+          </label>
+          {q && (
+            <label>
+              From <input type="time" defaultValue={q.start} onBlur={(e) => put({ app: a.id, quiet_hours: { ...q, start: e.target.value, utc_offset_min: offset } })} /> to{" "}
+              <input type="time" defaultValue={q.end} onBlur={(e) => put({ app: a.id, quiet_hours: { ...q, end: e.target.value, utc_offset_min: offset } })} />
+            </label>
+          )}
+        </>
+      )}
+    </>
   );
 }
 
@@ -805,6 +892,7 @@ function AppAdminDetail({ a, put, busy, run, reload }: { a: any; put: (b: any) =
         </button>
       </div>
       {log && <pre className="app-log">{log.join("\n") || "Nothing yet."}</pre>}
+      <AppWhenRuns a={a} put={put} />
       <h4>Permissions</h4>
       <ul>
         {(a.permissions || []).map((p: string) => (

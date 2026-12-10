@@ -31,11 +31,49 @@ pub struct AppSettings {
     pub requests_per_min: u32,
     /// when the daily erase last ran
     pub last_erase: i64,
+    /// stop the app's program after this many seconds with nobody in it and no work in progress;
+    /// None: the default (10 minutes, or kept running for an always-on app); 0: keep it running
+    pub idle_stop_s: Option<i64>,
+    /// an always-on app isn't kept running in these hours (it stops when nobody's in it)
+    pub quiet_hours: Option<QuietHours>,
 }
 
 impl Default for AppSettings {
     fn default() -> Self {
-        AppSettings { web_lookups: true, lookups_per_hour: 120, upload_mb: 15, requests_per_min: 600, last_erase: 0 }
+        AppSettings { web_lookups: true, lookups_per_hour: 120, upload_mb: 15, requests_per_min: 600, last_erase: 0, idle_stop_s: None, quiet_hours: None }
+    }
+}
+
+/// Quiet hours for an always-on app: "23:00" to "07:00" in the admin's time zone.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct QuietHours {
+    pub start: String,
+    pub end: String,
+    /// the admin's time zone when saved: minutes to add to UTC (e.g. -300 for EST)
+    #[serde(default)]
+    pub utc_offset_min: i32,
+}
+
+fn hhmm(s: &str) -> Option<i64> {
+    let (h, m) = s.trim().split_once(':')?;
+    let (h, m) = (h.parse::<i64>().ok()?, m.parse::<i64>().ok()?);
+    ((0..24).contains(&h) && (0..60).contains(&m)).then_some(h * 60 + m)
+}
+
+impl QuietHours {
+    pub fn valid(&self) -> bool {
+        hhmm(&self.start).is_some() && hhmm(&self.end).is_some() && self.start.trim() != self.end.trim() && (-14 * 60..=14 * 60).contains(&self.utc_offset_min)
+    }
+
+    /// Is this moment (ms since 1970) inside the quiet hours?
+    pub fn inside(&self, at_ms: i64) -> bool {
+        let (Some(start), Some(end)) = (hhmm(&self.start), hhmm(&self.end)) else { return false };
+        let m = ((at_ms + self.utc_offset_min as i64 * 60_000) / 60_000).rem_euclid(1440);
+        if start <= end {
+            m >= start && m < end
+        } else {
+            m >= start || m < end
+        }
     }
 }
 
@@ -167,6 +205,12 @@ fn kinds_json(m: &Value, keep: &Value) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+/// When the app's program runs, for admins: kept running or the idle time now, and the default.
+pub fn idle_json(m: &Value, s: &AppSettings) -> Value {
+    let k = runtime::keep_of(m, s);
+    json!({ "kept": k.kept, "idle_s": k.idle_ms.map(|x| x / 1000), "default_s": runtime::default_idle_ms() / 1000, "always_on": k.always_on, "quiet_now": k.quiet_now })
+}
+
 /// Settings → Apps: every app with its server's state, settings and storage kinds.
 pub async fn admin_get(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json<Value>> {
     if !manager(&state, &auth) {
@@ -176,9 +220,11 @@ pub async fn admin_get(State(state): State<Shared>, auth: AuthUser) -> ApiResult
     for id in super::installed_ids(&state).await {
         let Some((v, m)) = super::active(&state, &id).await else { continue };
         let keep = keep_times(&state, &id, &m).await;
+        let st = settings(&state, &id).await;
         apps.push(json!({
             "id": id, "version": v, "name": m["name"], "permissions": m["permissions"], "surfaces": m["surfaces"],
-            "status": runtime::status(&id), "settings": settings(&state, &id).await,
+            "status": runtime::status(&id), "settings": st.clone(),
+            "always_on": runtime::always_on(&m), "idle": idle_json(&m, &st),
             "kinds": kinds_json(&m, &keep), "kept": kept_time(&state, &id).await.unwrap_or_else(|| "forever".into()),
             "icon": m["icon"].as_str().map(|_| format!("/api/apps/{id}/icon?v={v}")),
         }));
@@ -202,6 +248,12 @@ pub struct AdminPut {
     pub requests_per_min: Option<u32>,
     #[serde(default)]
     pub person_keep_days: Option<i64>,
+    /// "default", "never" (keep running) or a number of seconds
+    #[serde(default)]
+    pub idle_stop: Option<Value>,
+    /// {start, end, utc_offset_min}, or false for none
+    #[serde(default)]
+    pub quiet_hours: Option<Value>,
 }
 
 pub async fn admin_put(State(state): State<Shared>, auth: AuthUser, Json(r): Json<AdminPut>) -> ApiResult<Json<Value>> {
@@ -230,6 +282,28 @@ pub async fn admin_put(State(state): State<Shared>, auth: AuthUser, Json(r): Jso
         }
         if let Some(v) = r.requests_per_min {
             s.requests_per_min = v.clamp(10, 100_000);
+        }
+        if let Some(v) = &r.idle_stop {
+            s.idle_stop_s = match v {
+                Value::String(x) if x == "default" => None,
+                Value::String(x) if x == "never" => Some(0),
+                Value::Number(n) if n.as_i64().map(|n| (1..=7 * 86_400).contains(&n)).unwrap_or(false) => n.as_i64(),
+                _ => return Err(AppError::bad("Stop it after 1 second to 7 days with nobody in it, or keep it running")),
+            };
+            runtime::log(app, format!("idle stop set by {}: {v}", auth.id));
+        }
+        if let Some(v) = &r.quiet_hours {
+            s.quiet_hours = match v {
+                Value::Bool(false) | Value::Null => None,
+                _ => {
+                    let q: QuietHours = serde_json::from_value(v.clone()).map_err(|_| AppError::bad("Quiet hours look like {start: \"23:00\", end: \"07:00\"}"))?;
+                    if !q.valid() {
+                        return Err(AppError::bad("Quiet hours need a start and an end, like 23:00 and 07:00"));
+                    }
+                    Some(q)
+                }
+            };
+            runtime::log(app, format!("quiet hours set by {}: {v}", auth.id));
         }
         save_settings(&state, app, &s).await;
     }
@@ -439,4 +513,26 @@ pub async fn delete_mine(State(state): State<Shared>, auth: AuthUser, Path(id): 
     let r = runtime::ask(&state, &id, json!({ "op": "storage.purge", "person": who, "kept": true }), 120).await;
     runtime::log(&id, format!("{} deleted the data of {who}: {}", auth.id, r["result"]));
     Ok(Json(json!({ "ok": r["ok"], "result": r["result"], "error": r["error"] })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quiet_hours() {
+        let q = |a: &str, b: &str, off: i32| QuietHours { start: a.into(), end: b.into(), utc_offset_min: off };
+        let at = |h: i64, m: i64| (h * 60 + m) * 60_000 + 20_000 * 86_400_000;
+        // across midnight
+        let night = q("23:00", "07:00", 0);
+        assert!(night.valid());
+        assert!(night.inside(at(23, 30)) && night.inside(at(3, 0)) && !night.inside(at(7, 0)) && !night.inside(at(12, 0)));
+        // the same day
+        let lunch = q("12:00", "13:30", 0);
+        assert!(lunch.inside(at(12, 0)) && lunch.inside(at(13, 29)) && !lunch.inside(at(13, 30)) && !lunch.inside(at(11, 59)));
+        // the admin's time zone: 23:00 in UTC-5 is 04:00 UTC
+        let est = q("23:00", "07:00", -300);
+        assert!(est.inside(at(4, 30)) && !est.inside(at(23, 30)));
+        assert!(!q("25:00", "07:00", 0).valid() && !q("07:00", "07:00", 0).valid() && !q("x", "07:00", 0).valid());
+    }
 }

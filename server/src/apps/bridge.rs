@@ -115,6 +115,7 @@ pub async fn request(state: &Shared, app: &str, uid: &str, door: &str, place: Op
         msg["uploads"] = json!(ups.iter().map(|u| json!({ "id": u.id, "path": u.path.to_string_lossy(), "name": u.name, "mime": u.mime, "size": u.size })).collect::<Vec<_>>());
     }
     super::note_person(state, app, uid).await;
+    runtime::touch(app, uid, place);
     let r = runtime::ask(state, app, msg, 30).await;
     if r["ok"].as_bool() == Some(true) {
         // the app copied them into its own storage
@@ -223,6 +224,9 @@ pub async fn open(State(state): State<Shared>, auth: AuthUser, Path(id): Path<St
             return Err(AppError::not_found());
         }
     }
+    let place = if door_of(&r) == "space" { r.place.as_deref() } else { None };
+    runtime::touch(&id, &auth.id, place);
+    let status = runtime::status(&id);
     // starting it now saves the first call a wait
     {
         let (st, a) = (state.clone(), id.clone());
@@ -232,7 +236,30 @@ pub async fn open(State(state): State<Shared>, auth: AuthUser, Path(id): Path<St
     }
     let base = super::files_base(&state, &auth.id, &id, &v);
     let entry = m["client"]["web"].as_str().unwrap_or("client/web/index.html");
-    Ok(Json(json!({ "url": format!("{base}{entry}"), "base": base, "version": v, "name": m["name"] })))
+    Ok(Json(json!({ "url": format!("{base}{entry}"), "base": base, "version": v, "name": m["name"], "status": status })))
+}
+
+/// The open screens' heartbeat (every 30 seconds, every second while it starts): someone is in
+/// the app, so it keeps running. Answers whether it's Running, Starting… or Not running.
+pub async fn here(State(state): State<Shared>, auth: AuthUser, Path(id): Path<String>, Json(r): Json<DoorReq>) -> ApiResult<Json<Value>> {
+    let (_, m) = app_or_404(&state, &id).await?;
+    access(&state, &id, &m, &auth.id).await.map_err(|e| AppError::forbidden_msg(e.1))?;
+    let place = if door_of(&r) == "space" { r.place.as_deref().filter(|p| !p.is_empty()) } else { None };
+    if let Some(pid) = place {
+        if !places::in_place(&state, &id, pid, &auth.id).await {
+            return Err(AppError::not_found());
+        }
+    }
+    runtime::touch(&id, &auth.id, place);
+    let status = runtime::status(&id);
+    // it stopped (or never started): someone is here, so it starts again
+    if status["state"] == "stopped" {
+        let (st, a) = (state.clone(), id.clone());
+        tokio::spawn(async move {
+            let _ = runtime::ensure(&st, &a).await;
+        });
+    }
+    Ok(Json(json!({ "status": status })))
 }
 
 pub async fn context(State(state): State<Shared>, auth: AuthUser, Path(id): Path<String>, Json(r): Json<DoorReq>) -> ApiResult<Json<Value>> {
@@ -240,6 +267,7 @@ pub async fn context(State(state): State<Shared>, auth: AuthUser, Path(id): Path
     access(&state, &id, &m, &auth.id).await.map_err(|e| AppError::forbidden_msg(e.1))?;
     let door = door_of(&r);
     let place = if door == "space" { r.place.as_deref() } else { None };
+    runtime::touch(&id, &auth.id, place);
     Ok(Json(context_for(&state, &id, &m, &auth.id, door, place, r.screen.as_deref()).await))
 }
 

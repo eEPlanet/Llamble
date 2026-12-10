@@ -894,6 +894,11 @@ pub fn unhold(package: &str, version: &str) {
     }
 }
 
+/// How many open lobbies keep this package version warm (read-only, for What's running).
+pub fn warm_holds(package: &str, version: &str) -> usize {
+    HOLDS.get(&key(package, version)).map(|h| *h).unwrap_or(0)
+}
+
 /// The versions of a package with a server running here (not on players' PCs).
 pub fn versions_running(package: &str) -> Vec<String> {
     let mut v: Vec<String> = PROCS.iter().filter(|p| p.package == package && !p.hosted()).map(|p| p.version.clone()).collect();

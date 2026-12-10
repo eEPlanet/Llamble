@@ -370,6 +370,11 @@ async fn events(state: Shared, app: String, uid: String, dev: String) -> Respons
     cors(r)
 }
 
+/// The people with this app's phone app open (listening for its events).
+pub fn listening(app: &str) -> Vec<String> {
+    LISTENERS.iter().filter(|e| e.key().0 == app && !e.value().is_empty()).map(|e| e.key().1.clone()).collect()
+}
+
 /// A message to one person's phone apps of this app.
 pub fn emit(app: &str, uid: &str, msg: &Value) {
     if let Some(v) = LISTENERS.get(&(app.to_string(), uid.to_string())) {

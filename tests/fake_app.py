@@ -2,7 +2,8 @@
 # A tiny app server for apps_test.py (protocol llamble-app/1, Llamble-SDK docs/APP_PROTOCOL.md):
 # it answers requests with what Llamble sent, calls services when asked, pushes, keeps the
 # membership events and storage ops it gets, copies uploads into its data folder, and can crash.
-import json, os, socket, sys, threading
+# For idle stops (apps_idle_test.py): "slow" answers after a while, "busy" says it's busy or done.
+import json, os, socket, sys, threading, time
 
 lock = threading.Lock()
 waiting = {}
@@ -60,6 +61,14 @@ def request(msg):
         raise PermissionError("kid_blocked")
     if m == "crash":
         os._exit(3)
+    if m == "slow":
+        time.sleep(float(p.get("seconds", 1)))
+        return {"slept": p.get("seconds", 1), "pid": os.getpid()}
+    if m == "busy":
+        send({"op": "busy", "busy": bool(p.get("busy"))})
+        return {}
+    if m == "pid":
+        return {"pid": os.getpid()}
     raise ValueError("unknown method " + m)
 
 
