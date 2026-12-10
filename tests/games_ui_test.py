@@ -173,8 +173,10 @@ with sync_playwright() as p:
     pg.locator(".lobby-head").get_by_role("button", name="Open the game").wait_for()
     # Leave: out of the lobby
     pg.locator(".lobby-actions").get_by_role("button", name="Leave").click()
-    pg.get_by_role("button", name="Host a lobby").wait_for()
-    # the hub's list: the lobby (sam playing, kim watching) with its status and an open slot
+    pg.get_by_role("button", name="New lobby").wait_for()
+    # a new lobby is invited people only: sam (the host now) opens it to this Llamble
+    assert call(S, {"op": "set_access", "access": "open", "reach": ["here"]})["ok"]
+    # the hub's Open lobbies: the lobby (sam playing, kim watching) with its status and an open slot
     row = pg.locator(".lobby-row", has_text="Classic · round 1")
     row.wait_for(timeout=20000)
     row.get_by_role("button", name="Join", exact=True).wait_for()
@@ -232,6 +234,10 @@ with sync_playwright() as p:
     pg.screenshot(path="/tmp/shots/games-teams.png")
     # lobby voice: the button on the lobby page, and the game asking for it
     gv = pg.locator(".game-voice")
+    # opening a lobby (not in a call) connects you to its voice: Hang up, and you stay in the lobby
+    gv.get_by_role("button", name="Leave voice").wait_for(timeout=8000)
+    pg.locator(".lobby-voice-panel .voice-bar", has_text="Voice: Lobby").wait_for()
+    pg.locator(".lobby-voice-panel").get_by_role("button", name="Hang up").click()
     gv.get_by_role("button", name="Join lobby voice").wait_for(timeout=8000)
     fr.evaluate("send({op: 'voice_join'})")
     gv.get_by_role("button", name="Leave voice").wait_for()
@@ -240,7 +246,8 @@ with sync_playwright() as p:
     gv.get_by_role("button", name="Join lobby voice").click()
     gv.get_by_role("button", name="Leave voice").click()
     gv.get_by_role("button", name="Join lobby voice").wait_for()
-    # the host picks where players who are out talk
+    # the host picks where players who are out talk (Llamble's settings are behind Settings)
+    pg.locator(".lobby-summary").get_by_role("button", name="Settings").click()
     dv = pg.locator("select.dead-voice")
     dv.wait_for()
     assert dv.input_value() == "with_spectators"
@@ -248,6 +255,7 @@ with sync_playwright() as p:
     dv.select_option("team_dead")
     fr.wait_for_function("window.got.filter(m => m.op === 'lobby').pop().lobby.settings.dead_voice === 'team_dead'", timeout=6000)
     assert fr.evaluate("window.got.filter(m => m.op === 'lobby').pop().lobby.voice.dead_options").__len__() == 3
+    pg.locator(".settings-sheet").get_by_role("button", name="Done").click()
     rcall(S, {"op": "ready", "on": True})
     pg.locator(".lobby-actions").get_by_role("button", name="Start").click()
     fr.wait_for_function("window.got.some(m => m.op === 'start' && m.team === 1 && m.role === 'driver')", timeout=8000)
@@ -333,6 +341,10 @@ with sync_playwright() as p:
         time.sleep(0.1)
     assert lid, "the join rule reached the server"
     assert not pg.locator(".perm-row", has_text="Move players to lobby voice").count(), "nobody is moved by the host"
+    pg.locator(".lobby-summary").get_by_role("button", name="Settings").click()
+    sheet = pg.locator(".settings-sheet")
+    if sheet.get_by_role("button", name="Llamble", exact=True).count():
+        sheet.get_by_role("button", name="Llamble", exact=True).click()
     sh = pg.locator("select.spectators-hear")
     assert sh.input_value() == "spectators" and sh.locator("option").all_inner_texts() == ["Only each other", "The lobby voice"], sh.locator("option").all_inner_texts()
     sh.select_option("lobby")
@@ -341,9 +353,10 @@ with sync_playwright() as p:
         time.sleep(0.1)
     else:
         raise AssertionError("spectators_hear didn't reach the server")
+    sheet.get_by_role("button", name="Done").click()
     pg.screenshot(path="/tmp/shots/games-room-host.png")
     pg.locator(".lobby-actions").get_by_role("button", name="Leave").click()
-    pg.get_by_role("button", name="Host a lobby").wait_for()
+    pg.get_by_role("button", name="New lobby").wait_for()
     voice_out(S); voice_out(M)
     # a DM call: sam starts a game and brings everyone: maya is asked (a strip) and joins
     dm = ok(requests.post(B + "/api/users/@me/channels", headers=H(S), json={"recipient_id": ok(requests.get(B + "/api/users/@me", headers=H(M)))["id"]}))["id"]

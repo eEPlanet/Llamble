@@ -9,6 +9,7 @@ import { useEffect, useState, useMemo } from "react";
 import { api, media, session } from "../api";
 import { can, memberName, roleColor, selectChannel, useStore } from "../store";
 import { P } from "../types";
+import { useGames } from "../gamehub";
 import { closeModal, copy, toast, useUI, type ModalSpec } from "../ui";
 import { Avatar, BotTag, Icon } from "./common";
 import { ScreenPicker } from "./VoiceView";
@@ -204,18 +205,85 @@ function JoinInvite({ code: initial }: { code?: string }) {
   );
 }
 
+/** Who may come into a space: everyone in the server (public), or chosen people and roles
+ *  (private: nobody else sees it in the list). */
+type SpaceAccess = { access: "public" | "private"; members: string[]; roles: string[] };
+function SpaceAccessPick({ guildId, v, set }: { guildId: string; v: SpaceAccess; set: (v: SpaceAccess) => void }) {
+  const roles = useStore((s) => s.roles[guildId]);
+  const members = useStore((s) => s.members[guildId]);
+  const [q, setQ] = useState("");
+  const toggle = (list: string[], id: string, on: boolean) => (on ? [...new Set([...list, id])] : list.filter((x) => x !== id));
+  const shown = Object.values(members || {}).filter((m) => !q || memberName(guildId, m.user).toLowerCase().includes(q.toLowerCase())).slice(0, 50);
+  return (
+    <div className="space-access">
+      <label className="check-row">
+        <input type="radio" name="space-access" checked={v.access === "public"} onChange={() => set({ ...v, access: "public" })} />
+        <span>
+          <b>Public</b>
+          <div className="muted small">Everyone in this server</div>
+        </span>
+      </label>
+      <label className="check-row">
+        <input type="radio" name="space-access" checked={v.access === "private"} onChange={() => set({ ...v, access: "private" })} />
+        <span>
+          <b>Private</b>
+          <div className="muted small">Only the people and roles you pick (and staff who manage spaces). Nobody else sees it.</div>
+        </span>
+      </label>
+      {v.access === "private" && (
+        <div className="space-access-pick">
+          {(roles || []).filter((r) => r.id !== guildId).length > 0 && (
+            <>
+              <div className="muted small">Roles</div>
+              {(roles || [])
+                .filter((r) => r.id !== guildId)
+                .map((r) => (
+                  <label key={r.id} className="check-row">
+                    <input type="checkbox" checked={v.roles.includes(r.id)} onChange={(e) => set({ ...v, roles: toggle(v.roles, r.id, e.target.checked) })} /> {r.name}
+                  </label>
+                ))}
+            </>
+          )}
+          <div className="muted small">People</div>
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find someone" />
+          {shown.map((m) => (
+            <label key={m.user.id} className="check-row">
+              <input type="checkbox" checked={v.members.includes(m.user.id)} onChange={(e) => set({ ...v, members: toggle(v.members, m.user.id, e.target.checked) })} /> {memberName(guildId, m.user)}
+            </label>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function CreateChannel({ guildId, parentId, kind: initialKind }: { guildId: string; parentId: string | null; kind?: "text" | "voice" | "category" }) {
-  const [kind, setKind] = useState<"text" | "voice" | "watch" | "forum" | "stage" | "app" | "category">(initialKind || "text");
+  const [kind, setKind] = useState<"text" | "voice" | "watch" | "forum" | "stage" | "app" | "game" | "category">(initialKind || "text");
   const spaceApps = useSpaceApps();
   const [appId, setAppId] = useState("");
+  // game spaces: a game installed here (the same place every time)
+  const games = useGames((s) => s.packages);
+  const gamesOn = useGames((s) => s.enabled);
+  const gamePkgs = gamesOn ? games.filter((p) => p.games.length) : [];
+  const [gameRef, setGameRef] = useState("");
+  const pickedGame = gameRef || (gamePkgs[0] ? `${gamePkgs[0].id}/${gamePkgs[0].games[0].id}` : "");
+  const [acc, setAcc] = useState<SpaceAccess>({ access: "public", members: [], roles: [] });
   const watchOn = useStore((s) => s.config.watch?.on ?? false);
   const [name, setName] = useState("");
   // it lands under its type (Chat, Voice & Video, Watch), or in the group it was added from
   const group = useStore((s) => (parentId ? s.channels[parentId] : undefined));
   const pickKind = (k: typeof kind) => setKind(k);
   const { busy, error, run } = useSubmit(async () => {
-    const ch = await api(`/api/guilds/${guildId}/channels`, { body: { name, kind, parent_id: kind === "category" ? null : parentId, app_id: kind === "app" ? appId || spaceApps[0]?.id : undefined } });
-    if (ch.kind === "text" || ch.kind === "forum" || ch.kind === "stage" || ch.kind === "app") selectChannel(guildId, ch.id);
+    const [gpkg, ggame] = pickedGame.split("/");
+    const ch = await api(`/api/guilds/${guildId}/channels`, {
+      body: {
+        name, kind, parent_id: kind === "category" ? null : parentId,
+        app_id: kind === "app" ? appId || spaceApps[0]?.id : kind === "game" ? gpkg : undefined,
+        ...(kind === "game" ? { game: ggame } : {}),
+        ...(kind !== "category" ? { access: acc.access, members: acc.members, roles: acc.roles } : {}),
+      },
+    });
+    if (ch.kind === "text" || ch.kind === "forum" || ch.kind === "stage" || ch.kind === "app" || ch.kind === "game") selectChannel(guildId, ch.id);
   });
   return (
     <form className="modal" onSubmit={run}>
@@ -233,6 +301,16 @@ function CreateChannel({ guildId, parentId, kind: initialKind }: { guildId: stri
               </div>
             </label>
           ))}
+          {gamePkgs.length > 0 && (
+            <label className={"kind-opt" + (kind === "game" ? " on" : "")}>
+              <input type="radio" checked={kind === "game"} onChange={() => pickKind("game")} />
+              <span className="kind-emoji">🎮</span>
+              <div>
+                <b>Game</b>
+                <div className="muted small">A game's lobby that stays: the same place every time. The game only runs while people play.</div>
+              </div>
+            </label>
+          )}
           {spaceApps.length > 0 && (
             <label className={"kind-opt" + (kind === "app" ? " on" : "")}>
               <input type="radio" checked={kind === "app"} onChange={() => pickKind("app")} />
@@ -257,10 +335,25 @@ function CreateChannel({ guildId, parentId, kind: initialKind }: { guildId: stri
           </select>
         </label>
       )}
+      {kind === "game" && (
+        <label>
+          Game
+          <select value={pickedGame} onChange={(e) => setGameRef(e.target.value)}>
+            {gamePkgs.flatMap((p) =>
+              p.games.map((g) => (
+                <option key={p.id + "/" + g.id} value={p.id + "/" + g.id}>
+                  {p.games.length > 1 ? `${p.name}: ${g.name}` : p.name}
+                </option>
+              )),
+            )}
+          </select>
+        </label>
+      )}
       <label>
         Name
         <input value={name} onChange={(e) => setName(kind === "text" ? e.target.value.toLowerCase().replace(/\s+/g, "-") : e.target.value)} autoFocus maxLength={100} placeholder={kind === "text" ? "new-chat" : kind === "voice" ? "Lounge" : kind === "watch" ? "Movie Night" : kind === "forum" ? "Help and questions" : kind === "stage" ? "Friday Night Live" : "Gaming"} />
       </label>
+      {kind !== "category" && <SpaceAccessPick guildId={guildId} v={acc} set={setAcc} />}
       {error && <div className="form-error">{error}</div>}
       <div className="modal-foot">
         <button type="button" className="btn link" onClick={closeModal}>
@@ -280,7 +373,15 @@ function EditChannel({ channelId }: { channelId: string }) {
   const [topic, setTopic] = useState(ch?.topic || "");
   const [position, setPosition] = useState(ch?.position ?? 0);
   const [retention, setRetention] = useState<number>(ch?.retention_days ?? 0);
-  const { busy, error, run } = useSubmit(() => api(`/api/channels/${channelId}`, { method: "PATCH", body: { name, topic, position, retention_days: retention } }));
+  const manage = !!ch?.guild_id && ch.kind !== "category" && can(ch.guild_id, P.MANAGE_CHANNELS);
+  const [acc, setAcc] = useState<SpaceAccess | null>(null);
+  useEffect(() => {
+    if (manage) api(`/api/channels/${channelId}/access`).then((a) => setAcc({ access: a.access === "private" ? "private" : "public", members: a.members || [], roles: a.roles || [] })).catch(() => {});
+  }, [channelId, manage]);
+  const { busy, error, run } = useSubmit(async () => {
+    await api(`/api/channels/${channelId}`, { method: "PATCH", body: { name, topic, position, retention_days: retention } });
+    if (manage && acc) await api(`/api/channels/${channelId}/access`, { method: "PUT", body: acc });
+  });
   if (!ch) return null;
   return (
     <form className="modal" onSubmit={run}>
@@ -312,6 +413,7 @@ function EditChannel({ channelId }: { channelId: string }) {
         Position <span className="muted small">(lower shows first)</span>
         <input type="number" value={position} onChange={(e) => setPosition(Number(e.target.value))} />
       </label>
+      {manage && acc && ch.guild_id && <SpaceAccessPick guildId={ch.guild_id} v={acc} set={setAcc} />}
       {ch.kind !== "category" && ch.guild_id && (can(ch.guild_id, P.LOCK_SPACES) || can(ch.guild_id, P.MANAGE_CHANNELS)) && (
         <label className="perm-row">
           <span className="grow">

@@ -59,6 +59,24 @@ pub const ROTATIONS: [&str; 4] = ["hold", "winner_stays", "everyone_rotates", "t
 /// feed: the table everyone may see; follow: one player's view; free: the whole game (free look)
 pub const MODES: [&str; 3] = ["feed", "follow", "free"];
 const STATUS_LINE: usize = 100;
+/// Where an open lobby may show: this Llamble, sister Llambles, the network (the admin picks
+/// which are offered; kids never reach the network).
+pub const REACHES: [&str; 3] = ["here", "sisters", "network"];
+/// A lobby's chat kept with it (it moves into the space when the lobby is kept)
+const CHAT_KEEP: usize = 500;
+/// Extra voice channels a lobby may have at once
+const MAX_CHANNELS: usize = 8;
+
+/// A warm lobby (the game starts its program when a lobby opens) stops keeping the game running
+/// after the admin's minutes with nobody pressing Start (tests: LLAMBLE_GAME_WARM_MS).
+fn warm_ms(state: &Shared) -> i64 {
+    std::env::var("LLAMBLE_GAME_WARM_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(state.s().games_warm_minutes.max(1) as i64 * 60_000)
+}
+
+/// The pause between a series' rounds (tests: LLAMBLE_GAME_ROUND_PAUSE_MS).
+fn round_pause_ms() -> i64 {
+    std::env::var("LLAMBLE_GAME_ROUND_PAUSE_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(3000)
+}
 const STATUS_FIELDS: usize = 8;
 
 /// Pause between tournament matches (tests shorten it with LLAMBLE_GAME_MATCH_PAUSE_MS)
@@ -250,6 +268,8 @@ struct Member {
     moved: bool,
     /// a spectator listening (only) to this team ("Spectators hear: the teams")
     listen_team: Option<usize>,
+    /// the extra voice channel they're in (game lobbies: "+ New voice channel"), if any
+    channel: Option<String>,
 }
 
 impl Member {
@@ -354,6 +374,86 @@ struct Lobby {
     addon_view: Value,
     /// the add-ons in the match being played (everyone covered at its start)
     addons_active: Vec<String>,
+    /// an open lobby's reach: where it shows (`REACHES`); empty when it isn't open
+    reach: Vec<String>,
+    /// the preset the host picked (manifest `presets`), if any
+    preset: Option<String>,
+    /// the lobby's chat so far: {from, name, text, at, spectator}
+    chat_log: Vec<Value>,
+    /// a game played over several rounds (manifest `series`): the series in play
+    series: Option<Series>,
+    /// when the series' next round starts (the ticker starts it)
+    round_due: Option<i64>,
+    /// the match being started is the series' next round (not a new series)
+    series_cont: bool,
+    /// the last round's outcome (a series ended between rounds reports it)
+    last_outcome: Value,
+    /// the game asked to be warm while a lobby is open (`warm: on_lobby`, or speech in the lobby)
+    warm: bool,
+    /// since when the lobby has kept the game warm without anyone pressing Start
+    warm_since: i64,
+    /// extra voice channels made on the fly ("+ New voice channel")
+    channels: Vec<VoiceChannel>,
+    /// the one-line summary of its settings (preset and changes), worked out before each push
+    summary: String,
+    /// where the game's options are set: "llamble" (Llamble's settings sheet) or "game" (the
+    /// game's own lobby)
+    options_in: String,
+}
+
+/// An extra voice channel in a game lobby: anyone in the lobby can make one, make it private
+/// and invite people from the lobby. It's gone when everyone hangs up. While a match runs,
+/// players holding a seat can't be in one.
+#[derive(Clone, Debug)]
+struct VoiceChannel {
+    id: String,
+    name: String,
+    by: String,
+    private: bool,
+    /// private: who may come in (its maker, and people invited from the lobby)
+    invited: HashSet<String>,
+}
+
+/// A game played over several rounds (a checkers match to 3, an 8-race Grand Prix): the game
+/// keeps everyone in it from the first round to the last. Rotation, the next-up queue, idle
+/// stops and rematch only act when the series ends.
+#[derive(Clone, Debug)]
+struct Series {
+    /// "rounds" | "first_to" | "host"
+    ends: String,
+    rounds: u32,
+    target: u32,
+    /// the round being played (from 1)
+    round: u32,
+    /// rounds won per slot
+    wins: HashMap<usize, u32>,
+    /// the host asked to end it after this round (`ends: "host"`)
+    end_now: bool,
+}
+
+impl Series {
+    fn from_manifest(g: &Value) -> Option<Series> {
+        let s = &g["series"];
+        let ends = s["ends"].as_str().filter(|e| ["rounds", "first_to", "host"].contains(e))?.to_string();
+        let rounds = s["rounds"].as_u64().unwrap_or(3).clamp(1, 100) as u32;
+        let target = s["target"].as_u64().unwrap_or(2).clamp(1, 100) as u32;
+        Some(Series { ends, rounds, target, round: 1, wins: HashMap::new(), end_now: false })
+    }
+    /// A round ended with these winners: is the series over now?
+    fn record(&mut self, winners: &[usize]) -> bool {
+        if winners.len() == 1 {
+            *self.wins.entry(winners[0]).or_insert(0) += 1;
+        }
+        match self.ends.as_str() {
+            "rounds" => self.round >= self.rounds,
+            "first_to" => self.wins.values().any(|w| *w >= self.target) || self.round >= 100,
+            _ => self.end_now || self.round >= 100,
+        }
+    }
+    fn json(&self) -> Value {
+        let wins: Map<String, Value> = self.wins.iter().map(|(k, v)| (k.to_string(), json!(v))).collect();
+        json!({ "ends": self.ends, "rounds": if self.ends == "rounds" { json!(self.rounds) } else { Value::Null }, "target": if self.ends == "first_to" { json!(self.target) } else { Value::Null }, "round": self.round, "wins": wins })
+    }
 }
 
 #[derive(Clone)]
@@ -392,7 +492,8 @@ struct Hosted {
 /// Where a lobby was started.
 #[derive(Clone, Debug, Default)]
 pub struct Origin {
-    /// "dm" | "party" | "voice_room" | "games"
+    /// "dm" | "party" | "voice_room" | "games" | "space" (a game space in a server: the same
+    /// place every time; or a lobby someone kept as a space)
     pub kind: String,
     /// the call's channel (DM, party or voice room)
     pub channel: Option<String>,
@@ -420,6 +521,8 @@ impl Origin {
             // the DM's or party's members (default), only who's in its call, invites, anyone
             "dm" | "party" => vec!["members", "call", "invite", "open"],
             "voice_room" => vec!["call", "server", "invite"],
+            // a space: whoever may come into the space (its member access, and the staff lock)
+            "space" => vec!["space"],
             _ if self.guild.is_some() => vec!["open", "server", "invite"],
             _ => vec!["open", "invite"],
         }
@@ -447,6 +550,18 @@ async fn origin_from(state: &Shared, uid: &str, o: &Value) -> Result<Origin, (St
         };
         let name = if ch.kind == "dm" { None } else { Some(ch.name.clone()) };
         return Ok(Origin { kind: kind.into(), channel: Some(ch.id.clone()), guild: ch.guild_id.clone(), name });
+    }
+    if let Some(cid) = o["space"].as_str() {
+        // a game space: whoever may come into it
+        let ch = crate::models::load_channel(&state.db, cid).await.map_err(|_| err("not_found", "That space is gone"))?;
+        let origin = Origin { kind: "space".into(), channel: Some(ch.id.clone()), guild: ch.guild_id.clone(), name: Some(ch.name.clone()) };
+        if ch.kind != "game" {
+            return Err(err("bad_origin", "That isn't a game space"));
+        }
+        if let Some(e) = space_refusal(state, &origin, uid).await {
+            return Err(e);
+        }
+        return Ok(origin);
     }
     if let Some(gid) = o["guild"].as_str() {
         if crate::perms::guild_perms(&state.db, gid, uid).await.unwrap_or(0) & crate::perms::VIEW == 0 {
@@ -498,7 +613,7 @@ async fn join_refusal(state: &Shared, l: &Lobby, uid: &str, _is_kid: bool) -> Op
         return None;
     }
     match l.join.as_str() {
-        "open" => None,
+        "open" if l.reach.iter().any(|r| r == "here") => None,
         "server" if sees_origin(state, &l.origin, uid).await => None,
         "server" => Some(err("server_only", "This lobby is for the people in its server")),
         "members" if dm_member(state, l.origin.channel.as_deref().unwrap_or(""), uid).await => None,
@@ -506,8 +621,54 @@ async fn join_refusal(state: &Shared, l: &Lobby, uid: &str, _is_kid: bool) -> Op
         "call" if in_origin_call(state, &l.origin, uid) && sees_origin(state, &l.origin, uid).await => None,
         "call" if l.origin.kind == "voice_room" => Some(err("call_only", "This lobby is for the people in its voice room")),
         "call" => Some(err("call_only", "This lobby is for the people in its call")),
+        // an open lobby: anyone on this Llamble when it reaches here
+        "open" => Some(err("invite_only", "This lobby is invite only")),
+        "space" => space_refusal(state, &l.origin, uid).await,
         _ => Some(err("invite_only", "This lobby is invite only")),
     }
+}
+
+/// The reaches this person may give an open lobby: what the admin offers, never the network
+/// for kids.
+fn reach_allowed(state: &Shared, auth: &AuthUser) -> Vec<String> {
+    state.s().games_lobby_reach.into_iter().filter(|r| REACHES.contains(&r.as_str()) && !(auth.is_kid && r == "network")).collect()
+}
+
+/// An open lobby's reach from a request: a list of reaches this person may give (left out:
+/// this Llamble, if offered).
+fn pick_reach(state: &Shared, auth: &AuthUser, want: &Value) -> Result<Vec<String>, (String, String)> {
+    let allowed = reach_allowed(state, auth);
+    let want: Vec<String> = match want.as_array() {
+        Some(a) => a.iter().filter_map(|x| x.as_str().map(String::from)).collect(),
+        None => vec!["here".into()],
+    };
+    if want.is_empty() {
+        return Err(err("bad_reach", "Pick where it shows: this Llamble, sister Llambles or the network"));
+    }
+    if let Some(x) = want.iter().find(|x| !allowed.contains(x)) {
+        return Err(match x.as_str() {
+            "network" if auth.is_kid => err("not_for_kids", "Kids' lobbies never show on the network"),
+            "here" | "sisters" | "network" => err("reach_off", "This Llamble doesn't offer that reach for open lobbies"),
+            _ => err("bad_reach", "This Llamble, sister Llambles or the network"),
+        });
+    }
+    Ok(REACHES.iter().filter(|r| want.iter().any(|w| w == *r)).map(|r| r.to_string()).collect())
+}
+
+/// Why someone may not come into a space's lobby: its member access (public: the server's
+/// people; private: its chosen people and roles), and the staff lock (staff only while locked;
+/// people already in stay, which `join_refusal` covers).
+async fn space_refusal(state: &Shared, o: &Origin, uid: &str) -> Option<(String, String)> {
+    let Some(cid) = &o.channel else { return Some(err("not_found", "That space is gone")) };
+    let Ok(ch) = crate::models::load_channel(&state.db, cid).await else { return Some(err("not_found", "That space is gone")) };
+    let p = crate::perms::channel_perms(&state.db, &ch, uid).await.unwrap_or(0);
+    if p & crate::perms::VIEW == 0 {
+        return Some(err("space_only", "This lobby is for the people in its space"));
+    }
+    if !crate::perms::open_to(&ch, p) {
+        return Some(err("locked", "This space is locked right now"));
+    }
+    None
 }
 
 /// People in a voice room (or call) hear that its lobbies changed, so its Join buttons update.
@@ -675,6 +836,32 @@ impl Lobby {
     }
 
 
+    /// Who can get in, in the model people see: "invited" (invited people), "open" (with a
+    /// reach), "party" (a DM's or party's people, always), "space" (the space's access), or a
+    /// voice room's own rules ("call", "server").
+    fn access(&self) -> &'static str {
+        match self.join.as_str() {
+            "open" => "open",
+            "members" => "party",
+            "space" => "space",
+            "call" => "call",
+            "server" => "server",
+            _ => "invited",
+        }
+    }
+
+    /// The extra voice channels, and who's in each (members see the private ones they may join).
+    fn channels_json(&self, you: &str) -> Value {
+        json!(self
+            .channels
+            .iter()
+            .map(|c| {
+                let inside: Vec<&String> = self.members.iter().filter(|m| m.channel.as_deref() == Some(&c.id)).map(|m| &m.user).collect();
+                json!({ "id": c.id, "name": c.name, "by": c.by, "private": c.private, "in": inside, "may_join": !c.private || c.invited.contains(you) || c.by == you })
+            })
+            .collect::<Vec<_>>())
+    }
+
     fn json(&self, you: &str, max: usize) -> Value {
         let members: Vec<Value> = self
             .members
@@ -684,7 +871,7 @@ impl Lobby {
                     "user": m.user, "name": m.name, "slot": m.slot, "spectator": m.spectator, "ready": m.ready,
                     "away": m.offline_since.is_some(), "waiting": m.waiting, "sitting_out": m.sit_out,
                     "queue": self.queue.iter().position(|u| *u == m.user).map(|i| i + 1),
-                    "moved": m.moved, "listen_team": m.listen_team,
+                    "moved": m.moved, "listen_team": m.listen_team, "channel": m.channel,
                 });
                 if let Some(l) = m.bot {
                     o["bot"] = json!(true);
@@ -709,6 +896,15 @@ impl Lobby {
             "hosting": self.hosting_json(),
             // add-ons: which the host turned on, and whether everyone playing is covered
             "addons": self.addon_view, "addons_active": self.addons_active,
+            // who can get in (invited people, or open with a reach; a party's or a space's people)
+            "access": self.access(), "reach": self.reach,
+            // the settings in one line, the preset picked, and where the game's options are set
+            "summary": self.summary, "preset": self.preset, "options_in": self.options_in,
+            "series": self.series.as_ref().map(|s| s.json()),
+            "channels": self.channels_json(you),
+            // the game's program: Running, Not running, or Hosted by a player
+            "program": self.program(),
+            "invited": self.invited,
         });
         if let Some(t) = &self.teams {
             out["teams"] = self.teams_json();
@@ -826,7 +1022,21 @@ impl Lobby {
             "can_join": may && !self.tournament_on(),
             "hosted_by_player": self.hosted.is_some(),
             "can_watch": may && self.settings.get("spectators").and_then(|v| v.as_bool()).unwrap_or(true),
+            "access": self.access(), "reach": self.reach, "summary": self.summary,
+            "here": self.humans().map(|m| m.name.clone()).collect::<Vec<_>>(),
         })
+    }
+
+    /// The game's program, in the words the app uses (never "server"): running, not running,
+    /// or hosted by a player.
+    fn program(&self) -> &'static str {
+        if self.hosted.is_some() {
+            "hosted"
+        } else if self.state == "playing" || self.held || self.table.is_some() && self.rt.as_ref().map(|c| c.lobby_world).unwrap_or(false) {
+            "running"
+        } else {
+            "not_running"
+        }
     }
 
     /// Who a spectator's / player's text reaches (the talk rule).
@@ -868,6 +1078,10 @@ async fn push_only(state: &Shared, l: &mut Lobby) {
         l.fill_from_queue(max);
     }
     l.addon_view = addon_view(state, l, &m).await;
+    l.summary = settings_summary(&m, l);
+    // an extra voice channel nobody's in any more is gone
+    let used: HashSet<String> = l.members.iter().filter_map(|x| x.channel.clone()).collect();
+    l.channels.retain(|c| used.contains(&c.id));
     for mem in l.members.iter().filter(|m| m.human()) {
         send(state, &mem.user, &l.package, json!({ "op": "lobby", "lobby": l.json(&mem.user, max) }));
     }
@@ -1063,7 +1277,9 @@ fn voice_sync(state: &Shared, l: &Lobby) {
             let player = !m.spectator && m.slot.is_some();
             let dead = l.state == "playing" && player && m.slot.map(|s| l.dead.contains(&s)).unwrap_or(false);
             let listen = if !player && hear == "teams" && may_listen(&m.user) { m.listen_team.filter(|t| l.teams.as_ref().map(|c| *t < c.count_max).unwrap_or(false)) } else { None };
-            voice::Who { user: m.user.clone(), name: m.name.clone(), team: l.team_of_member(m), player, dead, moved: m.moved, listen }
+            // an extra voice channel (never for someone holding a seat in a match)
+            let channel = m.channel.clone().filter(|_| !(l.state == "playing" && player));
+            voice::Who { user: m.user.clone(), name: m.name.clone(), team: l.team_of_member(m), player, dead, moved: m.moved || channel.is_some(), listen, channel }
         })
         .collect();
     let dead_voice = l.settings.get("dead_voice").and_then(|v| v.as_str()).filter(|d| l.voice.dead_options.iter().any(|x| x == d)).unwrap_or(&l.voice.dead).to_string();
@@ -1871,7 +2087,7 @@ async fn add_member(state: &Shared, g: &mut Games, l_id: &str, uid: &str, specta
     let slot = if in_tournament { None } else { slot };
     l.members.push(Member {
         user: uid.to_string(), name, slot, spectator, ready: false, bot: None, seat, waiting,
-        offline_since: None, joined: now_ms(), watch: json!("public"), kick_votes: HashSet::new(), sit_out: in_tournament && !spectator, moved: false, listen_team: None,
+        offline_since: None, joined: now_ms(), watch: json!("public"), kick_votes: HashSet::new(), sit_out: in_tournament && !spectator, moved: false, listen_team: None, channel: None,
     });
     g.by_user.insert(uid.to_string(), l_id.to_string());
     if waiting {
@@ -1940,6 +2156,111 @@ fn default_options(m: &Value, game: &str) -> Map<String, Value> {
         }
     }
     out
+}
+
+// ---------------------------------------------------------------- settings: presets and the summary
+
+/// Where a game's options are set: "llamble" (preferred: Llamble's settings sheet) or "game"
+/// (the game's own lobby).
+fn options_in(m: &Value, game: &str) -> String {
+    let g = game_of(m, game).cloned().unwrap_or(Value::Null);
+    match g["options_in"].as_str().or(m["options_in"].as_str()) {
+        Some("game") => "game".into(),
+        _ => "llamble".into(),
+    }
+}
+
+/// The game's presets (manifest `presets`, on the game or the package): `[{id, label, values}]`.
+fn presets_of(m: &Value, game: &str) -> Vec<Value> {
+    let g = game_of(m, game).cloned().unwrap_or(Value::Null);
+    g["presets"].as_array().or(m["presets"].as_array()).cloned().unwrap_or_default().into_iter().filter(|p| p["id"].is_string()).collect()
+}
+
+/// A preset's values as option values: a choice's index becomes its value, like `default`.
+/// Unknown options and values that aren't valid are left out.
+fn preset_values(m: &Value, game: &str, id: &str) -> Option<Map<String, Value>> {
+    let p = presets_of(m, game).into_iter().find(|p| p["id"].as_str() == Some(id))?;
+    let opts = game_of(m, game)?["options"].as_array().cloned().unwrap_or_default();
+    let mut out = Map::new();
+    for (k, v) in p["values"].as_object().cloned().unwrap_or_default() {
+        let Some(o) = opts.iter().find(|o| o["key"].as_str() == Some(&k)) else { continue };
+        let v = if o["type"] == "choice" { v.as_u64().and_then(|i| o["choices"].get(i as usize)).map(|c| c["value"].clone()).unwrap_or(v) } else { v };
+        if check_option(m, game, &k, &v).is_ok() {
+            out.insert(k, v);
+        }
+    }
+    Some(out)
+}
+
+/// An option's value in words: a choice's label, On / Off, a number, or the text.
+fn value_words(o: &Value, v: &Value) -> String {
+    match o["type"].as_str().unwrap_or("") {
+        "choice" => o["choices"].as_array().and_then(|c| c.iter().find(|c| &c["value"] == v)).and_then(|c| c["label"].as_str()).unwrap_or("").to_string(),
+        "bool" => if v.as_bool().unwrap_or(false) { "on".into() } else { "off".into() },
+        "number" => v.as_f64().map(|n| if n.fract() == 0.0 { format!("{}", n as i64) } else { format!("{n}") }).unwrap_or_default(),
+        _ => v.as_str().unwrap_or("").to_string(),
+    }
+}
+
+/// One option in the summary: "8 rounds" (a choice whose label says it all), "Doubling cube
+/// on", "Rounds 8".
+fn option_words(o: &Value, v: &Value) -> String {
+    let label = o["label"].as_str().unwrap_or("").to_string();
+    let w = value_words(o, v);
+    if o["type"] == "choice" && w.chars().any(|c| c.is_alphabetic()) && !w.is_empty() {
+        return w;
+    }
+    format!("{label} {w}").trim().to_string()
+}
+
+/// The lobby's settings in one line, for everyone (the host opens Settings to change them):
+/// the preset and what's changed from it (or from the game's defaults), then Llamble's own
+/// (spectators, the delay). "Classic · 8 rounds · Spectators on".
+fn settings_summary(m: &Value, l: &Lobby) -> String {
+    let mut parts: Vec<String> = vec![];
+    if options_in(m, &l.game) == "game" {
+        parts.push("Set up in the game's own lobby".into());
+    } else {
+        let opts = game_of(m, &l.game).and_then(|g| g["options"].as_array()).cloned().unwrap_or_default();
+        let base = l.preset.as_deref().and_then(|p| preset_values(m, &l.game, p));
+        if let Some(p) = &l.preset {
+            if let Some(pr) = presets_of(m, &l.game).into_iter().find(|x| x["id"].as_str() == Some(p)) {
+                parts.push(pr["label"].as_str().unwrap_or(p).to_string());
+            }
+        }
+        let defaults = default_options(m, &l.game);
+        for o in &opts {
+            let k = o["key"].as_str().unwrap_or("");
+            let Some(v) = l.options.get(k) else { continue };
+            let was = base.as_ref().and_then(|b| b.get(k)).or(defaults.get(k));
+            // shown only when it isn't what the preset (or the game) starts with, or the game
+            // asks it each time (so it's worth seeing)
+            if was != Some(v) || o["ask_each_time"].as_bool().unwrap_or(false) {
+                if shown_now(o, &l.options) {
+                    parts.push(option_words(o, v));
+                }
+            }
+        }
+    }
+    if l.settings.get("spectators").and_then(|v| v.as_bool()).unwrap_or(true) {
+        let d = l.settings.get("delay_s").and_then(|v| v.as_i64()).unwrap_or(0);
+        parts.push(if d > 0 { format!("Spectators on, {} delay", if d < 60 { format!("{d} s") } else { format!("{} min", d / 60) }) } else { "Spectators on".into() });
+    } else {
+        parts.push("No spectators".into());
+    }
+    if l.settings.get("team_voice").and_then(|v| v.as_bool()) == Some(false) {
+        parts.push("Team voice off".into());
+    }
+    parts.retain(|p| !p.is_empty());
+    parts.join(" · ")
+}
+
+/// `shown_if: {key: value}`: an option only matters when another has that value.
+fn shown_now(o: &Value, values: &Map<String, Value>) -> bool {
+    match o["shown_if"].as_object() {
+        Some(c) => c.iter().all(|(k, v)| values.get(k) == Some(v)),
+        None => true,
+    }
 }
 
 // ---------------------------------------------------------------- the game
@@ -2038,9 +2359,14 @@ async fn distribute(state: &Shared, l: &mut Lobby, resp: &Value) {
     }
     let outcome = &resp["outcome"];
     if !outcome.is_null() && l.state == "playing" {
+        // a series' round: everyone stays in the game for the next round
+        if series_round_end(state, l, outcome).await {
+            return;
+        }
         l.state = "ended".into();
+        let series = l.series.as_ref().map(|s| s.json());
         for m in l.members.iter().filter(|m| m.human()) {
-            send(state, &m.user, &l.package, json!({ "op": "ended", "session": l.table, "outcome": outcome }));
+            send(state, &m.user, &l.package, json!({ "op": "ended", "session": l.table, "outcome": outcome, "series": series }));
         }
         round_over(state, l, outcome).await;
         push_lobby(state, l).await;
@@ -2049,6 +2375,12 @@ async fn distribute(state: &Shared, l: &mut Lobby, resp: &Value) {
 
 /// A round ended cleanly: stats, then the bracket moves on or the rotation happens.
 async fn round_over(state: &Shared, l: &mut Lobby, outcome: &Value) {
+    let round = record_round(state, l, outcome).await;
+    after_round(state, l, outcome, &round).await;
+}
+
+/// A match's results: stats, achievements (each round of a series counts as a match).
+async fn record_round(state: &Shared, l: &mut Lobby, outcome: &Value) -> Vec<(usize, String)> {
     let m = manifest(state, l).await;
     let mode = outcome["mode"].as_str().or(l.status["fields"]["mode"].as_str()).unwrap_or("").to_string();
     let round = std::mem::take(&mut l.round);
@@ -2058,6 +2390,12 @@ async fn round_over(state: &Shared, l: &mut Lobby, outcome: &Value) {
             send(state, &uid, &l.package, e);
         }
     }
+    round
+}
+
+/// After a match (or a whole series): the bracket moves on, or the rotation happens.
+async fn after_round(state: &Shared, l: &mut Lobby, outcome: &Value, round: &[(usize, String)]) {
+    let m = manifest(state, l).await;
     if l.tournament_on() {
         let winners: Vec<usize> = outcome["winners"].as_array().map(|a| a.iter().filter_map(|x| x.as_u64().map(|x| x as usize)).collect()).unwrap_or_default();
         // one winner is a win; none (or everyone) is a draw
@@ -2075,6 +2413,65 @@ async fn round_over(state: &Shared, l: &mut Lobby, outcome: &Value) {
         push_tournament(state, l);
     } else {
         l.rotate(outcome, slots_max(&m, &l.game));
+    }
+}
+
+/// A round of a series ended. True when the series goes on: the round counts (stats), nobody
+/// leaves the game, and the next round starts after a short pause with the same players.
+/// Rotation, the next-up queue, idle stops and rematch wait for the end of the series.
+async fn series_round_end(state: &Shared, l: &mut Lobby, outcome: &Value) -> bool {
+    if l.tournament_on() || outcome.get("aborted").is_some() {
+        return false;
+    }
+    let winners: Vec<usize> = outcome["winners"].as_array().map(|a| a.iter().filter_map(|x| x.as_u64().map(|x| x as usize)).collect()).unwrap_or_default();
+    let Some(sr) = l.series.as_mut() else { return false };
+    if sr.record(&winners) {
+        return false;
+    }
+    let sj = sr.json();
+    if l.round.is_empty() {
+        l.round = l.members.iter().filter(|x| x.human() && !x.spectator).filter_map(|x| x.slot.map(|s| (s, x.user.clone()))).collect();
+    }
+    let _ = record_round(state, l, outcome).await;
+    for x in l.members.iter().filter(|x| x.human()) {
+        send(state, &x.user, &l.package, json!({ "op": "round_end", "session": l.table, "outcome": outcome, "series": sj }));
+    }
+    l.last_outcome = outcome.clone();
+    l.round_due = Some(now_ms() + round_pause_ms());
+    l.bot_due = None;
+    push_lobby(state, l).await;
+    true
+}
+
+/// The series ends between rounds (the host ended it, or the next round can't start: a
+/// player left): everyone's back in the lobby, then the rotation.
+async fn series_over(state: &Shared, l: &mut Lobby) {
+    if l.state != "playing" {
+        return;
+    }
+    l.state = "ended".into();
+    let outcome = std::mem::take(&mut l.last_outcome);
+    let series = l.series.as_ref().map(|s| s.json());
+    for x in l.members.iter().filter(|x| x.human()) {
+        send(state, &x.user, &l.package, json!({ "op": "ended", "session": l.table, "outcome": outcome, "series": series }));
+    }
+    after_round(state, l, &outcome, &[]).await;
+    l.seated.clear();
+}
+
+/// Someone holds a seat in the match being played (players can't join extra voice channels).
+fn seated_in_match(l: &Lobby, uid: &str) -> bool {
+    l.state == "playing" && l.member(uid).map(|x| !x.spectator && x.slot.is_some()).unwrap_or(false)
+}
+
+/// An open lobby has a reach (this Llamble when nothing else was said); others have none.
+fn fix_reach(l: &mut Lobby) {
+    if l.join == "open" {
+        if l.reach.is_empty() {
+            l.reach = vec!["here".into()];
+        }
+    } else {
+        l.reach.clear();
     }
 }
 
@@ -2137,6 +2534,10 @@ fn start_msg(l: &Lobby, mem: &Member, max: usize) -> Value {
         "op": "start", "session": l.table, "slot": slot, "here": slot.map(|s| vec![s]).unwrap_or_default(),
         "slots": names, "options": l.options, "addons": l.addons_active,
     });
+    // a series: which round this is (the game keeps everyone in it between rounds)
+    if let Some(sr) = &l.series {
+        msg["series"] = sr.json();
+    }
     if let Some(c) = &l.rt {
         // the rates the match runs at here (the admin's tick rate, or the game's recommended ones)
         let r = l.table.as_deref().and_then(rt::rates_of).unwrap_or_else(|| rt::rates(&l.package, &l.game, c).0);
@@ -2198,9 +2599,42 @@ async fn send_start(state: &Shared, l: &Lobby, uid: &str) {
 }
 
 async fn start_game(state: &Shared, l: &mut Lobby) -> CallResult {
-    // a game updated since this lobby's last match: the next one plays the new version
-    catch_up(state, l).await;
+    let cont = std::mem::take(&mut l.series_cont);
+    // a game updated since this lobby's last match: the next one plays the new version (never
+    // between a series' rounds)
+    if !cont {
+        catch_up(state, l).await;
+    }
     let m = manifest(state, l).await;
+    let r = start_game_inner(state, l, &m, cont).await;
+    if r.is_ok() {
+        l.round_due = None;
+        // players stay in their team's voice during a match: out of any extra voice channel
+        let mut moved = false;
+        for x in l.members.iter_mut().filter(|x| !x.spectator && x.slot.is_some() && x.channel.is_some()) {
+            x.channel = None;
+            moved = true;
+        }
+        if moved {
+            push_lobby(state, l).await;
+        }
+        // someone pressed Start: a warm lobby keeps the game warm again from now
+        l.warm_since = now_ms();
+        if l.warm && !l.held && l.hosted.is_none() {
+            rt::hold(state, &l.package, &l.version);
+            l.held = true;
+        }
+    }
+    r
+}
+
+async fn start_game_inner(state: &Shared, l: &mut Lobby, m: &Value, cont: bool) -> CallResult {
+    let m = m.clone();
+    // a new series (or none: one round), unless this is its next round
+    if !cont {
+        l.series = if l.tournament_on() { None } else { game_of(&m, &l.game).and_then(Series::from_manifest) };
+    }
+
     if l.players() < slots_min(&m, &l.game) {
         return Err(err("not_enough", "Fill every slot first"));
     }
@@ -2245,6 +2679,9 @@ async fn start_game(state: &Shared, l: &mut Lobby) -> CallResult {
     }
     let table = new_id();
     let mut req = json!({ "op": "create", "table": table, "game": l.game, "options": referee_options(&l.options), "with_views": true });
+    if let Some(sr) = &l.series {
+        req["series"] = sr.json();
+    }
     if !l.addons_active.is_empty() {
         req["addons"] = addons_payload(state, l).await;
     }
@@ -2839,12 +3276,21 @@ pub async fn rt_event(state: &Shared, ev: rt::Ev) {
 /// A real-time match ended (or its server stopped): the lobby goes to ended. A clean outcome
 /// counts (stats, the bracket, the rotation); an aborted one records nothing.
 async fn rt_ended(state: &Shared, l: &mut Lobby, outcome: Value) {
-    if l.state != "playing" {
+    if l.state != "playing" || l.round_due.is_some() {
         return;
     }
+    // a series' round: everyone stays in the game for the next round
+    if outcome.get("aborted").is_none() {
+        l.round = l.members.iter().filter(|x| x.human() && !x.spectator).filter_map(|x| x.slot.map(|s| (s, x.user.clone()))).collect();
+        if series_round_end(state, l, &outcome).await {
+            l.seated.clear();
+            return;
+        }
+    }
     l.state = "ended".into();
+    let series = l.series.as_ref().map(|s| s.json());
     for x in l.members.iter().filter(|x| x.human()) {
-        send(state, &x.user, &l.package, json!({ "op": "ended", "session": l.table, "outcome": outcome }));
+        send(state, &x.user, &l.package, json!({ "op": "ended", "session": l.table, "outcome": outcome, "series": series }));
     }
     if outcome.get("aborted").is_some() {
         l.round.clear();
@@ -2954,10 +3400,34 @@ pub async fn referee_event(state: &Shared, package: &str, version: &str, ev: Val
 
 pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) -> CallResult {
     let uid = auth.id.as_str();
-    let op = msg["op"].as_str().unwrap_or("").to_string();
+    let mut msg = msg;
+    let mut op = msg["op"].as_str().unwrap_or("").to_string();
     let (version, m) = super::active(state, package).await.ok_or(err("not_installed", "That game isn't installed here"))?;
     let mut g = G.lock().await;
     let mine: Option<String> = g.by_user.get(uid).cloned().filter(|id| g.lobbies.get(id).map(|l| l.package == package).unwrap_or(false));
+    if op == "enter" {
+        // into a game space (the same place every time): its lobby, made when the first
+        // person comes in. Who may come in is the space's member access and the staff lock.
+        let cid = msg["channel"].as_str().unwrap_or("").to_string();
+        let ch = crate::models::load_channel(&state.db, &cid).await.map_err(|_| err("not_found", "That space is gone"))?;
+        if ch.kind != "game" || ch.app_id.as_deref() != Some(package) {
+            return Err(err("not_found", "That isn't a space for this game"));
+        }
+        let existing = g.lobbies.values().find(|l| l.origin.kind == "space" && l.origin.channel.as_deref() == Some(cid.as_str())).map(|l| l.id.clone());
+        if existing.is_some() && existing == mine {
+            return Ok(());
+        }
+        let o = Origin { kind: "space".into(), channel: Some(cid.clone()), guild: ch.guild_id.clone(), name: Some(ch.name.clone()) };
+        if let Some(e) = space_refusal(state, &o, uid).await {
+            return Err(e);
+        }
+        visited(state, &cid, uid).await;
+        msg = match existing {
+            Some(id) => json!({ "op": "join", "id": id, "spectate": msg["spectate"] }),
+            None => json!({ "op": "host", "game": ch.game.clone().unwrap_or_default(), "origin": { "space": cid }, "preset": msg["preset"], "options": msg["options"] }),
+        };
+        op = msg["op"].as_str().unwrap_or("").to_string();
+    }
 
     match op.as_str() {
         "hello" => {
@@ -2979,6 +3449,8 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
                     send(state, uid, package, json!({ "op": "standings", "session": l.table, "rows": l.standings }));
                 }
                 voice::resend(state, &l.id, uid);
+                let chat = chat_for(l, uid);
+                send(state, uid, package, json!({ "op": "chat_log", "lines": chat }));
             }
             return Ok(());
         }
@@ -3033,7 +3505,7 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
                 let found = g
                     .lobbies
                     .values()
-                    .filter(|l| l.package == package && l.game == game && l.state != "playing" && l.join == "open" && !l.hidden && l.free_slot(max).is_some())
+                    .filter(|l| l.package == package && l.game == game && l.state != "playing" && l.join == "open" && l.reach.iter().any(|r| r == "here") && !l.hidden && l.free_slot(max).is_some())
                     .min_by_key(|l| l.members.first().map(|x| x.joined).unwrap_or(0))
                     .map(|l| l.id.clone());
                 if let Some(id) = found {
@@ -3050,6 +3522,15 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
                 return Err(err("no_seat", "All seats are in use. You're in line for the next one."));
             };
             let mut options = default_options(&m, &game);
+            // a preset first (most people never open Settings), then any options given
+            let preset = match msg["preset"].as_str() {
+                Some(p) => {
+                    let vals = preset_values(&m, &game, p).ok_or(err("bad_preset", "No such preset"))?;
+                    options.extend(vals);
+                    Some(p.to_string())
+                }
+                None => None,
+            };
             if let Some(o) = msg["options"].as_object() {
                 for (k, v) in o {
                     if check_option(&m, &game, k, v).is_ok() {
@@ -3080,7 +3561,28 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
                 None if origin.kind == "games" && privacy != "open" => "invite".into(),
                 None => opts[0].to_string(),
             };
-            let hidden = origin.kind == "games" && privacy == "hidden";
+            let mut hidden = origin.kind == "games" && privacy == "hidden";
+            // Llamble's own lobby page says who can get in: invited people (its default), or
+            // open with a reach (only the reaches the admin offers; kids never on the network)
+            let mut join = join;
+            let mut reach: Vec<String> = vec![];
+            if let Some(a) = msg["access"].as_str() {
+                if origin.kind != "games" {
+                    return Err(err("bad_access", "Who can get in comes from where this lobby lives"));
+                }
+                match a {
+                    "invited" => join = "invite".into(),
+                    "open" => {
+                        reach = pick_reach(state, auth, &msg["reach"])?;
+                        join = "open".into();
+                    }
+                    _ => return Err(err("bad_access", "Invited people, or open")),
+                }
+                hidden = false;
+            } else if join == "open" {
+                // a game's own lobby screen opening it to everyone: this Llamble
+                reach = vec!["here".into()];
+            }
             // in its call: the people in the call; from its chat: its members
             let bring: Vec<String> = if matches!(origin.kind.as_str(), "dm" | "party") && msg["bring"].as_bool().unwrap_or(true) {
                 let c = origin.channel.clone().unwrap_or_default();
@@ -3121,7 +3623,7 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
             let hidden = hidden && seat.starts_with("personal");
             let l = Lobby {
                 id: id.clone(), package: package.to_string(), version: version.clone(), game: game.clone(), host: uid.to_string(), join, hidden, settings, options,
-                members: vec![Member { user: uid.to_string(), name: name.clone(), slot: Some(0), spectator: false, ready: true, bot: None, seat: Some(seat), waiting: false, offline_since: None, joined: now_ms(), watch: json!("public"), kick_votes: HashSet::new(), sit_out: false, moved: move_voice, listen_team: None }],
+                members: vec![Member { user: uid.to_string(), name: name.clone(), slot: Some(0), spectator: false, ready: true, bot: None, seat: Some(seat), waiting: false, offline_since: None, joined: now_ms(), watch: json!("public"), kick_votes: HashSet::new(), sit_out: false, moved: move_voice, listen_team: None, channel: None }],
                 invited: HashSet::new(), state: "open".into(), table: None, session_n: 0, v: 0, origin, room_sig: String::new(), delayed: vec![], to_act: vec![], bot_due: None,
                 status: Value::Null, queue: vec![], rotation: "hold".into(), tournament: None, round: vec![], match_due: None,
                 rt: rtc, held, speech_lobby, speech_pre: None, highlights: vec![], seated: HashSet::new(),
@@ -3151,6 +3653,18 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
                 },
                 addon_view: json!([]),
                 addons_active: vec![],
+                reach,
+                preset,
+                chat_log: vec![],
+                series: None,
+                round_due: None,
+                series_cont: false,
+                last_outcome: Value::Null,
+                warm: held,
+                warm_since: now_ms(),
+                channels: vec![],
+                summary: String::new(),
+                options_in: options_in(&m, &game),
             };
             if held {
                 rt::hold(state, package, &version);
@@ -3198,7 +3712,14 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
                 return Err(e);
             }
             remove_member(state, &mut g, uid, None).await;
-            return add_member(state, &mut g, &id, uid, spectate).await;
+            add_member(state, &mut g, &id, uid, spectate).await?;
+            // the lobby's chat so far (a space's lobby keeps its chat while people come and go)
+            if let Some(l) = g.lobbies.get(&id) {
+                if !l.chat_log.is_empty() {
+                    send(state, uid, package, json!({ "op": "chat_log", "lines": chat_for(l, uid) }));
+                }
+            }
+            return Ok(());
         }
         _ => {}
     }
@@ -3213,7 +3734,7 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
     let is_host = g.lobbies.get(&id).map(|l| l.host == uid).unwrap_or(false);
     let host_only = [
         "set_option", "set_privacy", "set_join", "set_setting", "kick", "add_bot", "start", "rematch", "set_rotation", "tournament_create", "tournament_start", "tournament_cancel",
-        "move_member", "balance_teams", "stop", "set_listener", "let_in",
+        "move_member", "balance_teams", "stop", "set_listener", "let_in", "set_access", "set_preset", "end_series", "keep",
     ];
     if host_only.contains(&op.as_str()) && !is_host {
         return Err(err("not_host", "Only the host can do that"));
@@ -3382,6 +3903,12 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
             for x in l.humans().filter(|x| l.can_talk(&me, x)) {
                 send(state, &x.user, package, json!({ "op": "chat", "from": uid, "name": me.name, "text": text, "spectator": watching }));
             }
+            // kept with the lobby (it moves into the space if the lobby is kept)
+            let l = g.lobbies.get_mut(&id).unwrap();
+            l.chat_log.push(json!({ "from": uid, "name": me.name, "text": text, "at": now_ms(), "spectator": watching }));
+            if l.chat_log.len() > CHAT_KEEP {
+                l.chat_log.remove(0);
+            }
         }
         "vote_kick" => {
             let target = msg["user"].as_str().unwrap_or("").to_string();
@@ -3425,6 +3952,7 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
                 l.join = "invite".into();
             }
             l.hidden = p == "hidden";
+            fix_reach(l);
             push_lobby(state, l).await;
         }
         "set_join" => {
@@ -3432,7 +3960,141 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
             let j = msg["join"].as_str().filter(|j| l.origin.join_options().contains(j)).ok_or(err("bad_join", "Not a way to join this lobby"))?;
             l.join = j.to_string();
             l.hidden = false;
+            fix_reach(l);
             push_lobby(state, l).await;
+        }
+        "set_access" => {
+            // who can get in (Llamble's "Who can join" sheet): invited people, or open with a
+            // reach. A DM's or party's lobby is its people's, always; a space's follows the space.
+            let l = g.lobbies.get_mut(&id).unwrap();
+            if l.origin.kind != "games" {
+                return Err(match l.origin.kind.as_str() {
+                    "space" => err("bad_access", "Who can come in is the space's setting"),
+                    "dm" | "party" => err("bad_access", "This is its party's lobby: its people, always"),
+                    _ => err("bad_access", "Who can join comes from the voice room it started in"),
+                });
+            }
+            match msg["access"].as_str() {
+                Some("invited") => {
+                    l.join = "invite".into();
+                    l.reach.clear();
+                }
+                Some("open") => {
+                    l.reach = pick_reach(state, auth, &msg["reach"])?;
+                    l.join = "open".into();
+                }
+                _ => return Err(err("bad_access", "Invited people, or open")),
+            }
+            l.hidden = false;
+            push_lobby(state, l).await;
+        }
+        "set_preset" => {
+            // a preset's values (Settings: most people never open it); options changed after
+            // it show as changes in the summary
+            let l = g.lobbies.get_mut(&id).unwrap();
+            if l.state == "playing" {
+                return Err(err("playing", "Wait for this game to end"));
+            }
+            let p = msg["preset"].as_str().unwrap_or("").to_string();
+            let vals = preset_values(&m, &l.game, &p).ok_or(err("bad_preset", "No such preset"))?;
+            l.options.extend(vals);
+            l.preset = Some(p);
+            let host = l.host.clone();
+            for x in l.members.iter_mut().filter(|x| x.human() && x.user != host) {
+                x.ready = false;
+            }
+            push_lobby(state, l).await;
+        }
+        "end_series" => {
+            // a series the host ends (`series.ends: "host"`): after the round being played, or
+            // now when it's between rounds
+            let l = g.lobbies.get_mut(&id).unwrap();
+            let Some(sr) = l.series.as_mut() else { return Err(err("no_series", "No series is being played")) };
+            if sr.ends != "host" {
+                return Err(err("not_host_series", "This series ends by itself"));
+            }
+            sr.end_now = true;
+            if l.round_due.is_some() {
+                l.round_due = None;
+                series_over(state, l).await;
+            }
+            push_lobby(state, l).await;
+        }
+        "voice_channel_new" => {
+            // "+ New voice channel" (game lobbies): anyone in the lobby; they're in it now. Not
+            // for someone holding a seat in a match (players stay in their team's voice).
+            let l = g.lobbies.get_mut(&id).unwrap();
+            if seated_in_match(l, uid) {
+                return Err(err("playing", "Players stay in their team's voice during a match"));
+            }
+            if l.channels.len() >= MAX_CHANNELS {
+                return Err(err("too_many", "This lobby has enough voice channels"));
+            }
+            let name: String = msg["name"].as_str().unwrap_or("").trim().chars().take(40).collect();
+            let me = l.member(uid).map(|x| x.name.clone()).unwrap_or_default();
+            let name = if name.is_empty() { format!("{me}'s channel") } else { name };
+            let cid = new_id();
+            l.channels.push(VoiceChannel { id: cid.clone(), name, by: uid.to_string(), private: msg["private"].as_bool().unwrap_or(false), invited: HashSet::from([uid.to_string()]) });
+            if let Some(x) = l.member_mut(uid) {
+                x.channel = Some(cid.clone());
+            }
+            push_lobby(state, l).await;
+            send(state, uid, package, json!({ "op": "voice_channel", "id": cid }));
+        }
+        "voice_channel_join" => {
+            // switch voice channels, like switching voice rooms: an extra channel, or back to
+            // the lobby's (null)
+            let l = g.lobbies.get_mut(&id).unwrap();
+            let want = msg["id"].as_str().map(String::from);
+            if let Some(c) = &want {
+                let ch = l.channels.iter().find(|x| &x.id == c).ok_or(err("not_found", "That voice channel is gone"))?;
+                if ch.private && !ch.invited.contains(uid) {
+                    return Err(err("private", "That voice channel is private"));
+                }
+                if seated_in_match(l, uid) {
+                    return Err(err("playing", "Players stay in their team's voice during a match"));
+                }
+            }
+            if let Some(x) = l.member_mut(uid) {
+                x.channel = want;
+            }
+            push_lobby(state, l).await;
+        }
+        "voice_channel_invite" => {
+            // invite people from the lobby into a private voice channel (anyone in it may)
+            let l = g.lobbies.get_mut(&id).unwrap();
+            let c = msg["id"].as_str().unwrap_or("").to_string();
+            let users: Vec<String> = msg["users"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).take(50).collect()).unwrap_or_default();
+            let mine = l.member(uid).and_then(|x| x.channel.clone()) == Some(c.clone());
+            let inlobby: HashSet<String> = l.humans().map(|x| x.user.clone()).collect();
+            let ch = l.channels.iter_mut().find(|x| x.id == c).ok_or(err("not_found", "That voice channel is gone"))?;
+            if !mine && ch.by != uid {
+                return Err(err("not_in_channel", "Join the channel first"));
+            }
+            for u in users.into_iter().filter(|u| inlobby.contains(u)) {
+                ch.invited.insert(u);
+            }
+            push_lobby(state, l).await;
+        }
+        "voice_channel_private" => {
+            // its maker makes it private (only people invited from the lobby) or not
+            let l = g.lobbies.get_mut(&id).unwrap();
+            let c = msg["id"].as_str().unwrap_or("").to_string();
+            let inside: Vec<String> = l.members.iter().filter(|x| x.channel.as_deref() == Some(c.as_str())).map(|x| x.user.clone()).collect();
+            let ch = l.channels.iter_mut().find(|x| x.id == c).ok_or(err("not_found", "That voice channel is gone"))?;
+            if ch.by != uid {
+                return Err(err("not_yours", "Only whoever made it can change that"));
+            }
+            ch.private = msg["on"].as_bool().unwrap_or(true);
+            // people already in it are in it
+            ch.invited.extend(inside);
+            push_lobby(state, l).await;
+        }
+        "keep" => {
+            let l = g.lobbies.get_mut(&id).unwrap();
+            let r = keep_lobby(state, auth, l, &m, &msg).await?;
+            push_lobby(state, l).await;
+            send(state, uid, package, json!({ "op": "kept", "kept": r }));
         }
         "voice_back" => {
             // back to the call the lobby started from (on), or into the lobby's own voice (off):
@@ -3640,7 +4302,7 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
             let lname = names.get((lv - 1).max(0) as usize).and_then(|n| n.as_str()).unwrap_or("Computer").to_string();
             l.members.push(Member {
                 user: format!("bot{s}"), name: format!("Computer · {lname}"), slot: Some(s), spectator: false, ready: true, bot: Some(lv), seat: None,
-                waiting: false, offline_since: None, joined: now_ms(), watch: Value::Null, kick_votes: HashSet::new(), sit_out: false, moved: false, listen_team: None,
+                waiting: false, offline_since: None, joined: now_ms(), watch: Value::Null, kick_votes: HashSet::new(), sit_out: false, moved: false, listen_team: None, channel: None,
             });
             push_lobby(state, l).await;
         }
@@ -4009,6 +4671,244 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
     Ok(())
 }
 
+// ---------------------------------------------------------------- keeping a lobby, game spaces
+
+/// "Keep it…": the lobby becomes a space in a server (private: its people plus anyone chosen;
+/// public: the whole server), or the first space of a new server (everyone in the lobby a
+/// member). Both start like the lobby was: an invited-people lobby makes a private space, or an
+/// invite-only server; an open lobby makes a public space, or an open server. Its people and
+/// chat move in. A kept lobby is a place to meet with a fixed link: it never keeps the game
+/// running.
+async fn keep_lobby(state: &Shared, auth: &AuthUser, l: &mut Lobby, m: &Value, msg: &Value) -> Result<Value, (String, String)> {
+    if l.origin.kind == "space" {
+        return Err(err("kept", "This lobby already lives in a space"));
+    }
+    let game_name = game_of(m, &l.game).and_then(|g| g["name"].as_str()).unwrap_or(&l.game).to_string();
+    let host_name = l.member(&auth.id).map(|x| x.name.clone()).unwrap_or_default();
+    let name: String = msg["name"].as_str().map(|n| n.trim().chars().take(100).collect()).filter(|n: &String| !n.is_empty()).unwrap_or_else(|| game_name.clone());
+    // the lobby's people: everyone in it, and the people invited (they stay until they leave)
+    let mut people: Vec<String> = l.humans().map(|x| x.user.clone()).collect();
+    for u in &l.invited {
+        if !people.contains(u) {
+            people.push(u.clone());
+        }
+    }
+    let open = l.join == "open";
+    let now = now_ms();
+    let (gid, cid, left_out) = match msg["as"].as_str() {
+        Some("space") => {
+            let gid = msg["guild"].as_str().ok_or(err("bad_keep", "Pick a server"))?.to_string();
+            let p = crate::perms::guild_perms(&state.db, &gid, &auth.id).await.unwrap_or(0);
+            if p & crate::perms::VIEW == 0 {
+                return Err(err("not_member", "You're not in that server"));
+            }
+            if p & crate::perms::MANAGE_CHANNELS == 0 {
+                return Err(err("not_allowed", "You can't add spaces in that server"));
+            }
+            // starts like the lobby was: invited people make a private space
+            let access = msg["access"].as_str().unwrap_or(if open { "public" } else { "private" }).to_string();
+            if access != "public" && access != "private" {
+                return Err(err("bad_keep", "A private space or a public one"));
+            }
+            let cid = new_id();
+            let pos: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(position)+1, 0) FROM channels WHERE guild_id = ? AND parent_id IS NULL").bind(&gid).fetch_one(&state.db).await.unwrap_or(0);
+            sqlx::query("INSERT INTO channels (id, guild_id, kind, name, topic, parent_id, position, created_at, app_id, game) VALUES (?,?, 'game', ?, '', NULL, ?, ?, ?, ?)")
+                .bind(&cid).bind(&gid).bind(&name).bind(pos).bind(now).bind(&l.package).bind(&l.game)
+                .execute(&state.db).await.map_err(|_| err("keep", "The space couldn't be made"))?;
+            let mut left_out = vec![];
+            let mut in_server = vec![];
+            for u in &people {
+                let member: Option<i64> = sqlx::query_scalar("SELECT 1 FROM members WHERE guild_id = ? AND user_id = ?").bind(&gid).bind(u).fetch_optional(&state.db).await.ok().flatten();
+                if member.is_some() {
+                    in_server.push(u.clone());
+                } else {
+                    left_out.push(u.clone());
+                }
+            }
+            if access == "private" {
+                // the lobby's people (in the server), plus anyone chosen
+                let mut chosen = in_server.clone();
+                for u in msg["members"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>()).unwrap_or_default() {
+                    if !chosen.contains(&u) {
+                        chosen.push(u);
+                    }
+                }
+                crate::api::guilds::set_space_access(state, &gid, &cid, "private", &chosen, &[]).await.map_err(|_| err("keep", "The space couldn't be made"))?;
+            }
+            (gid, cid, left_out)
+        }
+        Some("server") => {
+            if state.s().guild_create != "all" && !auth.is_admin {
+                return Err(err("not_allowed", "Only admins make servers on this Llamble"));
+            }
+            let gname: String = msg["server_name"].as_str().map(|n| n.trim().chars().take(100).collect()).filter(|n: &String| !n.is_empty()).unwrap_or_else(|| format!("{host_name}'s {game_name}"));
+            let gid = new_id();
+            // an open lobby makes an open server; invited people make an invite-only one
+            let mode = if open { "open" } else { "invite" };
+            let mut tx = state.db.begin().await.map_err(|_| err("keep", "The server couldn't be made"))?;
+            let r: Result<(), sqlx::Error> = async {
+                sqlx::query("INSERT INTO guilds (id, name, owner_id, created_at, highlights_auto_pictures) VALUES (?,?,?,?,0)").bind(&gid).bind(&gname).bind(&auth.id).bind(now).execute(&mut *tx).await?;
+                sqlx::query("INSERT INTO roles (id, guild_id, name, permissions, position) VALUES (?,?,?,?,0)").bind(&gid).bind(&gid).bind("@everyone").bind(crate::perms::DEFAULT_EVERYONE).execute(&mut *tx).await?;
+                sqlx::query("INSERT INTO members (guild_id, user_id, joined_at) VALUES (?,?,?)").bind(&gid).bind(&auth.id).bind(now).execute(&mut *tx).await?;
+                sqlx::query("UPDATE guilds SET join_mode = ?, listed_at = CASE WHEN ? <> 'invite' THEN ? ELSE NULL END WHERE id = ?").bind(mode).bind(mode).bind(now).bind(&gid).execute(&mut *tx).await?;
+                Ok(())
+            }
+            .await;
+            r.map_err(|_| err("keep", "The server couldn't be made"))?;
+            let cid = new_id();
+            // the lobby is its first space (public: everyone in the server was in the lobby)
+            sqlx::query("INSERT INTO channels (id, guild_id, kind, name, topic, parent_id, position, created_at, app_id, game) VALUES (?,?, 'game', ?, '', NULL, 0, ?, ?, ?)")
+                .bind(&cid).bind(&gid).bind(&name).bind(now).bind(&l.package).bind(&l.game)
+                .execute(&mut *tx).await.map_err(|_| err("keep", "The server couldn't be made"))?;
+            tx.commit().await.map_err(|_| err("keep", "The server couldn't be made"))?;
+            let _ = crate::api::guilds::add_preset_roles(state, &gid).await;
+            if let Ok(p) = crate::api::guilds::guild_payload_for(state, &gid, &auth.id).await {
+                state.hub.send_user(&auth.id, "GUILD_CREATE", &p);
+            }
+            // everyone in the lobby becomes a member (a server's own rules still apply)
+            let mut left_out = vec![];
+            for u in l.humans().map(|x| x.user.clone()).collect::<Vec<_>>() {
+                if u != auth.id && crate::api::guilds::add_member(state, &gid, &u).await.is_err() {
+                    left_out.push(u);
+                }
+            }
+            (gid, cid, left_out)
+        }
+        _ => return Err(err("bad_keep", "As a space in a server, or as a new server")),
+    };
+    // the lobby's chat moves in, in order, as its people's messages
+    for (i, c) in l.chat_log.iter().enumerate() {
+        let at = c["at"].as_i64().unwrap_or(now);
+        let mid = ulid::Ulid::from_parts(at.max(0) as u64, ((rand::random::<u64>() as u128) << 32) | i as u128).to_string().to_lowercase();
+        let _ = sqlx::query("INSERT INTO messages (id, channel_id, author_id, content, created_at) VALUES (?,?,?,?,?)")
+            .bind(&mid).bind(&cid).bind(c["from"].as_str().unwrap_or("")).bind(c["text"].as_str().unwrap_or("")).bind(at)
+            .execute(&state.db).await;
+    }
+    if let Ok(ch) = crate::models::load_channel(&state.db, &cid).await {
+        state.emit_space(&ch, "CHANNEL_CREATE", &ch).await;
+    }
+    let gname: Option<String> = sqlx::query_scalar("SELECT name FROM guilds WHERE id = ?").bind(&gid).fetch_optional(&state.db).await.ok().flatten();
+    // the lobby lives in the space now: whoever may come into the space may come in
+    l.origin = Origin { kind: "space".into(), channel: Some(cid.clone()), guild: Some(gid.clone()), name: Some(name.clone()) };
+    l.join = "space".into();
+    l.reach.clear();
+    l.hidden = false;
+    let mut names = vec![];
+    for u in &left_out {
+        names.push(display_name(state, u).await);
+    }
+    Ok(json!({ "channel": cid, "guild": gid, "guild_name": gname, "name": name, "left_out": names }))
+}
+
+/// Someone comes into a game space: a visit counted (for "usually comes").
+async fn visited(state: &Shared, channel: &str, uid: &str) {
+    let _ = sqlx::query("INSERT INTO game_space_visits (channel_id, user_id, visits, last_at) VALUES (?,?,1,?) ON CONFLICT(channel_id, user_id) DO UPDATE SET visits = visits + 1, last_at = excluded.last_at")
+        .bind(channel).bind(uid).bind(now_ms()).execute(&state.db).await;
+}
+
+/// Opening a game or app from the library: the places to pick from. Open lobbies (this
+/// Llamble, sister Llambles, the network), your lobbies and invites, the spaces for this game
+/// in your servers (the same place every time: who usually comes, who's here now), and what
+/// you may offer a new lobby (the reaches the admin allows).
+pub async fn places(state: &Shared, auth: &AuthUser, package: &str, adult: bool) -> Value {
+    let Some((_, m)) = super::active(state, package).await else { return Value::Null };
+    let g = G.lock().await;
+    let mut here = vec![];
+    let mut mine = vec![];
+    let mut ls: Vec<&Lobby> = g.lobbies.values().filter(|l| l.package == package).collect();
+    ls.sort_by_key(|l| l.members.first().map(|m| m.joined).unwrap_or(0));
+    for l in ls {
+        let me = l.member(&auth.id).is_some();
+        let invited = l.invited.contains(&auth.id);
+        let party = l.join == "members" && dm_member(state, l.origin.channel.as_deref().unwrap_or(""), &auth.id).await;
+        let Some(mut v) = visible(state, l, &auth.id, auth.is_kid, &m, adult).await else { continue };
+        v["mine"] = json!(me);
+        v["invited"] = json!(invited);
+        v["game_name"] = game_of(&m, &l.game).and_then(|x| x["name"].as_str()).map(|x| json!(x)).unwrap_or(Value::Null);
+        if l.origin.kind == "space" {
+            continue;
+        }
+        if me || invited || party {
+            v["origin_name"] = json!(l.origin.name);
+            mine.push(v);
+        } else if l.join == "open" && l.reach.iter().any(|r| r == "here") {
+            here.push(v);
+        }
+    }
+    // spaces for this game in your servers
+    let rows: Vec<(String, String, Option<String>, String, String)> = sqlx::query_as(
+        "SELECT c.id, c.guild_id, c.game, c.name, g.name FROM channels c JOIN guilds g ON g.id = c.guild_id JOIN members mb ON mb.guild_id = c.guild_id AND mb.user_id = ?
+         WHERE c.kind = 'game' AND c.app_id = ? ORDER BY g.name, c.position",
+    )
+    .bind(&auth.id)
+    .bind(package)
+    .fetch_all(&state.db)
+    .await
+    .unwrap_or_default();
+    let mut spaces = vec![];
+    for (cid, gid, game, name, gname) in rows {
+        let Ok(ch) = crate::models::load_channel(&state.db, &cid).await else { continue };
+        if !crate::perms::sees_space(&state.db, &ch, &auth.id).await {
+            continue;
+        }
+        let lobby = g.lobbies.values().find(|l| l.origin.kind == "space" && l.origin.channel.as_deref() == Some(cid.as_str()));
+        let here_now: Vec<String> = lobby.map(|l| l.humans().map(|x| x.name.clone()).collect()).unwrap_or_default();
+        let usually: Vec<String> = sqlx::query_scalar(
+            "SELECT COALESCE(NULLIF(u.display_name, ''), u.username) FROM game_space_visits v JOIN users u ON u.id = v.user_id WHERE v.channel_id = ? ORDER BY v.visits DESC, v.last_at DESC LIMIT 4",
+        )
+        .bind(&cid)
+        .fetch_all(&state.db)
+        .await
+        .unwrap_or_default();
+        spaces.push(json!({
+            "channel": cid, "guild": gid, "guild_name": gname, "name": name, "game": game, "access": ch.access, "locked": ch.locked,
+            "here": here_now, "usually": usually, "lobby": lobby.map(|l| l.id.clone()), "state": lobby.map(|l| l.state.clone()),
+        }));
+    }
+    json!({
+        "package": package,
+        // sister Llambles and the network aren't connected to this Llamble yet: their lists are
+        // empty until they are
+        "open": { "here": here, "sisters": [], "network": [] },
+        "mine": mine,
+        "spaces": spaces,
+        "reach_allowed": reach_allowed(state, auth),
+    })
+}
+
+/// A lobby's chat so far (the people in it see it when they open the lobby page).
+fn chat_for(l: &Lobby, uid: &str) -> Vec<Value> {
+    let Some(me) = l.member(uid) else { return vec![] };
+    let me = me.clone();
+    l.chat_log
+        .iter()
+        .filter(|c| {
+            // spectators' lines during a match stay with the spectators (like when they were sent)
+            let sp = c["spectator"].as_bool().unwrap_or(false);
+            let i_watch = me.spectator || me.slot.is_none();
+            !sp || i_watch || l.settings.get("talk_to_players").and_then(|v| v.as_bool()).unwrap_or(false) || l.state != "playing"
+        })
+        .rev()
+        .take(100)
+        .cloned()
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect()
+}
+
+/// They hung up (or joined another call): out of any extra voice channel. They stay in the
+/// lobby (here, in the chat, playing).
+pub async fn hung_up(state: &Shared, uid: &str) {
+    let mut g = G.lock().await;
+    let Some(id) = g.by_user.get(uid).cloned() else { return };
+    let Some(l) = g.lobbies.get_mut(&id) else { return };
+    let was = l.member_mut(uid).and_then(|x| x.channel.take()).is_some();
+    if was {
+        push_lobby(state, l).await;
+    }
+}
+
 // ---------------------------------------------------------------- blobs
 
 /// A member stores a blob with the session: limits, then the referee or the game's server says
@@ -4325,6 +5225,33 @@ async fn tick(state: &Shared) {
         let _ = pkg;
         for u in users {
             remove_member(state, &mut g, &u, Some(("idle", "The lobby closed: nobody answered \"Still here?\""))).await;
+        }
+    }
+    // a series' next round (the same players); if it can't start (a player left), the
+    // series ends here
+    for l in g.lobbies.values_mut() {
+        if l.round_due.map(|t| t <= now).unwrap_or(false) {
+            l.round_due = None;
+            if let Some(sr) = l.series.as_mut() {
+                sr.round += 1;
+            }
+            l.series_cont = true;
+            if let Err((_, msg)) = start_game(state, l).await {
+                tracing::info!("series round didn't start: {msg}");
+                l.series_cont = false;
+                series_over(state, l).await;
+                push_lobby(state, l).await;
+            }
+        }
+    }
+    // a warm lobby stops keeping the game running after a while with nobody pressing Start
+    // (the next Start starts it again)
+    let warm = warm_ms(state);
+    for l in g.lobbies.values_mut() {
+        if l.held && l.state != "playing" && now - l.warm_since > warm {
+            rt::unhold(&l.package, &l.version);
+            l.held = false;
+            push_only(state, l).await;
         }
     }
     // the tournament's next match

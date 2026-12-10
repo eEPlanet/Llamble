@@ -8,6 +8,15 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 pub async fn guild_payload(state: &Shared, guild_id: &str) -> ApiResult<Value> {
+    guild_payload_inner(state, guild_id, None).await
+}
+
+/// The server as one person sees it: private spaces they aren't in are left out.
+pub async fn guild_payload_for(state: &Shared, guild_id: &str, viewer: &str) -> ApiResult<Value> {
+    guild_payload_inner(state, guild_id, Some(viewer)).await
+}
+
+async fn guild_payload_inner(state: &Shared, guild_id: &str, viewer: Option<&str>) -> ApiResult<Value> {
     let guild = sqlx::query_as::<_, Guild>(&format!("SELECT {GUILD_COLS} FROM guilds WHERE id = ?"))
         .bind(guild_id)
         .fetch_one(&state.db)
@@ -18,6 +27,16 @@ pub async fn guild_payload(state: &Shared, guild_id: &str) -> ApiResult<Value> {
     .bind(guild_id)
     .fetch_all(&state.db)
     .await?;
+    let mut channels = channels;
+    if let Some(u) = viewer {
+        let mut keep = vec![];
+        for c in channels {
+            if c.access != "private" || perms::sees_space(&state.db, &c, u).await {
+                keep.push(c);
+            }
+        }
+        channels = keep;
+    }
     let roles = load_roles(&state.db, guild_id).await?;
     let members = load_members(&state.db, guild_id).await?;
     Ok(json!({ "guild": guild, "channels": channels, "roles": roles, "members": members }))
@@ -46,7 +65,7 @@ pub async fn add_member(state: &Shared, guild_id: &str, user_id: &str) -> ApiRes
         crate::api::invite_cards::joined_guild(state, guild_id, user_id).await;
         let m = load_member(&state.db, guild_id, user_id).await?;
         state.emit_guild(guild_id, "GUILD_MEMBER_ADD", &m).await;
-        let payload = guild_payload(state, guild_id).await?;
+        let payload = guild_payload_for(state, guild_id, user_id).await?;
         state.hub.send_user(user_id, "GUILD_CREATE", &payload);
     }
     Ok(())
@@ -213,6 +232,85 @@ pub struct CreateChannel {
     /// app spaces (kind "app"): the app
     #[serde(default)]
     pub app_id: Option<String>,
+    /// game spaces (kind "game"): the game inside the package in `app_id`
+    #[serde(default)]
+    pub game: Option<String>,
+    /// member access: "public" (everyone in the server, the default) or "private"
+    #[serde(default)]
+    pub access: Option<String>,
+    /// a private space's chosen people
+    #[serde(default)]
+    pub members: Vec<String>,
+    /// a private space's chosen roles
+    #[serde(default)]
+    pub roles: Vec<String>,
+}
+
+/// A private space's chosen people and roles (people in the server, roles of the server).
+pub async fn set_space_access(state: &Shared, gid: &str, cid: &str, access: &str, members: &[String], roles: &[String]) -> ApiResult<()> {
+    if access != "public" && access != "private" {
+        return Err(AppError::bad("A space is public (everyone in the server) or private (chosen people or roles)"));
+    }
+    sqlx::query("UPDATE channels SET access = ? WHERE id = ?").bind(access).bind(cid).execute(&state.db).await?;
+    sqlx::query("DELETE FROM space_access WHERE channel_id = ?").bind(cid).execute(&state.db).await?;
+    if access == "private" {
+        for u in members.iter().take(500) {
+            let ok: Option<i64> = sqlx::query_scalar("SELECT 1 FROM members WHERE guild_id = ? AND user_id = ?").bind(gid).bind(u).fetch_optional(&state.db).await?;
+            if ok.is_some() {
+                sqlx::query("INSERT OR IGNORE INTO space_access (channel_id, kind, target) VALUES (?, 'user', ?)").bind(cid).bind(u).execute(&state.db).await?;
+            }
+        }
+        for r in roles.iter().take(100) {
+            let ok: Option<i64> = sqlx::query_scalar("SELECT 1 FROM roles WHERE guild_id = ? AND id = ?").bind(gid).bind(r).fetch_optional(&state.db).await?;
+            if ok.is_some() {
+                sqlx::query("INSERT OR IGNORE INTO space_access (channel_id, kind, target) VALUES (?, 'role', ?)").bind(cid).bind(r).execute(&state.db).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Who may come into a space: `{access, members, roles}`.
+pub async fn space_access_json(state: &Shared, cid: &str) -> ApiResult<Value> {
+    let access: String = sqlx::query_scalar("SELECT access FROM channels WHERE id = ?").bind(cid).fetch_one(&state.db).await?;
+    let rows: Vec<(String, String)> = sqlx::query_as("SELECT kind, target FROM space_access WHERE channel_id = ?").bind(cid).fetch_all(&state.db).await?;
+    let members: Vec<&String> = rows.iter().filter(|r| r.0 == "user").map(|r| &r.1).collect();
+    let roles: Vec<&String> = rows.iter().filter(|r| r.0 == "role").map(|r| &r.1).collect();
+    Ok(json!({ "access": access, "members": members, "roles": roles }))
+}
+
+#[derive(Deserialize)]
+pub struct SpaceAccessReq {
+    pub access: String,
+    #[serde(default)]
+    pub members: Vec<String>,
+    #[serde(default)]
+    pub roles: Vec<String>,
+}
+
+/// GET /api/channels/{id}/access: who may come into a space (whoever manages spaces, or is in it).
+pub async fn get_space_access(State(state): State<Shared>, auth: AuthUser, Path(cid): Path<String>) -> ApiResult<Json<Value>> {
+    let ch = load_channel(&state.db, &cid).await?;
+    if ch.guild_id.is_none() || !perms::sees_space(&state.db, &ch, &auth.id).await {
+        return Err(AppError::not_found());
+    }
+    Ok(Json(space_access_json(&state, &cid).await?))
+}
+
+/// PUT /api/channels/{id}/access: change a space's member access (whoever manages spaces).
+/// The staff lock is separate.
+pub async fn put_space_access(State(state): State<Shared>, auth: AuthUser, Path(cid): Path<String>, Json(req): Json<SpaceAccessReq>) -> ApiResult<Json<Value>> {
+    let ch = load_channel(&state.db, &cid).await?;
+    let gid = ch.guild_id.clone().ok_or_else(AppError::forbidden)?;
+    require_guild(&state.db, &gid, &auth.id, perms::MANAGE_CHANNELS).await?;
+    if ch.kind == "category" {
+        return Err(AppError::bad("Groups don't have access of their own"));
+    }
+    set_space_access(&state, &gid, &cid, &req.access, &req.members, &req.roles).await?;
+    let ch = load_channel(&state.db, &cid).await?;
+    // people who can see it now hear about it; people who can't hear it's gone
+    state.emit_space(&ch, "CHANNEL_CREATE", &ch).await;
+    Ok(Json(space_access_json(&state, &cid).await?))
 }
 
 /// Make a category at the bottom of the list (for "New category…" when adding or moving a space).
@@ -242,9 +340,21 @@ pub fn clean_channel_name(kind: &str, name: &str) -> String {
 
 pub async fn create_channel(State(state): State<Shared>, auth: AuthUser, Path(gid): Path<String>, Json(req): Json<CreateChannel>) -> ApiResult<Json<Channel>> {
     require_guild(&state.db, &gid, &auth.id, perms::MANAGE_CHANNELS).await?;
-    if !["text", "voice", "category", "watch", "forum", "stage", "app"].contains(&req.kind.as_str()) {
-        return Err(AppError::bad("kind must be text, voice, watch, forum, stage, app or category"));
+    if !["text", "voice", "category", "watch", "forum", "stage", "app", "game"].contains(&req.kind.as_str()) {
+        return Err(AppError::bad("kind must be text, voice, watch, forum, stage, app, game or category"));
     }
+    // a game space: an installed game (the same place every time for it)
+    let game = if req.kind == "game" {
+        let pkg = req.app_id.clone().unwrap_or_default();
+        let (_, m) = crate::games::active(&state, &pkg).await.ok_or_else(|| AppError::bad("That game isn't installed here"))?;
+        let gid_ = req.game.clone().or_else(|| m["games"][0]["id"].as_str().map(String::from)).unwrap_or_default();
+        if crate::games::game_of(&m, &gid_).is_none() {
+            return Err(AppError::bad("No such game in that package"));
+        }
+        Some(gid_)
+    } else {
+        None
+    };
     // an app space: an installed app that has spaces, that this person may use
     let app_id = if req.kind == "app" {
         let app = req.app_id.clone().unwrap_or_default();
@@ -254,6 +364,8 @@ pub async fn create_channel(State(state): State<Shared>, auth: AuthUser, Path(gi
         }
         crate::apps::seat_for_new_space(&state, &app, &m).await.map_err(AppError::forbidden_msg)?;
         Some(app)
+    } else if req.kind == "game" {
+        req.app_id.clone()
     } else {
         None
     };
@@ -271,13 +383,21 @@ pub async fn create_channel(State(state): State<Shared>, auth: AuthUser, Path(gi
     let pos: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(position)+1, 0) FROM channels WHERE guild_id = ? AND parent_id IS ?")
         .bind(&gid).bind(&req.parent_id).fetch_one(&state.db).await?;
     let id = new_id();
-    sqlx::query("INSERT INTO channels (id, guild_id, kind, name, topic, parent_id, position, created_at, app_id) VALUES (?,?,?,?,?,?,?,?,?)")
+    sqlx::query("INSERT INTO channels (id, guild_id, kind, name, topic, parent_id, position, created_at, app_id, game) VALUES (?,?,?,?,?,?,?,?,?,?)")
         .bind(&id).bind(&gid).bind(&req.kind).bind(&name).bind(req.topic.unwrap_or_default())
         .bind(if req.kind == "category" { None } else { req.parent_id })
-        .bind(pos).bind(now_ms()).bind(&app_id)
+        .bind(pos).bind(now_ms()).bind(&app_id).bind(&game)
         .execute(&state.db).await?;
+    // member access: public by default; a private space has its chosen people (its maker too)
+    if req.kind != "category" && req.access.as_deref() == Some("private") {
+        let mut members = req.members.clone();
+        if !members.contains(&auth.id) {
+            members.push(auth.id.clone());
+        }
+        set_space_access(&state, &gid, &id, "private", &members, &req.roles).await?;
+    }
     let ch = load_channel(&state.db, &id).await?;
-    state.emit_guild(&gid, "CHANNEL_CREATE", &ch).await;
+    state.emit_space(&ch, "CHANNEL_CREATE", &ch).await;
     Ok(Json(ch))
 }
 
@@ -332,7 +452,7 @@ pub async fn update_channel(State(state): State<Shared>, auth: AuthUser, Path(ci
         sqlx::query("UPDATE channels SET position = ? WHERE id = ?").bind(p).bind(&cid).execute(&state.db).await?;
     }
     let ch = load_channel(&state.db, &cid).await?;
-    state.emit_guild(&gid, "CHANNEL_UPDATE", &ch).await;
+    state.emit_space(&ch, "CHANNEL_UPDATE", &ch).await;
     Ok(Json(ch))
 }
 

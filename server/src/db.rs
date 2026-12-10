@@ -232,6 +232,11 @@ async fn migrate(pool: &SqlitePool) -> anyhow::Result<()> {
     add_column(pool, "channels", "style", "TEXT NOT NULL DEFAULT ''").await?;
     // app spaces (kind 'app'): the app they belong to
     add_column(pool, "channels", "app_id", "TEXT").await?;
+    // game spaces (kind 'game'): the game inside its package (app_id holds the package)
+    add_column(pool, "channels", "game", "TEXT").await?;
+    // member access: "public" (everyone in the server) or "private" (chosen people or roles,
+    // in space_access). Separate from the staff lock.
+    add_column(pool, "channels", "access", "TEXT NOT NULL DEFAULT 'public'").await?;
     // "channels" became "spaces": the default groups get the new names (only if never renamed)
     sqlx::query("UPDATE channels SET name = 'Chat' WHERE kind = 'category' AND name = 'Text Channels'").execute(pool).await?;
     sqlx::query("UPDATE channels SET name = 'Voice & Video' WHERE kind = 'category' AND name = 'Voice Channels'").execute(pool).await?;
@@ -307,6 +312,19 @@ CREATE TABLE IF NOT EXISTS kid_requests (
     decided_by TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_kid_requests ON kid_requests(kid_id, status);
+CREATE TABLE IF NOT EXISTS space_access (
+    channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,          -- user | role
+    target TEXT NOT NULL,
+    PRIMARY KEY (channel_id, kind, target)
+);
+CREATE TABLE IF NOT EXISTS game_space_visits (
+    channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    visits INTEGER NOT NULL DEFAULT 0,
+    last_at INTEGER NOT NULL,
+    PRIMARY KEY (channel_id, user_id)
+);
 CREATE TABLE IF NOT EXISTS reset_requests (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,

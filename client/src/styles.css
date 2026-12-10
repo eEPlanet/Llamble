@@ -1982,6 +1982,25 @@ table.standings td { padding: 3px 6px; border-top: 1px solid rgba(255,255,255,.0
 .game-voice { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .voice-badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; background: rgba(80,200,120,.18); color: #7fe3a1; }
 .lobby-note { padding: 8px 12px; border-radius: 10px; background: rgba(242,121,43,.15); }
+.new-lobby-note, .lobby-access, .lobby-summary, .lobby-series, .voice-chan, .voice-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.lobby-access { padding: 8px 12px; border-radius: 10px; background: rgba(255,255,255,.04); }
+.lobby-summary { margin-top: 4px; }
+.lobby-series { margin-top: 2px; color: var(--accent, #f2792b); }
+.program-state { margin-top: 2px; }
+.lobby-voice-panel { display: flex; flex-direction: column; gap: 4px; padding: 8px 12px; border-radius: 10px; background: rgba(255,255,255,.04); }
+.voice-chan { padding: 4px 8px; border-radius: 8px; }
+.voice-chan.here { background: rgba(80,200,120,.14); }
+.voice-chan.new input { flex: 1; min-width: 140px; }
+.voice-bar { margin-top: 4px; padding: 6px 8px; border-radius: 8px; background: rgba(80,200,120,.18); }
+.pick-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.settings-sheet { width: min(620px, calc(100vw - 24px)); display: flex; flex-direction: column; gap: 10px; }
+.settings-sheet .lobby-settings { display: flex; flex-direction: column; gap: 8px; }
+.sheet-preset, .sheet-group { display: flex; flex-direction: column; gap: 8px; }
+.setting-row { display: flex; align-items: center; gap: 12px; padding: 6px 0; border-top: 1px solid rgba(255,255,255,.06); }
+.who-can-join .reach-pick, .keep-sheet .keep-space { padding-left: 26px; display: flex; flex-direction: column; gap: 4px; }
+.space-access { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
+.space-access-pick { padding-left: 26px; display: flex; flex-direction: column; gap: 4px; max-height: 220px; overflow-y: auto; }
+.private-tag { font-size: 12px; opacity: .8; }
 .lobby-settings label { display: flex; align-items: center; gap: 6px; }
 .lobby-settings .perm-row { min-width: 200px; }
 .lobby-chat { display: flex; flex-direction: column; gap: 4px; padding: 10px; border-radius: 10px; background: rgba(0,0,0,.15); max-height: 280px; overflow-y: auto; }

@@ -333,6 +333,16 @@ pub async fn guild_member_ids(db: &SqlitePool, guild_id: &str) -> Vec<String> {
 
 pub async fn channel_audience(db: &SqlitePool, ch: &Channel) -> Vec<String> {
     match &ch.guild_id {
+        Some(g) if ch.access == "private" => {
+            // a private space: only the people who may see it
+            let mut out = vec![];
+            for u in guild_member_ids(db, g).await {
+                if crate::perms::sees_space(db, ch, &u).await {
+                    out.push(u);
+                }
+            }
+            out
+        }
         Some(g) => guild_member_ids(db, g).await,
         None => sqlx::query_scalar("SELECT user_id FROM dm_members WHERE channel_id = ?")
             .bind(&ch.id)
@@ -346,6 +356,27 @@ impl AppState {
     pub async fn emit_guild(&self, guild_id: &str, t: &str, d: &impl Serialize) {
         let ids = guild_member_ids(&self.db, guild_id).await;
         self.hub.send_users(&ids, t, d);
+    }
+    /// A space was made or changed: everyone who may see it hears about it; when it's private,
+    /// everyone else in the server hears it's gone (they no longer see it).
+    pub async fn emit_space(&self, ch: &Channel, t: &str, d: &impl Serialize) {
+        let Some(g) = &ch.guild_id else { return };
+        if ch.access != "private" {
+            self.emit_guild(g, t, d).await;
+            return;
+        }
+        let (mut yes, mut no) = (vec![], vec![]);
+        for u in guild_member_ids(&self.db, g).await {
+            if crate::perms::sees_space(&self.db, ch, &u).await {
+                yes.push(u);
+            } else {
+                no.push(u);
+            }
+        }
+        self.hub.send_users(&yes, t, d);
+        if t != "CHANNEL_DELETE" {
+            self.hub.send_users(&no, "CHANNEL_DELETE", &serde_json::json!({ "id": ch.id, "guild_id": g }));
+        }
     }
     pub async fn emit_channel(&self, ch: &Channel, t: &str, d: &impl Serialize) {
         let ids = channel_audience(&self.db, ch).await;

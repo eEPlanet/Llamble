@@ -88,7 +88,14 @@ pub async fn require_guild(pool: &SqlitePool, guild_id: &str, user_id: &str, nee
 /// Permissions in a channel (guild channel or DM). DMs grant normal chat perms to participants.
 pub async fn channel_perms(pool: &SqlitePool, ch: &Channel, user_id: &str) -> ApiResult<i64> {
     match &ch.guild_id {
-        Some(g) => guild_perms(pool, g, user_id).await,
+        Some(g) => {
+            let p = guild_perms(pool, g, user_id).await?;
+            // a private space: only its chosen people and roles (and whoever manages spaces)
+            if ch.access == "private" && p & (MANAGE_CHANNELS | ADMINISTRATOR) == 0 && !in_private_space(pool, &ch.id, g, user_id).await {
+                return Ok(0);
+            }
+            Ok(p)
+        }
         None => {
             let ok: Option<i64> =
                 sqlx::query_scalar("SELECT 1 FROM dm_members WHERE channel_id = ? AND user_id = ?")
@@ -122,4 +129,25 @@ pub async fn require_channel(pool: &SqlitePool, ch: &Channel, user_id: &str, nee
 /// A locked space can only be opened by staff (Lock spaces / Manage spaces).
 pub fn open_to(ch: &Channel, p: i64) -> bool {
     !ch.locked || p & (LOCK_SPACES | MANAGE_CHANNELS) != 0
+}
+
+/// Is someone one of a private space's chosen people, or in one of its chosen roles.
+pub async fn in_private_space(pool: &SqlitePool, channel_id: &str, guild_id: &str, user_id: &str) -> bool {
+    sqlx::query_scalar::<_, i64>(
+        "SELECT 1 FROM space_access a WHERE a.channel_id = ?1 AND ((a.kind = 'user' AND a.target = ?2)
+         OR (a.kind = 'role' AND (a.target = ?3 OR EXISTS (SELECT 1 FROM member_roles mr WHERE mr.guild_id = ?3 AND mr.user_id = ?2 AND mr.role_id = a.target))))",
+    )
+    .bind(channel_id)
+    .bind(user_id)
+    .bind(guild_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+    .is_some()
+}
+
+/// Can this person see the space (its member access; the staff lock is separate).
+pub async fn sees_space(pool: &SqlitePool, ch: &Channel, user_id: &str) -> bool {
+    channel_perms(pool, ch, user_id).await.map(|p| p & VIEW != 0).unwrap_or(false)
 }

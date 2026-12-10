@@ -506,6 +506,12 @@ pub async fn list(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json
                 json!({
                     "id": g["id"], "name": g["name"], "blurb": g["blurb"], "slots": g["slots"], "options": g["options"], "bots": g["bots"], "rating": rating_of(&g), "genres": g["genres"],
                     "competitive": g["competitive"].as_bool().unwrap_or(false), "rotations": lobby::rotations(&g),
+                    // the lobby's settings sheet: where options are set, their groups, presets,
+                    // a series of rounds, and the game's voice rules
+                    "options_in": g["options_in"].as_str().or(m["options_in"].as_str()).filter(|x| *x == "game").unwrap_or("llamble"),
+                    "option_groups": g["option_groups"].as_array().or(m["option_groups"].as_array()).cloned().unwrap_or_default(),
+                    "presets": g["presets"].as_array().or(m["presets"].as_array()).cloned().unwrap_or_default(),
+                    "series": g["series"], "voice": voice::conf_of(&m, g["id"].as_str().unwrap_or("")).in_game,
                     "spectate_modes": lobby::spectate_modes(&g), "stats": stats::stat_defs(&g),
                     "achievements": g["achievements"].as_array().map(|a| a.len()).unwrap_or(0), "levels": g["levels"].is_object(),
                     // how it's hosted here (Llamble-run, a player's PC, or not available here)
@@ -1311,8 +1317,27 @@ pub async fn voice_join(State(state): State<Shared>, auth: AuthUser, Json(r): Js
     }
 }
 
-/// Out of a lobby's own voice (no lobby: whichever you're in).
+#[derive(Deserialize)]
+pub struct PlacesQ {
+    #[serde(default)]
+    pub adult: bool,
+}
+
+/// Opening a game from the library: open lobbies (here, sister Llambles, the network), your
+/// lobbies and invites, its spaces in your servers, and what a new lobby may be.
+pub async fn places(State(state): State<Shared>, auth: AuthUser, Path(id): Path<String>, Query(q): Query<PlacesQ>) -> ApiResult<Json<Value>> {
+    require_enabled(&state)?;
+    let v = lobby::places(&state, &auth, &id, q.adult).await;
+    if v.is_null() {
+        return Err(AppError::not_found());
+    }
+    Ok(Json(v))
+}
+
+/// Out of a lobby's own voice (no lobby: whichever you're in). Hanging up keeps you in the
+/// lobby (here, in the chat, playing).
 pub async fn voice_leave(State(state): State<Shared>, auth: AuthUser, Json(r): Json<LobbyVoiceReq>) -> ApiResult<Json<Value>> {
     voice::leave(&state, &auth.id, r.lobby.as_deref());
+    lobby::hung_up(&state, &auth.id).await;
     Ok(Json(json!({ "ok": true })))
 }

@@ -74,6 +74,7 @@ function GuildHeader({ guildId }: { guildId: string }) {
 /** Each kind of space has a full-color mark: 💬 chat, 🔊 voice & video, 🍿 watch party. */
 export function spaceEmoji(kind: string): string {
   if (kind === "app") return "🧩";
+  if (kind === "game") return "🎮";
   return kind === "voice" ? "🔊" : kind === "watch" ? "🍿" : kind === "forum" ? "🗂️" : kind === "stage" ? "🎙️" : "💬";
 }
 
@@ -85,6 +86,7 @@ const TYPE_GROUPS: { kind: Channel["kind"]; label: string }[] = [
   { kind: "stage", label: "Shows" },
   { kind: "forum", label: "Forums" },
   { kind: "app", label: "Apps" },
+  { kind: "game", label: "Games" },
 ];
 
 /** What's being dragged in the space list (a space, or a group to reorder). */
@@ -375,12 +377,13 @@ function ChannelRow({ ch }: { ch: Channel }) {
         draggable={manage}
         onDragStart={() => (dragging = { id: ch.id, group: false })}
         onDragEnd={() => (dragging = null)}
-        title={ch.kind === "text" ? "Chat space" : ch.kind === "voice" ? "Voice & Video space" : ch.kind === "watch" ? "Watch Party space" : ch.kind === "forum" ? "Forum space" : ch.kind === "stage" ? "Show space" : ch.kind === "app" ? "App space" : undefined}
+        title={ch.kind === "text" ? "Chat space" : ch.kind === "voice" ? "Voice & Video space" : ch.kind === "watch" ? "Watch Party space" : ch.kind === "forum" ? "Forum space" : ch.kind === "stage" ? "Show space" : ch.kind === "app" ? "App space" : ch.kind === "game" ? "Game space" : undefined}
       >
         <span className="channel-icon channel-emoji-icon">{spaceEmoji(ch.kind)}</span>
         <span className="ellipsis">{ch.name}</span>
         {ch.kind === "stage" && <StageLiveTag cid={ch.id} />}
         {unread && !active && !mentions && <span className="new-dot" title="New messages" />}
+        {ch.access === "private" && <span className="private-tag" title="Private: only the people and roles it's open to">👥</span>}
         {ch.locked && <span title="Locked: only staff can go in">🔒</span>}
         {ch.kind === "voice" && <RecBadge channelId={ch.id} />}
         {mentions > 0 && <span className="badge inline">{mentions}</span>}

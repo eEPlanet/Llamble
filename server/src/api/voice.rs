@@ -572,7 +572,7 @@ pub async fn lock(State(state): State<Shared>, auth: AuthUser, Path(cid): Path<S
     }
     sqlx::query("UPDATE channels SET locked = ? WHERE id = ?").bind(req.locked).bind(&cid).execute(&state.db).await?;
     let ch = load_channel(&state.db, &cid).await?;
-    state.emit_guild(ch.guild_id.as_deref().unwrap_or_default(), "CHANNEL_UPDATE", &ch).await;
+    state.emit_space(&ch, "CHANNEL_UPDATE", &ch).await;
     Ok(Json(serde_json::to_value(&ch).unwrap()))
 }
 

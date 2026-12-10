@@ -98,6 +98,22 @@ pub struct ServerSettings {
     /// "ask" (managers see "Update available" and press Update)
     #[serde(default = "default_game_updates")]
     pub games_updates: String,
+    /// where an open lobby may show (its reach): "here" (this Llamble), "sisters" (sister
+    /// Llambles) and "network" (the stranger network). Only the ones listed are offered.
+    #[serde(default = "default_lobby_reach")]
+    pub games_lobby_reach: Vec<String>,
+    /// a warm lobby (a game that starts its program when a lobby opens) stops keeping the game
+    /// running after this many minutes with nobody pressing Start
+    #[serde(default = "default_warm_minutes")]
+    pub games_warm_minutes: u32,
+}
+
+fn default_lobby_reach() -> Vec<String> {
+    vec!["here".into()]
+}
+
+fn default_warm_minutes() -> u32 {
+    10
 }
 
 fn default_game_updates() -> String {
@@ -162,6 +178,8 @@ impl ServerSettings {
             games_relay_only: false,
             games_hosting_exceptions: vec![],
             games_updates: default_game_updates(),
+            games_lobby_reach: default_lobby_reach(),
+            games_warm_minutes: default_warm_minutes(),
         }
     }
     pub fn max_upload_bytes(&self) -> u64 {

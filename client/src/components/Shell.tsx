@@ -9,7 +9,7 @@ import { useEffect, useState } from "react";
 import { api, media as mediaSrc } from "../api";
 import { usePeopleName } from "../store";
 import { openServersSeen } from "./Discover";
-import { GameAsks, GameFrame, GameHubButtons, GameHubView, GameInvitePicker, GameInvites, GameLauncher, GamesPage, StartLobbySheet } from "./GameHub";
+import { GameAsks, GameFrame, GameHubButtons, GameHubView, GameInvitePicker, GameInvites, GameLauncher, GameSpaceView, GamesPage, StartLobbySheet } from "./GameHub";
 import { isGameHub } from "../gamehub";
 import { can, canInvite, currentChannelId, homeOf, isMessages, isUnread, onEvent, openFriend, openGuildView, openHome, openMessages, selectChannel, showMobileNav, useStore } from "../store";
 import { isPhone, useIsPhone, wireSwipe } from "../phone";
@@ -185,6 +185,8 @@ export function Shell() {
               <StageView key={channel.id} channel={channel} />
             ) : channel.kind === "app" ? (
               <AppSpaceView key={channel.id} channel={channel} />
+            ) : channel.kind === "game" ? (
+              <GameSpaceView key={channel.id} channel={channel} />
             ) : (
               <ChatView key={channel.id} channel={channel} />
             )

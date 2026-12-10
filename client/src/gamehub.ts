@@ -15,7 +15,7 @@ import { binaryHandler, sendGateway, sendGatewayBinary } from "./gateway";
 import { directFor, onDirect, onHostEvent, sendDirect, sendDirectBin } from "./gamehosting";
 import { onGameAsk, onStillHere } from "./gameask";
 import { onLobbyVoiceOff, onVoiceRooms, onVoiceRoute, setGameVoiceWanted, useGameVoice, type VoicePeople, type VoiceRoute } from "./gamevoice";
-import { useStore } from "./store";
+import { selectChannel, useStore } from "./store";
 import { toast } from "./ui";
 import { toggleDeafen, toggleMute, useVoice } from "./voice";
 
@@ -46,7 +46,20 @@ useGameVoice.subscribe((v, p) => {
   if (v.route !== p.route || v.joined !== p.joined || v.joinedRooms !== p.joinedRooms) sendVoice();
 });
 
-export type GameOption = { key: string; label: string; type: string; choices?: { label: string; value: any }[] };
+export type GameOption = {
+  key: string; label: string; type: string; choices?: { label: string; value: any }[]; default?: any; min?: number; max?: number;
+  /** the settings sheet: its group, a line of help, under "More settings", shown only when another option has a value */
+  group?: string; help?: string; advanced?: boolean; shown_if?: Record<string, any>;
+  /** asked when a new lobby is made (most options aren't) */
+  ask_each_time?: boolean;
+};
+export type OptionGroup = { id: string; label: string; help?: string };
+export type GamePreset = { id: string; label: string; help?: string; values: Record<string, any>; default?: boolean };
+/** A match as a series of rounds, counted by Llamble: a number of rounds, first to N wins, or until the host ends it. */
+export type SeriesDef = { ends: "rounds" | "first_to" | "host"; rounds?: number; target?: number };
+export type LobbySeries = { ends: string; rounds: number | null; target: number | null; round: number; wins: Record<string, number> };
+/** An extra voice channel in a lobby ("+ New voice channel"). */
+export type LobbyChannel = { id: string; name: string; by: string; private: boolean; in: string[]; may_join: boolean };
 export type StatDef = { id: string; name?: string; kind?: string; higher_is_better?: boolean };
 export type GameInfo = {
   id: string; name: string; blurb?: string; slots?: { min: number; max: number; names?: string[] }; options?: GameOption[];
@@ -58,6 +71,12 @@ export type GameInfo = {
   addon?: string | null;
   /** game types the studio picked (racing, board, party...) */
   genres?: string[] | null;
+  /** where the game's options are set: Llamble's settings sheet ("llamble") or the game's own lobby ("game") */
+  options_in?: "llamble" | "game";
+  option_groups?: OptionGroup[];
+  presets?: GamePreset[];
+  series?: SeriesDef | null;
+  voice?: { in_game?: string } | null;
 };
 export type GamePackage = {
   id: string; version: string; name: string; studio?: string; publisher?: string; web: boolean; free: boolean;
@@ -107,6 +126,8 @@ export type LobbyMember = {
   moved?: boolean;
   /** a spectator listening to this team */
   listen_team?: number | null;
+  /** in one of the lobby's extra voice channels */
+  channel?: string | null;
 };
 /** What the game says about itself: a short line and a few fields (mode, map, round...). */
 export type GameStatus = { line: string; fields: Record<string, string>; picture?: string } | null;
@@ -117,10 +138,15 @@ export type Tournament = {
   standings?: { user: string; name: string; points: number; won: number; lost: number; drawn: number }[];
 };
 /** Where a lobby was started: a DM or party call, a server's voice room, or Games. */
-export type LobbyOrigin = { kind: "dm" | "party" | "voice_room" | "games" | "private"; channel?: string | null; guild?: string | null; name?: string | null };
+export type LobbyOrigin = { kind: "dm" | "party" | "voice_room" | "games" | "private" | "space"; channel?: string | null; guild?: string | null; name?: string | null };
+/** Who can get into a lobby: invited people, open (with a reach), a party's or DM's people,
+ *  a space's people, or a call's or server's people (lobbies from a voice room). */
+export type LobbyAccess = "invited" | "open" | "party" | "space" | "call" | "server";
+/** Where an open lobby shows: this Llamble, sister Llambles, the network. */
+export type Reach = "here" | "sisters" | "network";
 /** Who may join without an invite: anyone, the server's people, the people in the call or
  *  voice room it started from, or invited people only. */
-export type JoinRule = "open" | "server" | "call" | "members" | "invite";
+export type JoinRule = "open" | "server" | "call" | "members" | "invite" | "space";
 export type Lobby = {
   id: string; package: string; game: string; host: string; privacy: string; settings: Record<string, any>; options: Record<string, any>;
   members: LobbyMember[]; slots_free: number; state: string; you: string; origin: LobbyOrigin | null;
@@ -137,6 +163,15 @@ export type Lobby = {
   voice?: { in_game: string; spectators: string; lobby: string; dead?: string; dead_options?: string[] };
   /** add-ons for this game, and the ones in the match being played */
   addons?: LobbyAddon[]; addons_active?: string[];
+  access?: LobbyAccess; reach?: Reach[];
+  /** the settings in one line ("Classic · 8 rounds · Spectators on"), the preset picked, and where options are set */
+  summary?: string; preset?: string | null; options_in?: "llamble" | "game";
+  series?: LobbySeries | null;
+  channels?: LobbyChannel[];
+  /** the game's program: running, not running, or hosted by a player (never called a server) */
+  program?: "running" | "not_running" | "hosted";
+  hosting?: { by: "llamble" | "player"; host_name?: string };
+  invited?: string[];
 };
 export type LobbyTeam = { index: number; name: string; slots: number[]; captain: string | null };
 export type TeamRole = { id: string; name: string; required: boolean; bot: boolean; help?: string };
@@ -148,9 +183,22 @@ export type LobbyListing = {
   join?: JoinRule; origin?: LobbyOrigin; package?: string;
   /** from /api/games/lobbies: your own lobby, and the game's name */
   mine?: boolean; game_name?: string | null;
+  access?: LobbyAccess; reach?: Reach[]; summary?: string;
+  /** who's in it now (names) */
+  here?: string[]; invited?: boolean; origin_name?: string | null;
+};
+/** A game space in one of your servers: the same place every time. */
+export type GameSpace = {
+  channel: string; guild: string; guild_name: string; name: string; game: string | null; access: "public" | "private"; locked: boolean;
+  here: string[]; usually: string[]; lobby: string | null; state: string | null;
+};
+/** Opening a game from the library: the places to pick from. */
+export type Places = {
+  open: { here: LobbyListing[]; sisters: LobbyListing[]; network: LobbyListing[] };
+  mine: LobbyListing[]; spaces: GameSpace[]; reach_allowed: Reach[];
 };
 export type GameInvite = { lobby: string; package: string; game: string; from: string; from_name: string; at: number };
-type Chat = { from: string; name: string; text: string; spectator: boolean };
+type Chat = { from: string; name: string; text: string; spectator: boolean; at?: number };
 
 type GS = {
   enabled: boolean;
@@ -359,6 +407,22 @@ export function onGameEvent(t: string, d: any) {
       break;
     case "chat":
       useGames.setState({ chat: [...s.chat, msg].slice(-200) });
+      break;
+    case "chat_log":
+      // the lobby's chat so far (coming back, or coming into a space's lobby)
+      useGames.setState({ chat: (msg.lines || []).slice(-200) });
+      break;
+    case "kept": {
+      const k = msg.kept || {};
+      const left = (k.left_out || []) as string[];
+      toast(`Kept as ${k.name} in ${k.guild_name}${left.length ? `. Not in that server, so not added: ${left.join(", ")}` : ""}`);
+      // to the space (a new server arrives on the gateway first)
+      if (k.guild && k.channel) setTimeout(() => useStore.getState().guilds[k.guild] && selectChannel(k.guild, k.channel), 400);
+      break;
+    }
+    case "round_end":
+      // a series goes on: the next round starts by itself
+      if (!frameOpenFor(d.package) && msg.series) toast(`Round ${msg.series.round} over. The next one starts in a moment.`);
       break;
     case "tournament":
       if (s.lobby && s.lobby.package === d.package) useGames.setState({ lobby: { ...s.lobby, tournament: msg.tournament } });
@@ -789,9 +853,53 @@ export function closeGame() {
  *  party call locks it to the call and, with `bring`, asks everyone in it to join; a voice
  *  room gives its people a Join button). `voice: "move"` uses the lobby's voice instead of the
  *  call (the people brought are asked about that too). */
-export async function hostLobby(packageId: string, game: string, origin?: string, opts: { bring?: boolean; voice?: "keep" | "move" } = {}) {
+export async function hostLobby(
+  packageId: string, game: string, origin?: string,
+  opts: { bring?: boolean; voice?: "keep" | "move"; access?: "invited" | "open"; reach?: Reach[]; preset?: string; options?: Record<string, any> } = {},
+) {
   const r = await call(packageId, { op: "host", game, ...(origin ? { origin } : {}), ...opts });
-  if (r.ok) openGameHub(packageId);
+  if (r.ok) {
+    openGameHub(packageId);
+    lobbyVoiceOnOpen();
+  }
+  return r;
+}
+
+/** Opening a lobby connects you to its voice, like joining a voice room. Already in a call
+ *  (a party, a DM, a voice room)? You stay there, and the lobby shows "Join lobby voice". */
+function lobbyVoiceOnOpen() {
+  if (useVoice.getState().channelId) return;
+  // the lobby arrives on the gateway right after the answer
+  let tries = 0;
+  const go = () => {
+    const l = useGames.getState().lobby;
+    if (l) {
+      if (useGameVoice.getState().wanted !== l.id) setGameVoiceWanted(l.id);
+    } else if (tries++ < 10) setTimeout(go, 150);
+  };
+  go();
+}
+
+/** Opening a game from the library: open lobbies, your lobbies and invites, and its spaces in
+ *  your servers. */
+export async function loadPlaces(packageId: string): Promise<Places | null> {
+  try {
+    return await api(`/api/games/places/${encodeURIComponent(packageId)}?adult=${lobbyFilters().adult ? "true" : "false"}`);
+  } catch {
+    return null;
+  }
+}
+
+/** New lobby (from a game's page): just you, invited people only, until you invite people or
+ *  open it. Nothing runs until someone presses Start. */
+export async function newLobby(packageId: string, game: string, options?: Record<string, any>) {
+  return hostLobby(packageId, game, undefined, { access: "invited", ...(options && Object.keys(options).length ? { options } : {}) });
+}
+
+/** Into a game space (the same place every time): its lobby, made when the first person comes in. */
+export async function enterSpace(packageId: string, channel: string, spectate = false) {
+  const r = await call(packageId, { op: "enter", channel, spectate });
+  if (r.ok) lobbyVoiceOnOpen();
   return r;
 }
 
@@ -848,7 +956,8 @@ export async function startLobby(packageId: string, game: string, from: "call" |
     useGames.setState({ starting: { package: packageId, game, channel: c, bring: from === "call", voice: "keep", then } });
     return { ok: true, pending: true } as any;
   }
-  const r = await hostLobby(packageId, game);
+  // from Games: a new lobby is just you (invited people) until you invite people or open it
+  const r = await hostLobby(packageId, game, undefined, { access: "invited" });
   if (r.ok && then === "open") openGame(packageId, game, useGames.getState().lobby?.id);
   return r;
 }
@@ -864,7 +973,10 @@ export async function startFromSheet() {
 
 export async function joinLobby(packageId: string, id: string, spectate = false) {
   const r = await call(packageId, { op: "join", id, spectate });
-  if (r.ok) openGameHub(packageId);
+  if (r.ok) {
+    openGameHub(packageId);
+    lobbyVoiceOnOpen();
+  }
   return r;
 }
 

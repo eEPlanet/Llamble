@@ -51,7 +51,7 @@ use tokio::sync::mpsc;
 
 #[derive(Clone, Debug)]
 pub struct Conf {
-    /// "team" | "all" | "unchanged"
+    /// "team" | "all" | "none" (players can't talk during a match) | "unchanged"
     pub in_game: String,
     /// "separate" | "with_players"
     pub spectators: String,
@@ -85,7 +85,7 @@ pub fn conf_of(m: &Value, game: &str) -> Conf {
         dead_options.insert(0, dead.clone());
     }
     Conf {
-        in_game: pick("in_game", &["team", "all", "unchanged"], "unchanged"),
+        in_game: pick("in_game", &["team", "all", "none", "unchanged"], "unchanged"),
         spectators: pick("spectators", &["separate", "with_players"], "separate"),
         lobby: pick("lobby", &["all"], "all"),
         dead,
@@ -105,6 +105,9 @@ pub struct Who {
     pub moved: bool,
     /// a spectator listening (only) to this team's room
     pub listen: Option<usize>,
+    /// in an extra voice channel of the lobby (`game-<lobby>-x<id>`); never set for a player
+    /// holding a seat while a match runs
+    pub channel: Option<String>,
 }
 
 /// The lobby as voice sees it.
@@ -288,6 +291,9 @@ pub fn resync_user(_state: &Shared, user: &str) {
 /// leaves it too.
 pub fn joined_call(state: &Shared, user: &str, channel: &str) {
     if let Some((_, lobby)) = IN_LOBBY_VOICE.remove(user) {
+        // out of any extra voice channel too (they stay in the lobby)
+        let (st, u) = (state.clone(), user.to_string());
+        tokio::spawn(async move { super::lobby::hung_up(&st, &u).await });
         let package = PLANS.get(&lobby).and_then(|p| p.view.as_ref().map(|v| v.package.clone()));
         if let Some(package) = package {
             super::lobby::send(state, user, &package, json!({ "op": "lobby_voice", "lobby": lobby, "on": false, "channel": channel }));
@@ -350,7 +356,13 @@ fn places(state: &Shared, v: &View) -> HashMap<String, Place> {
         let in_the_call = in_call(state, &w.user, &v.origin);
         let call = in_the_call && !w.moved;
         let spec_lobby = v.dead_voice == "spectators_in_lobby" || v.spectators_hear == "lobby";
-        let mut p = if split(v) && call && !v.required {
+        let mut p = if let Some(c) = &w.channel {
+            // an extra voice channel (people waiting or watching, or anyone between matches)
+            Place::new(vec![g("extra", format!("{base}-x{c}"), true)], None, false)
+        } else if v.playing && w.player && v.conf.in_game == "none" && !call {
+            // no talking during the match: the lobby's own voice gives players no room
+            Place { label: "none".into(), grants: vec![], team: w.team, dead: w.dead, alone: false, hear: vec![], moved: false }
+        } else if split(v) && call && !v.required {
             // your voice stays where you are: the call isn't split unless team voice is required
             Place::main(if w.player { w.team } else { None }, w.dead)
         } else if split(v) {

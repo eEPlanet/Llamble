@@ -4,9 +4,11 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api, media, session } from "../api";
-import { useStore } from "../store";
+import { can, useStore } from "../store";
+import { P, type Channel } from "../types";
 import { openModal, toast } from "../ui";
 import {
+  enterSpace, loadPlaces, newLobby, type GameOption, type LobbyAccess, type LobbyChannel, type Places, type Reach,
   askToJoin, call, canPlay, checkGameUpdates, closeGame, okGameRating, updateGame, gameName, hostLobby, hubPackage, joinLobby, leaveLobby, lobbiesFrom, lobbyFilters, loadGames, myCall, openGame, openGameHub, openLauncher, passesFilters, pkg, RATINGS, ratingName, setLobbyFilters, reportGameArea, setFrameWindow, setGameFullscreen,
   showFrame, shownHubs, startFromSheet, startLobby, useGames, type GameInfo, type GamePackage, type GameStatus, type JoinRule, type Lobby, type LobbyListing, type LobbyMember, type LobbyOrigin, type Tournament,
 } from "../gamehub";
@@ -270,25 +272,10 @@ export function GameHubView({ scope }: { scope: string }) {
   const id = hubPackage(scope);
   const p = useGames((s) => s.packages.find((x) => x.id === id));
   const lobby = useGames((s) => (s.lobby?.package === id ? s.lobby : null));
-  const list = useGames((s) => s.lists[id] ?? NO_LOBBIES);
-  const [game, setGame] = useState<string>("");
-  const [filters, setFilters] = useState<Record<string, string>>({});
-  const [mine, setMine] = useState(lobbyFilters());
-  const setMineF = (f: Partial<typeof mine>) => (setLobbyFilters(f), setMine({ ...mine, ...f }));
   useEffect(() => {
     if (!p) loadGames();
-    const ask = () => call(id, { op: "list_lobbies", filters: { adult: mine.adult } });
-    ask();
-    const t = setInterval(ask, 15000);
-    return () => clearInterval(t);
-  }, [id, mine.adult]);
+  }, [id]);
   if (!p) return <div className="games-page muted">Loading…</div>;
-  const g = game || p.games[0]?.id || "";
-  const gi = p.games.find((x) => x.id === g);
-  // the game's options only as filters for the list (the game's own lobby sets them)
-  const filterable = (gi?.options ?? []).filter((o) => o.type === "choice" || o.type === "bool");
-  const shown = list.filter((l) => passesFilters(l, mine) && (l.game !== g || filterable.every((o) => !(o.key in filters) || JSON.stringify(l.options?.[o.key] ?? null) === filters[o.key])));
-  const genres = [...new Set(p.games.flatMap((x) => x.genres ?? []))];
   return (
     <div className="games-page">
       <h1>
@@ -302,32 +289,82 @@ export function GameHubView({ scope }: { scope: string }) {
         </div>
       )}
       <AddonsLine p={p} />
-      {lobby ? (
-        <LobbySpace lobby={lobby} p={p} />
-      ) : (
+      {lobby ? <LobbySpace lobby={lobby} p={p} /> : <PickLobby p={p} />}
+    </div>
+  );
+}
+
+const REACH_NAMES: Record<Reach, string> = { here: "this Llamble", sisters: "sister Llambles", network: "the network" };
+const andList = (xs: string[]) => (xs.length <= 2 ? xs.join(" and ") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);
+
+/** Opening a game: pick a lobby, or start one. Open lobbies (this Llamble, sister Llambles,
+ *  the network), your lobbies and invites, and the game's spaces in your servers. Nothing runs
+ *  until someone presses Start. */
+function PickLobby({ p }: { p: GamePackage }) {
+  const id = p.id;
+  const list = useGames((s) => s.lists[id] ?? NO_LOBBIES);
+  const roomLobbies = useGames((s) => s.roomLobbies);
+  const [places, setPlaces] = useState<Places | null>(null);
+  const [tab, setTab] = useState<Reach>("here");
+  const [game, setGame] = useState<string>("");
+  const [filters, setFilters] = useState<Record<string, string>>({});
+  const [mine, setMine] = useState(lobbyFilters());
+  const [asking, setAsking] = useState<GameOption[] | null>(null);
+  const setMineF = (f: Partial<typeof mine>) => (setLobbyFilters(f), setMine({ ...mine, ...f }));
+  const reload = () => loadPlaces(id).then((x) => x && setPlaces(x));
+  useEffect(() => {
+    reload();
+    const t = setInterval(reload, 15000);
+    return () => clearInterval(t);
+  }, [id, mine.adult]);
+  // a lobby list or a call's lobbies changed: look again
+  useEffect(() => {
+    reload();
+  }, [list, roomLobbies]);
+  const g = game || p.games[0]?.id || "";
+  const gi = p.games.find((x) => x.id === g);
+  // the game's options only as filters for the list
+  const filterable = (gi?.options ?? []).filter((o) => o.type === "choice" || o.type === "bool");
+  const open = places?.open[tab] ?? [];
+  const shown = open.filter((l) => passesFilters(l, mine) && (l.game !== g || filterable.every((o) => !(o.key in filters) || JSON.stringify(l.options?.[o.key] ?? null) === filters[o.key])));
+  const genres = [...new Set(p.games.flatMap((x) => x.genres ?? []))];
+  const startNew = () => {
+    // in a DM or party call: the lobby lives in the call (who comes along, its voice)
+    if (myCall()) return startLobby(p.id, g, "games");
+    const ask = (gi?.options ?? []).filter((o) => o.ask_each_time);
+    if (ask.length) setAsking(ask);
+    else newLobby(p.id, g);
+  };
+  return (
+    <div className="pick-lobby">
+      <p className="muted">Pick a lobby, or start one. Nothing runs until someone presses Start.</p>
+      <div className="game-host-row">
+        {p.games.length > 1 && (
+          <select value={g} onChange={(e) => setGame(e.target.value)}>
+            {p.games.map((x) => (
+              <option key={x.id} value={x.id}>
+                {x.name}
+                {x.addon ? ` (add-on: ${p.addons?.find((a) => a.id === x.addon)?.name ?? x.addon})` : ""}
+              </option>
+            ))}
+          </select>
+        )}
+        <button className="btn" disabled={!canPlay(p)} onClick={startNew}>
+          New lobby
+        </button>
+        <button className="btn secondary" disabled={!canPlay(p)} onClick={() => call(p.id, { op: "quick_match", game: g })}>
+          Quick match
+        </button>
+        <button className="btn secondary" onClick={() => openGame(p.id, g)}>
+          Open the game
+        </button>
+      </div>
+      <div className="pick-head">
+        <h3>Open lobbies</h3>
+        <Seg value={tab} onChange={setTab} options={[["here", "Here"], ["sisters", "Sister Llambles"], ["network", "Network"]]} />
+      </div>
+      {tab === "here" && (
         <>
-          <div className="game-host-row">
-            {p.games.length > 1 && (
-              <select value={g} onChange={(e) => setGame(e.target.value)}>
-                {p.games.map((x) => (
-                  <option key={x.id} value={x.id}>
-                    {x.name}
-                    {x.addon ? ` (add-on: ${p.addons?.find((a) => a.id === x.addon)?.name ?? x.addon})` : ""}
-                  </option>
-                ))}
-              </select>
-            )}
-            <button className="btn" disabled={!canPlay(p)} onClick={() => startLobby(p.id, g, "games")}>
-              Host a lobby
-            </button>
-            <button className="btn secondary" disabled={!canPlay(p)} onClick={() => call(p.id, { op: "quick_match", game: g })}>
-              Quick match
-            </button>
-            <button className="btn secondary" onClick={() => openGame(p.id, g)}>
-              Open the game
-            </button>
-          </div>
-          <h3>Lobbies</h3>
           <LobbyFiltersBar f={mine} set={setMineF} genres={genres} />
           {filterable.length > 0 && (
             <div className="lobby-filters">
@@ -346,14 +383,119 @@ export function GameHubView({ scope }: { scope: string }) {
               ))}
             </div>
           )}
-          {shown.length === 0 && <p className="muted">No lobbies right now{list.length ? " that match your filters" : ""}. Host one and invite people.</p>}
-          {shown.map((l) => (
-            <LobbyRow key={l.id} l={l} p={p} />
+        </>
+      )}
+      {!places && <p className="muted">Loading…</p>}
+      {places && shown.length === 0 && (
+        <p className="muted">
+          {tab === "here"
+            ? `No open lobbies right now${open.length ? " that match your filters" : ""}. Start one and invite people, or open it.`
+            : tab === "sisters"
+              ? "No sister Llambles are connected to this one yet."
+              : "This Llamble isn't on the network yet."}
+        </p>
+      )}
+      {shown.map((l) => (
+        <LobbyRow key={l.id} l={l} p={p} />
+      ))}
+      {!!places?.mine.length && (
+        <>
+          <h3>Your lobbies and invites</h3>
+          {places.mine.map((l) => (
+            <div key={l.id} className="lobby-row my-lobby">
+              <div className="grow">
+                <div>{l.origin?.kind === "party" || l.origin?.kind === "dm" ? (l.origin_name ? `${l.origin_name}` : "Your party's lobby") : `${l.host_name}'s lobby`}</div>
+                <div className="muted small">
+                  {[
+                    l.origin?.kind === "party" || l.origin?.kind === "dm" ? "the party's lobby" : l.invited ? `${l.host_name} invited you` : accessText(l.access, l.reach),
+                    l.here?.length ? `${andList(l.here)} ${l.here.length === 1 ? "is" : "are"} here` : "nobody here",
+                    l.summary ?? "",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </div>
+              </div>
+              <button className="btn" onClick={() => joinLobby(p.id, l.id)}>
+                Open
+              </button>
+            </div>
           ))}
         </>
       )}
+      {!!places?.spaces.length && (
+        <>
+          <h3>Spaces in your servers <span className="muted small">(the same place every time)</span></h3>
+          {places.spaces.map((sp) => (
+            <div key={sp.channel} className="lobby-row game-space-row">
+              <div className="grow">
+                <div>
+                  {sp.guild_name} › {sp.name}
+                </div>
+                <div className="muted small">
+                  {[
+                    sp.access === "private" ? "private space" : "public space",
+                    sp.locked ? "locked by staff" : "",
+                    sp.usually.length ? `usually ${andList(sp.usually)}` : "",
+                    sp.here.length ? `${andList(sp.here)} ${sp.here.length === 1 ? "is" : "are"} here` : "nobody here",
+                    sp.state === "playing" ? "playing" : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </div>
+              </div>
+              <button className="btn" disabled={sp.locked} onClick={() => enterSpace(p.id, sp.channel).then((r) => r.ok && openGameHub(p.id))}>
+                Go in
+              </button>
+            </div>
+          ))}
+        </>
+      )}
+      {asking && gi && (
+        <AskEachTime
+          game={gi}
+          options={asking}
+          close={() => setAsking(null)}
+          go={(opts) => {
+            setAsking(null);
+            newLobby(p.id, g, opts);
+          }}
+        />
+      )}
     </div>
   );
+}
+
+/** The few options a game asks for every new lobby (ask_each_time); the rest keep their defaults. */
+function AskEachTime({ game, options, close, go }: { game: GameInfo; options: GameOption[]; close: () => void; go: (o: Record<string, any>) => void }) {
+  const [v, setV] = useState<Record<string, any>>(() => Object.fromEntries(options.map((o) => [o.key, o.default ?? o.choices?.[0]?.value ?? null])));
+  return (
+    <div className="modal-backdrop game-modal" onMouseDown={(e) => e.target === e.currentTarget && close()}>
+      <div className="modal ask-each-time">
+        <h2>New {game.name} lobby</h2>
+        {options.map((o) => (
+          <OptionControl key={o.key} o={o} value={v[o.key]} set={(x) => setV({ ...v, [o.key]: x })} />
+        ))}
+        <div className="modal-foot">
+          <button className="btn secondary" onClick={close}>
+            Cancel
+          </button>
+          <button className="btn" onClick={() => go(v)}>
+            New lobby
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Who can get into a lobby, in words. */
+export function accessText(a?: LobbyAccess, reach?: Reach[], origin?: LobbyOrigin | null): string {
+  if (a === "open") return reach?.length ? `Open: ${reach.map((r) => REACH_NAMES[r]).join(", ")}` : "Open";
+  if (a === "party") return origin?.kind === "dm" ? "The people in this chat" : "The party's people, always";
+  if (a === "space") return "The space's people";
+  if (a === "call") return origin?.kind === "voice_room" ? "Only this voice room" : "Only people in this call";
+  if (a === "server") return "Anyone in this server";
+  return "Invited people";
 }
 
 /** A lobby in the hub's list: the game's status, how full, and whether you can join or watch. */
@@ -376,7 +518,8 @@ function LobbyRow({ l, p }: { l: LobbyListing; p: GamePackage }) {
             l.tournament === "running" ? "tournament on" : "",
             STATE_NAMES[l.state] ?? l.state,
             originText(l.origin),
-            spectatorText(l.settings, l.privacy, l.join, l.origin),
+            l.access === "open" && l.reach?.length ? accessText(l.access, l.reach) : "",
+            l.summary || spectatorText(l.settings, l.privacy, l.join, l.origin),
           ]
             .filter(Boolean)
             .join(" · ")}
@@ -467,6 +610,7 @@ function LobbySpace({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
   const seat = useGames((s) => s.seat);
   const frame = useGames((s) => s.frame);
   const [text, setText] = useState("");
+  const [sheet, setSheet] = useState<null | "settings" | "access" | "keep">(null);
   const me = lobby.members.find((m) => m.user === lobby.you);
   const host = lobby.host === lobby.you;
   const info = p.games.find((x) => x.id === lobby.game);
@@ -503,9 +647,22 @@ function LobbySpace({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
           <StatusView st={lobby.status} />
           <div className="muted small">
             Host: {host ? "you" : lobby.members.find((m) => m.user === lobby.host)?.name} · {filled} of {max} playing
-            {lobby.queue?.length ? ` · ${lobby.queue.length} next up` : ""} · {ROTATION_NAMES[lobby.rotation ?? "hold"]} · {spectatorText(lobby.settings, lobby.privacy, lobby.join, lobby.origin)}
+            {lobby.queue?.length ? ` · ${lobby.queue.length} next up` : ""} · {ROTATION_NAMES[lobby.rotation ?? "hold"]} · {whoText(lobby)}
             {originText(lobby.origin) ? <span className="lobby-origin"> · {originText(lobby.origin)}</span> : null}
           </div>
+          <div className="lobby-summary">
+            <span className="grow">{lobby.summary || spectatorText(lobby.settings, lobby.privacy, lobby.join, lobby.origin)}</span>
+            {host && (
+              <button className="btn small secondary" onClick={() => setSheet("settings")}>
+                Settings
+              </button>
+            )}
+          </div>
+          <SeriesLine lobby={lobby} host={host} send={send} />
+          <div className="muted small program-state" data-program={lobby.program ?? "not_running"}>
+            Status: {programText(lobby)}
+          </div>
+          {lobby.options_in === "game" && <div className="muted small">The game's own settings are set in its lobby: Open the game.</div>}
         </div>
         <button className="btn" onClick={() => (frame?.package === p.id ? showFrame(true) : openGame(p.id, lobby.game, lobby.id))}>
           {frame?.package === p.id ? "Back to the game" : "Open the game"}
@@ -520,8 +677,23 @@ function LobbySpace({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
           </button>
         </div>
       )}
+      {host && lobby.access === "invited" && !playing && humans.filter((m) => !m.bot).length === 1 && (
+        <div className="lobby-note new-lobby-note">
+          <span className="grow">
+            <b>New lobby: just you so far.</b> Invite people, or open it so others can find it. The game isn't running yet: it starts when you press Start.
+          </span>
+          <button className="btn small secondary" onClick={() => setSheet("access")}>
+            Open it
+          </button>
+          <button className="btn small" onClick={() => useGames.setState({ inviting: true })}>
+            Invite
+          </button>
+        </div>
+      )}
+      <LobbyAccessBox lobby={lobby} host={host} send={send} open={(x) => setSheet(x)} />
       {t && <Bracket t={t} />}
       <GameVoice lobby={lobby} />
+      <LobbyVoiceChannels lobby={lobby} />
       {lobby.teams ? (
         <TeamBoxes lobby={lobby} send={send} host={host} playing={playing} levels={info?.bots?.levels} />
       ) : (
@@ -621,11 +793,13 @@ function LobbySpace({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
         </div>
       )}
       <LobbyAddons lobby={lobby} send={send} host={host} playing={playing} />
-      {host && !playing && <HostSettings lobby={lobby} info={info} send={send} />}
+      {sheet === "settings" && <SettingsSheet lobby={lobby} info={info} send={send} close={() => setSheet(null)} />}
+      {sheet === "access" && <WhoCanJoinSheet lobby={lobby} close={() => setSheet(null)} />}
+      {sheet === "keep" && <KeepSheet lobby={lobby} gameName={gameName(p.id, lobby.game)} close={() => setSheet(null)} />}
       <div className="lobby-chat">
         {chat.length === 0 && <div className="muted small">{me?.spectator ? "Spectators chat with each other here." : "Chat with the lobby."}</div>}
         {chat.map((c, i) => (
-          <div key={i} className="lobby-chat-line">
+          <div key={(c.at ?? 0) + ":" + i} className="lobby-chat-line">
             <span className="bold">{users[c.from]?.display_name || c.name}</span>
             {c.spectator ? <span className="muted small"> (watching)</span> : null}: {c.text}
           </div>
@@ -640,6 +814,566 @@ function LobbySpace({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
           <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Message the lobby" maxLength={500} />
         </form>
       </div>
+    </div>
+  );
+}
+
+/** Who can get into the lobby, in words (a voice room's lobby keeps its rule's words). */
+function whoText(l: Lobby): string {
+  const k = l.origin?.kind;
+  if (k === "games" || k === "space" || !k) return accessText(l.access, l.reach, l.origin) + (k === "space" && l.origin?.name ? ` (${l.origin.name})` : "");
+  return joinText(l.join ?? "invite", l.origin);
+}
+
+/** The game's program, never called a server: Running, Not running, or Hosted by someone. */
+function programText(l: Lobby): string {
+  if (l.program === "hosted") return `Hosted by ${l.hosting?.host_name || "a player"}`;
+  if (l.program === "running") return "Running";
+  // a match is on its way but the game's program isn't up yet
+  if (l.state === "playing" || l.state === "starting") return "Starting…";
+  return "Not running";
+}
+
+/** A series (rounds Llamble counts): where it is, the wins so far, and the host's End the series. */
+function SeriesLine({ lobby, host, send }: { lobby: Lobby; host: boolean; send: (m: Record<string, any>) => void }) {
+  const sr = lobby.series;
+  if (!sr) return null;
+  const who = (slot: string) => {
+    const i = Number(slot);
+    const team = lobby.teams?.find((t) => t.index === i);
+    return team?.name ?? lobby.members.find((m) => m.slot === i)?.name ?? `Slot ${i + 1}`;
+  };
+  const wins = Object.entries(sr.wins || {}).map(([k, n]) => `${who(k)} ${n}`);
+  const head = sr.ends === "rounds" ? `Round ${sr.round} of ${sr.rounds}` : sr.ends === "first_to" ? `Round ${sr.round} · first to ${sr.target} wins` : `Round ${sr.round} · until the host ends it`;
+  return (
+    <div className="lobby-series small">
+      <span className="grow">
+        {head}
+        {wins.length ? ` · ${wins.join(", ")}` : ""}
+      </span>
+      {host && sr.ends === "host" && lobby.state === "playing" && (
+        <button className="btn small secondary" onClick={() => send({ op: "end_series" })} title="After the round being played">
+          End the series
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** Who can get in: the rule, the host's Change (Who can join sheet) or a voice room lobby's
+ *  join rule, and Keep it… (a place with the same link every time). */
+function LobbyAccessBox({ lobby, host, send, open }: { lobby: Lobby; host: boolean; send: (m: Record<string, any>) => void; open: (s: "access" | "keep") => void }) {
+  const k = lobby.origin?.kind ?? "games";
+  // a voice room's lobby: its own rule (the room, the server, invited). A DM's or party's lobby
+  // is its people's, always; a space's follows the space.
+  const ownRule = k === "voice_room" && (lobby.join_options?.length ?? 0) > 1;
+  return (
+    <div className="lobby-access">
+      <span className="lobby-group-head">Who can get in</span>
+      <span className="grow">{whoText(lobby)}</span>
+      {host && k === "games" && (
+        <button className="btn small secondary" onClick={() => open("access")}>
+          Change
+        </button>
+      )}
+      {host && ownRule && (
+        <select className="lobby-join" value={lobby.join} onChange={(e) => send({ op: "set_join", join: e.target.value })}>
+          {lobby.join_options!.map((j) => (
+            <option key={j} value={j}>
+              {joinText(j, lobby.origin)}
+            </option>
+          ))}
+        </select>
+      )}
+      {host && k !== "space" && (
+        <button className="btn small secondary" onClick={() => open("keep")} title="A place with the same link every time">
+          Keep it…
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** One game option with its short definition (the settings sheet, and options asked each time). */
+function OptionControl({ o, value, set }: { o: GameOption; value: any; set: (v: any) => void }) {
+  const same = (a: any, b: any) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+  let control: React.ReactNode;
+  if (o.type === "bool") control = <Toggle on={!!value} onChange={(v: boolean) => set(v)} />;
+  else if (o.type === "choice" && (o.choices?.length ?? 0) <= 4)
+    control = (
+      <div className="lb-seg">
+        {(o.choices ?? []).map((c) => (
+          <button key={c.label} type="button" className={same(c.value, value) ? "on" : ""} onClick={() => set(c.value)}>
+            {c.label}
+          </button>
+        ))}
+      </div>
+    );
+  else if (o.type === "choice")
+    control = (
+      <select value={JSON.stringify(value ?? null)} onChange={(e) => set(JSON.parse(e.target.value))}>
+        {(o.choices ?? []).map((c) => (
+          <option key={c.label} value={JSON.stringify(c.value ?? null)}>
+            {c.label}
+          </option>
+        ))}
+      </select>
+    );
+  else if (o.type === "number" || o.type === "int" || o.type === "integer")
+    control = <input type="number" value={value ?? ""} min={o.min} max={o.max} onChange={(e) => e.target.value !== "" && set(Number(e.target.value))} />;
+  else control = <input value={value ?? ""} maxLength={100} onChange={(e) => set(e.target.value)} />;
+  return (
+    <div className="setting-row" data-key={o.key}>
+      <div className="grow">
+        <div className="bold">{o.label}</div>
+        {o.help && <div className="muted small">{o.help}</div>}
+      </div>
+      {control}
+    </div>
+  );
+}
+
+/** The host's settings sheet: a preset at the top, the game's groups (each with a line about
+ *  it), then Llamble's own (spectators, voice, after each game). At most five options up front
+ *  in a group; the rest under More settings. Options that only matter after another choice
+ *  show once it's made. */
+function SettingsSheet({ lobby, info, send, close }: { lobby: Lobby; info?: GameInfo; send: (m: Record<string, any>) => void; close: () => void }) {
+  const inGame = lobby.options_in === "game";
+  const opts = inGame ? [] : (info?.options ?? []);
+  const groups = [...(info?.option_groups ?? [])];
+  if (opts.some((o) => !o.group || !groups.some((g) => g.id === o.group))) groups.push({ id: "", label: "The game" });
+  const sections: [string, string][] = [...groups.filter((g) => opts.some((o) => (o.group ?? "") === g.id || (!g.id && !groups.some((x) => x.id && x.id === o.group)))).map((g) => [g.id || "_game", g.label] as [string, string]), ["_llamble", "Llamble"]];
+  const [tab, setTab] = useState<string>(sections[0][0]);
+  const [more, setMore] = useState(false);
+  const presets = inGame ? [] : (info?.presets ?? []);
+  const preset = presets.find((p) => p.id === lobby.preset);
+  const shownIf = (o: GameOption) => !o.shown_if || Object.entries(o.shown_if).every(([k, v]) => (Array.isArray(v) ? v.some((x) => JSON.stringify(x) === JSON.stringify(lobby.options[k])) : JSON.stringify(v) === JSON.stringify(lobby.options[k])));
+  const inTab = opts.filter((o) => (tab === "_game" ? !o.group || !groups.some((g) => g.id && g.id === o.group) : o.group === tab) && shownIf(o));
+  const up = inTab.filter((o) => !o.advanced).slice(0, 5);
+  const rest = inTab.filter((o) => !up.includes(o));
+  const group = groups.find((g) => (g.id || "_game") === tab);
+  const changed = preset
+    ? opts.filter((o) => o.key in preset.values || o.default !== undefined).filter((o) => JSON.stringify(lobby.options[o.key] ?? null) !== JSON.stringify((o.key in preset.values ? preset.values[o.key] : o.default) ?? null)).map((o) => o.label)
+    : [];
+  const set = (key: string, value: any) => send({ op: "set_option", key, value });
+  return (
+    <div className="modal-backdrop game-modal" onMouseDown={(e) => e.target === e.currentTarget && close()}>
+      <div className="modal settings-sheet">
+        <h2>Lobby settings</h2>
+        {lobby.state === "playing" && <p className="muted small">A game is being played: changes count from the next one.</p>}
+        {presets.length > 0 && (
+          <div className="sheet-preset">
+            <div className="lobby-group-head">Preset</div>
+            <Seg value={lobby.preset ?? ""} options={presets.map((p) => [p.id, p.label] as [string, string])} onChange={(v) => send({ op: "set_preset", preset: v })} />
+            {preset?.help && <div className="muted small">{preset.help}</div>}
+          </div>
+        )}
+        {inGame && <p className="muted small">This game's own settings are set in the game's lobby (Open the game). Llamble's are here.</p>}
+        {sections.length > 1 && <Seg value={tab} options={sections} onChange={(v) => (setTab(v), setMore(false))} />}
+        {tab === "_llamble" ? (
+          <HostSettings lobby={lobby} info={info} send={send} noJoin />
+        ) : (
+          <div className="sheet-group">
+            {group?.help && <p className="muted small">{group.help}</p>}
+            {up.map((o) => (
+              <OptionControl key={o.key} o={o} value={lobby.options[o.key]} set={(v) => set(o.key, v)} />
+            ))}
+            {rest.length > 0 && (
+              <button className="btn link small" onClick={() => setMore(!more)}>
+                {more ? "Fewer settings" : `More settings (${rest.length})`}
+              </button>
+            )}
+            {more && rest.map((o) => <OptionControl key={o.key} o={o} value={lobby.options[o.key]} set={(v) => set(o.key, v)} />)}
+          </div>
+        )}
+        <div className="modal-foot">
+          {preset && <span className="muted small grow">Changed from {preset.label}: {changed.length ? changed.join(", ") : "nothing"}</span>}
+          <button className="btn" onClick={close}>
+            Done
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Who can get into your own lobby: invited people (they stay until they leave), or open, shown
+ *  in Open lobbies for this Llamble, sister Llambles or the network (as the admin allows). With
+ *  people and parties to invite. */
+function WhoCanJoinSheet({ lobby, close }: { lobby: Lobby; close: () => void }) {
+  const friends = useStore((s) => s.friends);
+  const users = useStore((s) => s.users);
+  const me = useStore((s) => s.me?.id);
+  const parties = useStore((s) => Object.values(s.channels).filter((c) => c.kind === "party"));
+  const [access, setAccess] = useState<"invited" | "open">(lobby.access === "open" ? "open" : "invited");
+  const [reach, setReach] = useState<Reach[]>(lobby.reach?.length ? lobby.reach : ["here"]);
+  const [allowed, setAllowed] = useState<Reach[]>(["here"]);
+  const [people, setPeople] = useState<Record<string, boolean>>({});
+  const [picked, setPicked] = useState<Record<string, boolean>>({});
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    loadPlaces(lobby.package).then((x) => x && setAllowed(x.reach_allowed));
+  }, [lobby.package]);
+  const list = Object.values(friends).filter((f) => f.state === "friend" && !lobby.members.some((m) => m.user === f.user.id));
+  const invited = (lobby.invited ?? []).map((u) => users[u]?.display_name || users[u]?.username || lobby.members.find((m) => m.user === u)?.name || "someone");
+  const save = async () => {
+    setBusy(true);
+    try {
+      const r = await call(lobby.package, { op: "set_access", access, ...(access === "open" ? { reach } : {}) });
+      if (!r.ok) return;
+      const ids = new Set(Object.keys(people).filter((k) => people[k]));
+      for (const c of parties.filter((c) => picked[c.id])) for (const u of c.recipients ?? []) if (u.id !== me) ids.add(u.id);
+      if (ids.size) {
+        await api("/api/games/invite", { body: { lobby: lobby.id, users: [...ids] } });
+        toast("Invited");
+      }
+      close();
+    } catch (e: any) {
+      toast(e.message, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="modal-backdrop game-modal" onMouseDown={(e) => e.target === e.currentTarget && close()}>
+      <div className="modal who-can-join">
+        <h2>Who can join</h2>
+        <p className="muted small">Who can get into this {gameName(lobby.package, lobby.game)} lobby?</p>
+        <label className="check-row">
+          <input type="radio" name="lobby-access" checked={access === "invited"} onChange={() => setAccess("invited")} />
+          <span>
+            <b>Invited people</b>
+            <div className="muted small">Only people and parties you invite. They stay until they leave.</div>
+          </span>
+        </label>
+        <label className="check-row">
+          <input type="radio" name="lobby-access" checked={access === "open"} onChange={() => setAccess("open")} />
+          <span>
+            <b>Open</b>
+            <div className="muted small">Shows in Open lobbies for:</div>
+          </span>
+        </label>
+        {access === "open" && (
+          <div className="reach-pick">
+            {(["here", "sisters", "network"] as Reach[]).map((r) => (
+              <label key={r} className="check-row" title={allowed.includes(r) ? "" : "Not allowed on this Llamble"}>
+                <input
+                  type="checkbox"
+                  disabled={!allowed.includes(r)}
+                  checked={reach.includes(r)}
+                  onChange={(e) => setReach(e.target.checked ? [...reach, r] : reach.filter((x) => x !== r))}
+                />{" "}
+                {REACH_NAMES[r]}
+              </label>
+            ))}
+          </div>
+        )}
+        <div className="lobby-group-head">People</div>
+        <div className="invite-pick">
+          {list.length === 0 && <div className="muted small">Everyone you know is already here.</div>}
+          {list.map((f) => (
+            <label key={f.user.id} className="perm-row">
+              <span className="grow">{f.user.display_name || f.user.username}</span>
+              <input type="checkbox" checked={!!people[f.user.id]} onChange={(e) => setPeople({ ...people, [f.user.id]: e.target.checked })} />
+            </label>
+          ))}
+        </div>
+        {parties.length > 0 && (
+          <>
+            <div className="lobby-group-head">Parties</div>
+            <div className="invite-pick">
+              {parties.map((c) => (
+                <label key={c.id} className="perm-row">
+                  <span className="grow">
+                    {c.name} <span className="muted small">(everyone in it)</span>
+                  </span>
+                  <input type="checkbox" checked={!!picked[c.id]} onChange={(e) => setPicked({ ...picked, [c.id]: e.target.checked })} />
+                </label>
+              ))}
+            </div>
+          </>
+        )}
+        {invited.length > 0 && <div className="muted small">Invited: {invited.join(", ")}</div>}
+        <div className="modal-foot">
+          <button className="btn secondary" onClick={close}>
+            Cancel
+          </button>
+          <button className="btn" disabled={busy || (access === "open" && !reach.length)} onClick={save}>
+            Save
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Keep the lobby: as a space in a server (its people and chat move in), or as a new server
+ *  (everyone in the lobby becomes a member; the lobby is its first space). It starts like the
+ *  lobby was: invited people make a private space or an invite-only server, an open lobby a
+ *  public space or an open server. The game still only runs while people are playing. */
+function KeepSheet({ lobby, gameName: gname, close }: { lobby: Lobby; gameName: string; close: () => void }) {
+  const guilds = useStore((s) => s.guilds);
+  const mine = Object.values(guilds).filter((g) => can(g.id, P.MANAGE_CHANNELS));
+  const open = lobby.access === "open";
+  const [as, setAs] = useState<"space" | "server">(mine.length ? "space" : "server");
+  const [guild, setGuild] = useState(mine[0]?.id ?? "");
+  const [access, setAccess] = useState<"private" | "public">(open ? "public" : "private");
+  const [name, setName] = useState(gname);
+  const [busy, setBusy] = useState(false);
+  const gName = guilds[guild]?.name ?? "the server";
+  const keep = async () => {
+    setBusy(true);
+    const r = await call(lobby.package, { op: "keep", as, name, ...(as === "space" ? { guild, access } : {}) });
+    setBusy(false);
+    if (r.ok) close();
+  };
+  return (
+    <div className="modal-backdrop game-modal" onMouseDown={(e) => e.target === e.currentTarget && close()}>
+      <div className="modal keep-sheet">
+        <h2>Keep this lobby</h2>
+        <p className="muted small">A kept lobby is a place to meet with the same link every time. The game still only runs while people are playing.</p>
+        <label>
+          Name
+          <input value={name} onChange={(e) => setName(e.target.value)} maxLength={100} />
+        </label>
+        <label className="check-row">
+          <input type="radio" name="keep-as" checked={as === "space"} disabled={!mine.length} onChange={() => setAs("space")} />
+          <span>
+            <b>As a space in a server</b>
+            <div className="muted small">{mine.length ? "Its people and chat move into the space." : "You can't add spaces in any of your servers."}</div>
+          </span>
+        </label>
+        {as === "space" && (
+          <div className="keep-space">
+            <label>
+              Server
+              <select value={guild} onChange={(e) => setGuild(e.target.value)}>
+                {mine.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="check-row">
+              <input type="radio" name="keep-access" checked={access === "private"} onChange={() => setAccess("private")} />
+              <span>
+                <b>Private space</b>
+                {!open && <span className="muted small"> · picked, since your lobby is invited people</span>}
+                <div className="muted small">the people in this lobby, plus anyone you choose</div>
+              </span>
+            </label>
+            <label className="check-row">
+              <input type="radio" name="keep-access" checked={access === "public"} onChange={() => setAccess("public")} />
+              <span>
+                <b>Public space</b>
+                {open && <span className="muted small"> · picked, since your lobby is open</span>}
+                <div className="muted small">everyone in {gName} (anyone, if the server is open)</div>
+              </span>
+            </label>
+          </div>
+        )}
+        <label className="check-row">
+          <input type="radio" name="keep-as" checked={as === "server"} onChange={() => setAs("server")} />
+          <span>
+            <b>As a new server</b>
+            <div className="muted small">Everyone in the lobby becomes a member, and the lobby is its first space.</div>
+          </span>
+        </label>
+        {as === "server" && (
+          <p className="muted small">
+            Starts like your lobby: {open ? "an open server with a public space (your lobby is open)" : "an invite-only server with a public space (your lobby is invited people)"}. Change either later in the server's settings.
+          </p>
+        )}
+        <div className="modal-foot">
+          <button className="btn secondary" onClick={close}>
+            Cancel
+          </button>
+          <button className="btn" disabled={busy || !name.trim() || (as === "space" && !guild)} onClick={keep}>
+            Keep it
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** The lobby's voice: Lobby, Team channels (during a match), Listen in (not playing), the extra
+ *  channels people make ("+ New voice channel", private ones by invite), and where your voice is
+ *  now with Hang up (you stay in the lobby with its chat). */
+function LobbyVoiceChannels({ lobby }: { lobby: Lobby }) {
+  const gv = useGameVoice();
+  const callId = useVoice((s) => s.channelId);
+  const callName = useStore((s) => (callId ? s.channels[callId]?.name || (s.channels[callId]?.kind === "dm" ? "a call" : "a call") : ""));
+  const [making, setMaking] = useState(false);
+  const [newName, setNewName] = useState("");
+  const [priv, setPriv] = useState(false);
+  const me = lobby.members.find((m) => m.user === lobby.you);
+  const chans: LobbyChannel[] = lobby.channels ?? [];
+  const playing = lobby.state === "playing";
+  const seated = playing && !!me && me.slot !== null && !me.spectator;
+  const inLobbyVoice = gv.wanted === lobby.id;
+  const mine = chans.find((c) => c.id === me?.channel);
+  const send = (m: Record<string, any>) => call(lobby.package, m);
+  const nameOf = (u: string) => lobby.members.find((m) => m.user === u)?.name ?? "someone";
+  const join = async (id: string | null) => {
+    const r = await send({ op: "voice_channel_join", id });
+    if (r.ok && !inLobbyVoice) setGameVoiceWanted(lobby.id);
+  };
+  const where = inLobbyVoice ? (mine ? mine.name : seated && lobby.voice?.in_game === "team" && lobby.settings.team_voice !== false ? "Team" : "Lobby") : callId ? callName || "a call" : null;
+  return (
+    <div className="lobby-voice-panel">
+      <div className="lobby-group-head">Voice</div>
+      <div className={"voice-chan" + (inLobbyVoice && !mine ? " here" : "")}>
+        <span className="grow">
+          Lobby {inLobbyVoice && !mine ? <span className="muted small">you're here</span> : null}
+        </span>
+        {inLobbyVoice && mine && (
+          <button className="btn small secondary" onClick={() => join(null)}>
+            Back to Lobby
+          </button>
+        )}
+      </div>
+      {lobby.voice?.in_game === "team" && lobby.settings.team_voice !== false && (
+        <div className="voice-chan muted">
+          <span className="grow">
+            Team channels <span className="small">(during a match)</span>
+          </span>
+        </div>
+      )}
+      {lobby.settings.spectators !== false && (
+        <div className="voice-chan muted">
+          <span className="grow">
+            Listen in <span className="small">(not playing)</span>
+          </span>
+        </div>
+      )}
+      {chans.map((c) => (
+        <div key={c.id} className={"voice-chan extra" + (c.id === me?.channel ? " here" : "")} data-channel={c.id}>
+          <span className="grow">
+            {c.name}{" "}
+            <span className="muted small">
+              {c.private ? "private · " : ""}
+              {c.in.length}
+              {c.in.length ? `: ${c.in.map(nameOf).join(", ")}` : ""}
+            </span>
+          </span>
+          {c.id !== me?.channel && c.may_join && !seated && (
+            <button className="btn small secondary" onClick={() => join(c.id)}>
+              Join
+            </button>
+          )}
+          {c.id === me?.channel && c.private && (
+            <select
+              className="voice-chan-invite"
+              value=""
+              onChange={(e) => e.target.value && send({ op: "voice_channel_invite", id: c.id, users: [e.target.value] }).then((r) => r.ok && toast("Invited"))}
+            >
+              <option value="">Invite…</option>
+              {lobby.members
+                .filter((m) => !m.bot && m.user !== lobby.you && !c.in.includes(m.user))
+                .map((m) => (
+                  <option key={m.user} value={m.user}>
+                    {m.name}
+                  </option>
+                ))}
+            </select>
+          )}
+          {c.by === lobby.you && (
+            <label className="check-row small">
+              <input type="checkbox" checked={c.private} onChange={(e) => send({ op: "voice_channel_private", id: c.id, on: e.target.checked })} /> Private
+            </label>
+          )}
+        </div>
+      ))}
+      {!seated &&
+        (making ? (
+          <form
+            className="voice-chan new"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const r = await send({ op: "voice_channel_new", name: newName, private: priv });
+              if (!r.ok) return;
+              setMaking(false);
+              setNewName("");
+              setPriv(false);
+              if (!inLobbyVoice) setGameVoiceWanted(lobby.id);
+            }}
+          >
+            <input autoFocus value={newName} onChange={(e) => setNewName(e.target.value)} placeholder={`${me?.name ?? "My"}'s channel`} maxLength={40} />
+            <label className="check-row small">
+              <input type="checkbox" checked={priv} onChange={(e) => setPriv(e.target.checked)} /> Private
+            </label>
+            <button className="btn small">Make it</button>
+            <button type="button" className="btn small secondary" onClick={() => setMaking(false)}>
+              Cancel
+            </button>
+          </form>
+        ) : (
+          <button className="btn link small" onClick={() => setMaking(true)}>
+            + New voice channel
+          </button>
+        ))}
+      {where && (
+        <div className="voice-bar">
+          <span className="grow">
+            Voice: <b>{where}</b>
+          </span>
+          <button className="btn small secondary" onClick={() => (inLobbyVoice ? setGameVoiceWanted(null) : leaveVoice())}>
+            Hang up
+          </button>
+        </div>
+      )}
+      <div className="muted small">Hang up and you stay in the lobby with chat.{callId && !inLobbyVoice ? " In a call already? You stay there, with Join lobby voice." : ""}</div>
+    </div>
+  );
+}
+
+/** A game space in a server: the same place every time. Coming in is like joining a voice room:
+ *  you're in its lobby (made when the first person comes in). */
+export function GameSpaceView({ channel }: { channel: Channel }) {
+  const pkgId = channel.app_id ?? "";
+  const p = useGames((s) => s.packages.find((x) => x.id === pkgId));
+  const lobby = useGames((s) => (s.lobby && s.lobby.origin?.kind === "space" && s.lobby.origin.channel === channel.id ? s.lobby : null));
+  const other = useGames((s) => (s.lobby && !(s.lobby.origin?.kind === "space" && s.lobby.origin.channel === channel.id) ? s.lobby : null));
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  // in a match somewhere else: going in would resign it, so it waits for Go in
+  const seatedElsewhere = !!other && other.state === "playing" && other.members.some((m) => m.user === other.you && m.slot !== null && !m.spectator);
+  const go = async () => {
+    setBusy(true);
+    const r = await enterSpace(pkgId, channel.id);
+    setBusy(false);
+    setErr(r.ok ? "" : r.message || "You can't come in here");
+  };
+  useEffect(() => {
+    if (!p) loadGames();
+  }, [pkgId]);
+  useEffect(() => {
+    if (p && !lobby && !seatedElsewhere && !channel.locked) go();
+  }, [p?.id, channel.id]);
+  if (!p) return <div className="games-page muted">{pkgId ? "Loading…" : "This space's game isn't here."}</div>;
+  return (
+    <div className="games-page game-space">
+      <h1>
+        🎮 {channel.name} <span className="muted small">{p.name}</span>
+      </h1>
+      {lobby ? (
+        <LobbySpace lobby={lobby} p={p} />
+      ) : (
+        <div className="lobby-note">
+          <span className="grow">
+            {channel.locked
+              ? "Staff locked this space for now."
+              : err || (seatedElsewhere ? `You're playing in another lobby. Going in here leaves that game.` : busy ? "Coming in…" : "The same place every time. Nothing runs until someone presses Start.")}
+          </span>
+          {!channel.locked && (
+            <button className="btn" disabled={busy} onClick={go}>
+              Go in
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -801,6 +1535,7 @@ function roomName(label: string, team: number | null | undefined, teamNames: (t:
   if (label === "dead") return team != null ? `Out (${teamNames(team)})` : "Out";
   if (label === "spectators") return "Spectators";
   if (label === "main") return "Call";
+  if (label === "extra") return "Voice channel";
   return "Lobby";
 }
 
@@ -926,7 +1661,7 @@ function GameVoice({ lobby }: { lobby: Lobby }) {
 }
 
 /** The host's lobby settings: privacy, rotation or a tournament, and how spectators watch. */
-function HostSettings({ lobby, info, send }: { lobby: Lobby; info?: GameInfo; send: (m: Record<string, any>) => void }) {
+function HostSettings({ lobby, info, send, noJoin }: { lobby: Lobby; info?: GameInfo; send: (m: Record<string, any>) => void; noJoin?: boolean }) {
   const [format, setFormat] = useState("single");
   const [seeding, setSeeding] = useState("join");
   const [bestOf, setBestOf] = useState(1);
@@ -941,7 +1676,7 @@ function HostSettings({ lobby, info, send }: { lobby: Lobby; info?: GameInfo; se
   };
   return (
     <div className="lobby-settings">
-      {lobby.join_options?.length ? (
+      {noJoin ? null : lobby.join_options?.length ? (
         <label>
           Who can join
           <select className="lobby-join" value={lobby.join} onChange={(e) => send({ op: "set_join", join: e.target.value })}>
@@ -1992,6 +2727,41 @@ export function GamesAdmin() {
           </div>
           {canToggle && <TRow on={a.enabled} onChange={(on) => put({ enabled: on })} label="Games" />}
           {canToggle && <TRow on={a.autojoin} onChange={(on) => put({ autojoin: on })} label="When a seat frees up, the next person in line joins automatically" />}
+          {canToggle && (
+            <div className="perm-row lobby-reach-admin">
+              <span className="grow">
+                Open lobbies can show to
+                <span className="muted small" style={{ display: "block" }}>
+                  Where someone may list a lobby they open. Kids' lobbies never go past this Llamble.
+                </span>
+              </span>
+              {(["here", "sisters", "network"] as Reach[]).map((r) => {
+                const cur: Reach[] = a.lobby_reach ?? ["here"];
+                return (
+                  <label key={r} className="check-row">
+                    <input type="checkbox" checked={cur.includes(r)} onChange={(e) => put({ lobby_reach: e.target.checked ? [...cur, r] : cur.filter((x) => x !== r) })} /> {REACH_NAMES[r]}
+                  </label>
+                );
+              })}
+            </div>
+          )}
+          {canToggle && (
+            <label className="perm-row">
+              <span className="grow">
+                Keep a game ready in a lobby for
+                <span className="muted small" style={{ display: "block" }}>
+                  A game that warms up early stops being kept ready when nobody presses Start for this long. It starts again with Start.
+                </span>
+              </span>
+              <select value={a.warm_minutes ?? 10} onChange={(e) => put({ warm_minutes: Number(e.target.value) })}>
+                {[...new Set([5, 10, 15, 30, 60, a.warm_minutes ?? 10])].sort((x, y) => x - y).map((m) => (
+                  <option key={m} value={m}>
+                    {m} minutes
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           {canToggle && (
             <>
               <label className="perm-row">

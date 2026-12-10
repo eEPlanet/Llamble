@@ -83,6 +83,13 @@ pub struct Channel {
     #[sqlx(default)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app_id: Option<String>,
+    /// game spaces: the game inside the package in `app_id`
+    #[sqlx(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub game: Option<String>,
+    /// member access: "public" (everyone in the server) or "private" (chosen people or roles)
+    #[sqlx(default)]
+    pub access: String,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -434,7 +441,7 @@ pub async fn load_member(pool: &SqlitePool, guild_id: &str, user_id: &str) -> sq
     })
 }
 
-pub const CHANNEL_COLS: &str = "c.id, c.guild_id, c.kind, c.name, c.topic, c.parent_id, c.position, c.created_at, c.retention_days, c.locked, c.style, c.app_id,
+pub const CHANNEL_COLS: &str = "c.id, c.guild_id, c.kind, c.name, c.topic, c.parent_id, c.position, c.created_at, c.retention_days, c.locked, c.style, c.app_id, c.game, c.access,
     (SELECT MAX(m.id) FROM messages m WHERE m.channel_id = c.id) AS last_message_id,
     (SELECT MAX(m.id) FROM messages m WHERE m.channel_id = c.id AND NOT EXISTS (SELECT 1 FROM voice_notes v WHERE v.message_id = m.id AND v.voicemail = 1)) AS last_alert_id";
 

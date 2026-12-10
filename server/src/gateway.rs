@@ -1,4 +1,4 @@
-use crate::api::guilds::guild_payload;
+use crate::api::guilds::guild_payload_for;
 use crate::api::messages::dm_payload;
 use crate::models::get_user;
 use crate::state::{auth_token, AuthUser, Shared};
@@ -36,7 +36,7 @@ async fn ready_payload(state: &Shared, auth: &AuthUser) -> anyhow::Result<Value>
         .await?;
     let mut guilds = vec![];
     for g in &gids {
-        if let Ok(p) = guild_payload(state, g).await {
+        if let Ok(p) = guild_payload_for(state, g, &auth.id).await {
             guilds.push(p);
         }
     }

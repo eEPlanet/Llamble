@@ -122,7 +122,7 @@ export interface Role {
   deny?: number;
 }
 
-export type ChannelKind = "text" | "voice" | "category" | "dm" | "party" | "watch" | "forum" | "stage" | "app";
+export type ChannelKind = "text" | "voice" | "category" | "dm" | "party" | "watch" | "forum" | "stage" | "app" | "game";
 
 export interface Channel {
   id: string;
@@ -146,8 +146,12 @@ export interface Channel {
   owner_id?: string | null;
   /** forum spaces: card colors as JSON {base, branch} ("" = defaults) */
   style?: string;
-  /** app spaces: the app they belong to */
+  /** app spaces: the app they belong to (game spaces: the game's package) */
   app_id?: string;
+  /** game spaces: which of the package's games */
+  game?: string | null;
+  /** who may come in: everyone in the server (public) or chosen people and roles (private) */
+  access?: "public" | "private";
 }
 
 export interface Member {
