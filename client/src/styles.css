@@ -2014,6 +2014,10 @@ table.standings td { padding: 3px 6px; border-top: 1px solid rgba(255,255,255,.0
 .game-native-status { color: #cfd6e4; font-size: 15px; }
 .game-frame.full .game-frame-bar { display: none; }
 .game-invite { position: fixed; right: 16px; bottom: 16px; z-index: 950; padding: 10px 14px; border-radius: 12px; background: var(--bg-1, #192233); box-shadow: 0 6px 24px rgba(0,0,0,.4); max-width: 420px; }
+/* alone in a voice room (alone.ts): above the other bottom-right bars, with full-size buttons for thumbs */
+.alone-bar { bottom: 76px; }
+.alone-bar .alone-where { display: block; font-size: 13px; }
+.alone-bar .btn { min-height: 44px; min-width: 64px; }
 .room-lobbies { display: flex; flex-direction: column; gap: 6px; margin: 8px auto; width: min(560px, calc(100% - 24px)); }
 .room-lobby { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-radius: 10px; background: var(--bg-1, #192233); }
 .play-game-wrap { position: relative; }

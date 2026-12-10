@@ -10,7 +10,8 @@ import { currentChannelId, homeOf, selectChannel, useStore } from "../store";
 import type { Channel } from "../types";
 import { sounds } from "../sounds";
 import { toast } from "../ui";
-import { canShareScreen, defaultShareQuality, flipCamera, participants, getRoom, startScreenShare, stopScreenShare, toggleCamera, restartMic, toggleMute, useVoice } from "../voice";
+import { stayAlone, useAlone } from "../alonewatch";
+import { canShareScreen, defaultShareQuality, flipCamera, leaveVoice, participants, getRoom, startScreenShare, stopScreenShare, toggleCamera, restartMic, toggleMute, useVoice } from "../voice";
 import { androidSend, isAndroidApp } from "../android";
 import { openModal } from "../ui";
 import { Track } from "livekit-client";
@@ -37,6 +38,7 @@ export function CallScreens() {
       {!incoming && <MissedCall />}
       {!incoming && !callId && <KeepPartyPrompt />}
       <MicStoppedBar />
+      <AloneBar />
     </>
   );
 }
@@ -51,6 +53,28 @@ function MicStoppedBar() {
       <span className="grow">Your mic stopped</span>
       <button className="btn small" onClick={() => restartMic()}>
         Turn it back on
+      </button>
+    </div>
+  );
+}
+
+/** Alone in a server's voice room for a few minutes (alone.ts): stays until Stay or Leave. */
+function AloneBar() {
+  const room = useAlone((s) => (s.show ? s.room : null));
+  const name = useStore((s) => (room ? s.channels[room]?.name : undefined));
+  if (!room) return null;
+  return (
+    <div className="game-invite alone-bar" role="alert">
+      <Icon name="mic" size={20} />
+      <span className="grow">
+        You're the only one here
+        <span className="muted alone-where">{name ? `Still in ${name}` : "Still in the voice room"}</span>
+      </span>
+      <button className="btn" onClick={stayAlone}>
+        Stay
+      </button>
+      <button className="btn red" onClick={() => leaveVoice()}>
+        Leave
       </button>
     </div>
   );
