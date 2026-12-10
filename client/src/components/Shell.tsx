@@ -1,3 +1,4 @@
+import { SpaceTypeView } from "./SpaceTypes";
 import { AppPlacePicker, AppRail, AppSpaceView, AppsPage, AppView } from "./Apps";
 import { appOf, isAppView, openStartupLink } from "../apps";
 import { RecordingBar } from "./RecordingBar";
@@ -187,6 +188,8 @@ export function Shell() {
               <AppSpaceView key={channel.id} channel={channel} />
             ) : channel.kind === "game" ? (
               <GameSpaceView key={channel.id} channel={channel} />
+            ) : channel.kind === "space_type" ? (
+              <SpaceTypeView key={channel.id} channel={channel} />
             ) : (
               <ChatView key={channel.id} channel={channel} />
             )

@@ -1,4 +1,5 @@
 import { AppDevices, AppsAdmin, MyAppData } from "./Apps";
+import { ServerSpaceTypes, SpaceTypesAdmin } from "./SpaceTypes";
 import { WhatsRunning } from "./Running";
 import { canReplay, setReplayPrefs, useReplay, type ReplayPrefs } from "../replay";
 import { startTutorial, useTour } from "../tutorial";
@@ -159,6 +160,7 @@ export function ServerSettings({ guildId, tab: initial }: { guildId: string; tab
         { id: "bans", label: "Bans", hidden: !can(guildId, P.BAN) },
         { id: "bot", label: "AI Bot", hidden: !can(guildId, P.MANAGE_GUILD) },
         { id: "games", label: "Games", hidden: !can(guildId, P.MANAGE_GUILD) },
+        { id: "spacetypes", label: "Space types", hidden: !can(guildId, P.MANAGE_CHANNELS) },
         { id: "delete", label: "Delete Server", hidden: !isOwner && !me.is_admin, danger: true },
       ]}
     >
@@ -170,6 +172,7 @@ export function ServerSettings({ guildId, tab: initial }: { guildId: string; tab
       {tab === "bans" && <Bans guildId={guildId} />}
       {tab === "bot" && <BotSettings guildId={guildId} />}
       {tab === "games" && <ServerGameHosting guildId={guildId} />}
+      {tab === "spacetypes" && <ServerSpaceTypes guildId={guildId} />}
       {tab === "delete" && (
         <div>
           <h2>Delete '{guild.name}'</h2>
@@ -671,6 +674,7 @@ export function UserSettings({ tab: initial }: { tab?: string }) {
         { id: "aimodel", label: "AI Model", hidden: me.instance_role !== "master" },
         { id: "gamesadmin", label: "Games on this Llamble", hidden: !me.is_admin && !gamesManager },
         { id: "appsadmin", label: "Apps on this Llamble", hidden: !me.is_admin && !gamesManager },
+        { id: "spacetypesadmin", label: "Space types on this Llamble", hidden: !me.is_admin && !gamesManager },
         { id: "running", label: "What's running", hidden: !me.is_admin && !gamesManager },
         { id: "remote", label: "Remote Access", hidden: me.instance_role !== "master" },
         { id: "end-section", label: "", section: true },
@@ -695,6 +699,7 @@ export function UserSettings({ tab: initial }: { tab?: string }) {
       {tab === "sessions" && <Sessions />}
       {tab === "appdata" && <MyAppData />}
       {tab === "appsadmin" && <AppsAdmin />}
+      {tab === "spacetypesadmin" && <SpaceTypesAdmin />}
       {tab === "running" && <WhatsRunning />}
       {tab === "admin" && <Admin />}
       {tab === "demo" && <DemoAccount />}

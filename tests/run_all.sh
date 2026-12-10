@@ -74,6 +74,7 @@ run updates LLAMBLE_GAME_UPDATE_SOFT_S=0 LLAMBLE_GAME_UPDATE_TICK_MS=300 LLAMBLE
 run speech LLAMBLE_MING_BIN=$T/fake_ming.py FAKE_MING_RTF_FILE=/tmp/fake_ming_rtf FAKE_MING_LOG=/tmp/fake_ming.log FAKE_MING_NO_GPU=1 LLAMBLE_TTS_RECOVER_MS=4000 LLAMBLE_HF_ENDPOINT=http://127.0.0.1:8097 LLAMBLE_VOICE_MODELS_URL=http://127.0.0.1:8094 LLAMBLE_TTS_BIN=$T/fake_tts.py LLAMBLE_STORE_URL=http://127.0.0.1:8188 LLAMBLE_TTS_DAY_MS=6000 LLAMBLE_TTS_EXPIRE_POLL_MS=200 -- speech_test.py http://127.0.0.1:8099
 run apps LLAMBLE_STORE_URL=http://127.0.0.1:8188 LLAMBLE_APP_PLACES_TICK_MS=500 -- apps_test.py http://127.0.0.1:8099
 run apps_idle LLAMBLE_STORE_URL=http://127.0.0.1:8188 LLAMBLE_APP_IDLE_S=2 LLAMBLE_APP_IDLE_TICK_MS=300 LLAMBLE_APP_HERE_MS=1500 -- apps_idle_test.py http://127.0.0.1:8099
+run space_types LLAMBLE_STORE_URL=http://127.0.0.1:8188 -- space_types_test.py http://127.0.0.1:8099
 run stage "${LK[@]}" -- stage_test.py http://127.0.0.1:8099
 run alarms -- alarms_test.py http://127.0.0.1:8099
 NEWS_KEY=$(python3 -c "import base64;from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey as K;from cryptography.hazmat.primitives import serialization as s;print(base64.b64encode(K.from_private_bytes(bytes(range(32))).public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw)).decode())")

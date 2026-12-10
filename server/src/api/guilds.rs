@@ -340,7 +340,7 @@ pub fn clean_channel_name(kind: &str, name: &str) -> String {
 
 pub async fn create_channel(State(state): State<Shared>, auth: AuthUser, Path(gid): Path<String>, Json(req): Json<CreateChannel>) -> ApiResult<Json<Channel>> {
     require_guild(&state.db, &gid, &auth.id, perms::MANAGE_CHANNELS).await?;
-    if !["text", "voice", "category", "watch", "forum", "stage", "app", "game"].contains(&req.kind.as_str()) {
+    if !["text", "voice", "category", "watch", "forum", "stage", "app", "game", "space_type"].contains(&req.kind.as_str()) {
         return Err(AppError::bad("kind must be text, voice, watch, forum, stage, app, game or category"));
     }
     // a game space: an installed game (the same place every time for it)
@@ -366,6 +366,11 @@ pub async fn create_channel(State(state): State<Shared>, auth: AuthUser, Path(gi
         Some(app)
     } else if req.kind == "game" {
         req.app_id.clone()
+    } else if req.kind == "space_type" {
+        // a space type from the store (spaces.rs): added to this server first
+        let id = req.app_id.clone().unwrap_or_default();
+        crate::spaces::check_new_space(&state, &gid, &id).await?;
+        Some(id)
     } else {
         None
     };

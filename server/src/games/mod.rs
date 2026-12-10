@@ -444,7 +444,7 @@ pub async fn install_bytes(state: &Shared, by: &str, body: &[u8]) -> ApiResult<V
         let (st, pkg) = (state.clone(), id.clone());
         tokio::spawn(async move { crate::tts::warm::package_changed(&st, &pkg).await });
     }
-    Ok(json!({ "id": id, "version": version, "name": m["name"], "publisher": publisher, "addon_for": if licenses::is_addon(&m) { m["for"].clone() } else { Value::Null } }))
+    Ok(json!({ "id": id, "version": version, "name": m["name"], "publisher": publisher, "addon_for": if licenses::is_addon(&m) { m["for"].clone() } else { Value::Null }, "kind": if crate::spaces::is_space(&m) { "space" } else { "game" } }))
 }
 
 /// Instance staff remove a package. Lobbies already playing it keep their files until they close.
@@ -452,19 +452,25 @@ pub async fn uninstall(State(state): State<Shared>, auth: AuthUser, Path(id): Pa
     if !manager(&state, &auth) {
         return Err(AppError::forbidden());
     }
-    let versions: Vec<String> = sqlx::query_scalar("SELECT version FROM game_packages WHERE id = ?").bind(&id).fetch_all(&state.db).await?;
-    sqlx::query("DELETE FROM game_packages WHERE id = ?").bind(&id).execute(&state.db).await?;
-    updates::forget(&state, &id).await;
-    lobby::close_package(&state, &id).await;
-    rt::stop_package(&id);
-    MANIFESTS.clear();
-    crate::tts::warm::package_removed(&id).await;
-    for v in versions {
-        referee::stop(&id, &v);
-        let _ = tokio::fs::remove_dir_all(package_dir(&state, &id, &v)).await;
-    }
-    announce(&state).await;
+    remove_package(&state, &id).await?;
     Ok(Json(json!({ "ok": true })))
+}
+
+/// Take a package (a game, an add-on, a space type) off this Llamble: every version's files.
+pub async fn remove_package(state: &Shared, id: &str) -> ApiResult<()> {
+    let versions: Vec<String> = sqlx::query_scalar("SELECT version FROM game_packages WHERE id = ?").bind(id).fetch_all(&state.db).await?;
+    sqlx::query("DELETE FROM game_packages WHERE id = ?").bind(id).execute(&state.db).await?;
+    updates::forget(state, id).await;
+    lobby::close_package(state, id).await;
+    rt::stop_package(id);
+    MANIFESTS.clear();
+    crate::tts::warm::package_removed(id).await;
+    for v in versions {
+        referee::stop(id, &v);
+        let _ = tokio::fs::remove_dir_all(package_dir(state, id, &v)).await;
+    }
+    announce(state).await;
+    Ok(())
 }
 
 pub async fn announce(state: &Shared) {
@@ -492,8 +498,8 @@ pub async fn list(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json
     let hmode = state.s().games_hosting;
     for (id, version, publisher) in rows {
         let Some(m) = manifest_of(&state, &id, &version).await else { continue };
-        // add-ons show inside their base game
-        if licenses::is_addon(&m) {
+        // add-ons show inside their base game; a space type is never a game (spaces.rs)
+        if licenses::is_addon(&m) || crate::spaces::is_space(&m) {
             continue;
         }
         let games: Vec<Value> = m["games"]
@@ -564,6 +570,13 @@ fn sign(state: &Shared, payload: &str) -> String {
     B64.encode(mac.finalize().into_bytes())
 }
 
+/// A signed address token for one person, package version and platform's files, 12 hours
+/// (see `play_url` and `serve`).
+pub fn play_token(state: &Shared, uid: &str, id: &str, version: &str, platform: &str) -> String {
+    let payload = format!("{}|{}|{}|{}|{}", uid, id, version, now_ms() + 12 * 3600 * 1000, platform);
+    format!("{}.{}", B64.encode(payload.as_bytes()), sign(state, &payload))
+}
+
 #[derive(Deserialize, Default)]
 pub struct PlayQ {
     /// web (the default) | windows-x64 | macos | linux-x64
@@ -591,6 +604,10 @@ pub async fn play_url(State(state): State<Shared>, auth: AuthUser, Path(id): Pat
         Some(x) => x,
         None => active(&state, &id).await.ok_or_else(AppError::not_found)?,
     };
+    // a space type opens as a space in a server, never as a game
+    if crate::spaces::is_space(&m) {
+        return Err(AppError::bad("This opens as a space in a server"));
+    }
     let platform = q.platform.unwrap_or_else(|| "web".into());
     if !CLIENT_PLATFORMS.contains(&platform.as_str()) {
         return Err(AppError::bad("Unknown platform"));
@@ -602,8 +619,7 @@ pub async fn play_url(State(state): State<Shared>, auth: AuthUser, Path(id): Pat
         // installed before Llamble kept the signed manifest: add it again from the store
         return Err(AppError::bad("This game has no build for this computer"));
     }
-    let payload = format!("{}|{}|{}|{}|{}", auth.id, id, version, now_ms() + 12 * 3600 * 1000, platform);
-    let token = format!("{}.{}", B64.encode(payload.as_bytes()), sign(&state, &payload));
+    let token = play_token(&state, &auth.id, &id, &version, &platform);
     let build = build_tag(&state, &id).await;
     Ok(Json(json!({ "url": format!("/games/play/{token}/{entry}"), "base": format!("/games/play/{token}/"), "entry": entry, "version": version, "platform": platform, "build": build })))
 }

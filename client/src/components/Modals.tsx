@@ -1,3 +1,4 @@
+import { useSpaceTypes } from "../spacetypes";
 import { AddAppSpace, useSpaceApps } from "./Apps";
 import { bannerCss, useProfile } from "./Profile";
 import { useShallow } from "zustand/react/shallow";
@@ -258,7 +259,12 @@ function SpaceAccessPick({ guildId, v, set }: { guildId: string; v: SpaceAccess;
 }
 
 function CreateChannel({ guildId, parentId, kind: initialKind }: { guildId: string; parentId: string | null; kind?: "text" | "voice" | "category" }) {
-  const [kind, setKind] = useState<"text" | "voice" | "watch" | "forum" | "stage" | "app" | "game" | "category">(initialKind || "text");
+  const [kind, setKind] = useState<"text" | "voice" | "watch" | "forum" | "stage" | "app" | "game" | "space_type" | "category">(initialKind || "text");
+  // space types added to this server (spacetypes.ts); one that's one per server leaves when it's used
+  const [stypes] = useSpaceTypes(guildId);
+  const spaceTypes = (stypes?.types ?? []).filter((t) => t.server?.state === "approved" && !(t.one_per_server && t.server.spaces > 0));
+  const [stId, setStId] = useState("");
+  const pickedSt = spaceTypes.find((t) => t.id === stId) ?? spaceTypes[0];
   const spaceApps = useSpaceApps();
   const [appId, setAppId] = useState("");
   // game spaces: a game installed here (the same place every time)
@@ -278,12 +284,12 @@ function CreateChannel({ guildId, parentId, kind: initialKind }: { guildId: stri
     const ch = await api(`/api/guilds/${guildId}/channels`, {
       body: {
         name, kind, parent_id: kind === "category" ? null : parentId,
-        app_id: kind === "app" ? appId || spaceApps[0]?.id : kind === "game" ? gpkg : undefined,
+        app_id: kind === "app" ? appId || spaceApps[0]?.id : kind === "game" ? gpkg : kind === "space_type" ? pickedSt?.id : undefined,
         ...(kind === "game" ? { game: ggame } : {}),
         ...(kind !== "category" ? { access: acc.access, members: acc.members, roles: acc.roles } : {}),
       },
     });
-    if (ch.kind === "text" || ch.kind === "forum" || ch.kind === "stage" || ch.kind === "app" || ch.kind === "game") selectChannel(guildId, ch.id);
+    if (ch.kind === "text" || ch.kind === "forum" || ch.kind === "stage" || ch.kind === "app" || ch.kind === "game" || ch.kind === "space_type") selectChannel(guildId, ch.id);
   });
   return (
     <form className="modal" onSubmit={run}>
@@ -311,6 +317,23 @@ function CreateChannel({ guildId, parentId, kind: initialKind }: { guildId: stri
               </div>
             </label>
           )}
+          {spaceTypes.length > 0 && (
+            <label className={"kind-opt" + (kind === "space_type" ? " on" : "")}>
+              <input
+                type="radio"
+                checked={kind === "space_type"}
+                onChange={() => {
+                  pickKind("space_type");
+                  if (!name) setName(pickedSt?.space_name || "");
+                }}
+              />
+              <span className="kind-emoji">🏘️</span>
+              <div>
+                <b>{spaceTypes.length === 1 ? spaceTypes[0].space_name : "Add-on space"}</b>
+                <div className="muted small">{spaceTypes.length === 1 ? spaceTypes[0].blurb || "An add-on from the store" : "A space type added to this server from the store"}</div>
+              </div>
+            </label>
+          )}
           {spaceApps.length > 0 && (
             <label className={"kind-opt" + (kind === "app" ? " on" : "")}>
               <input type="radio" checked={kind === "app"} onChange={() => pickKind("app")} />
@@ -330,6 +353,18 @@ function CreateChannel({ guildId, parentId, kind: initialKind }: { guildId: stri
             {spaceApps.map((a) => (
               <option key={a.id} value={a.id}>
                 {a.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {kind === "space_type" && spaceTypes.length > 1 && (
+        <label>
+          Space type
+          <select value={pickedSt?.id || ""} onChange={(e) => setStId(e.target.value)}>
+            {spaceTypes.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.space_name}
               </option>
             ))}
           </select>

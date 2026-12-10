@@ -174,7 +174,7 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/api/public-key":
             return self.reply({"alg": "ed25519", "key": PUB})
         if u.path == "/api/catalog":
-            return self.reply({"items": [{"slug": s, "kind": "game", "title": p["title"], "package": p["package"], "version": p["version"],
+            return self.reply({"items": [{"slug": s, "kind": p.get("kind", "game"), "title": p["title"], "package": p["package"], "version": p["version"],
                                           "free": p["free"], "price_cents": 0 if p["free"] else 999, "min_seats": p["min_seats"], "seats": p["seats"]} for s, p in products.items()]})
         if u.path == "/link":
             # (the real store asks the person to sign in and press Link first) the instance's

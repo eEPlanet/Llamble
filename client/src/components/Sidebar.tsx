@@ -75,6 +75,7 @@ function GuildHeader({ guildId }: { guildId: string }) {
 export function spaceEmoji(kind: string): string {
   if (kind === "app") return "🧩";
   if (kind === "game") return "🎮";
+  if (kind === "space_type") return "🏘️";
   return kind === "voice" ? "🔊" : kind === "watch" ? "🍿" : kind === "forum" ? "🗂️" : kind === "stage" ? "🎙️" : "💬";
 }
 
@@ -87,6 +88,7 @@ const TYPE_GROUPS: { kind: Channel["kind"]; label: string }[] = [
   { kind: "forum", label: "Forums" },
   { kind: "app", label: "Apps" },
   { kind: "game", label: "Games" },
+  { kind: "space_type", label: "More" },
 ];
 
 /** What's being dragged in the space list (a space, or a group to reorder). */
@@ -377,7 +379,7 @@ function ChannelRow({ ch }: { ch: Channel }) {
         draggable={manage}
         onDragStart={() => (dragging = { id: ch.id, group: false })}
         onDragEnd={() => (dragging = null)}
-        title={ch.kind === "text" ? "Chat space" : ch.kind === "voice" ? "Voice & Video space" : ch.kind === "watch" ? "Watch Party space" : ch.kind === "forum" ? "Forum space" : ch.kind === "stage" ? "Show space" : ch.kind === "app" ? "App space" : ch.kind === "game" ? "Game space" : undefined}
+        title={ch.kind === "text" ? "Chat space" : ch.kind === "voice" ? "Voice & Video space" : ch.kind === "watch" ? "Watch Party space" : ch.kind === "forum" ? "Forum space" : ch.kind === "stage" ? "Show space" : ch.kind === "app" ? "App space" : ch.kind === "game" ? "Game space" : ch.kind === "space_type" ? "Add-on space" : undefined}
       >
         <span className="channel-icon channel-emoji-icon">{spaceEmoji(ch.kind)}</span>
         <span className="ellipsis">{ch.name}</span>
