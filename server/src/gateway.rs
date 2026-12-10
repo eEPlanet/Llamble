@@ -479,6 +479,8 @@ async fn session(state: Shared, auth: AuthUser, sock: WebSocket, quiet: bool, pe
                             Some("game_host_direct") => crate::games::hostlink::direct(&state, &auth.id, conn_id, &v),
                             Some("game_link_lost") => crate::games::hostlink::link_lost(&state, &auth.id, &v),
                             Some("game_coord") => crate::games::hostlink::coord(&state, &auth.id, &v),
+                            // a space type's people (town.rs): opened it, moved, closed it
+                            Some("town") => crate::town::from_app(&state, &auth, conn_id, &v).await,
                             Some("job_chunk") | Some("job_tools") | Some("job_done") | Some("job_error") => crate::bot::job_event(&state, conn_id, &v),
                             _ => {}
                         }
@@ -518,6 +520,7 @@ async fn session(state: Shared, auth: AuthUser, sock: WebSocket, quiet: bool, pe
 
     crate::bot::worker_gone(&state, conn_id);
     crate::games::hostlink::gone(conn_id);
+    crate::town::leave(&state, &auth.id, conn_id);
     set_viewing(&state, conn_id, &auth.id, None).await;
     let was_shown = state.hub.shown(&auth.id);
     let last = state.hub.unregister(&auth.id, conn_id);

@@ -467,6 +467,7 @@ pub async fn delete_channel(State(state): State<Shared>, auth: AuthUser, Path(ci
     require_guild(&state.db, &gid, &auth.id, perms::MANAGE_CHANNELS).await?;
     sqlx::query("UPDATE channels SET parent_id = NULL WHERE parent_id = ?").bind(&cid).execute(&state.db).await?;
     sqlx::query("DELETE FROM channels WHERE id = ?").bind(&cid).execute(&state.db).await?;
+    crate::town::space_deleted(&state, &cid).await;
     state.emit_guild(&gid, "CHANNEL_DELETE", &json!({ "id": cid, "guild_id": gid })).await;
     Ok(Json(json!({ "ok": true })))
 }

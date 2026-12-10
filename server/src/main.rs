@@ -20,6 +20,7 @@ mod remote;
 mod settings;
 mod shows;
 mod spaces;
+mod town;
 mod soundboard;
 mod state;
 mod voice_server;
@@ -109,6 +110,7 @@ async fn main() -> anyhow::Result<()> {
     games::init(&state).await;
     apps::init(&state).await;
     spaces::init(&state).await;
+    town::init(&state).await;
     // once: give servers made before role presets existed the standard roles
     let done: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'presets_v1'").fetch_optional(&state.db).await?;
     if done.is_none() {

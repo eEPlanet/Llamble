@@ -13,7 +13,7 @@
 //!     space runs the space type's web build in the space view.
 //! Taking a space type off a server (or off this Llamble) never deletes anything in the
 //! server: its space stays and says what it needs. What a space type shows live (the town's
-//! spaces, people, voice areas) comes with its own protocol, not here.
+//! spaces, people, voice areas) is in town.rs.
 
 use crate::error::ApiResult;
 use crate::error::{now_ms, AppError};
@@ -95,6 +95,16 @@ fn brief(id: &str, version: &str, m: &Value) -> Value {
         "admin_only_install": sp["admin_only_install"].as_bool().unwrap_or(false),
         "free": games::is_free(m), "web": m["client"]["web"].is_string(),
     })
+}
+
+/// The (signed) manifest of the space type a space is of, while it's added to that server.
+pub async fn manifest_of(state: &Shared, cid: &str) -> Option<Value> {
+    let (id, gid): (Option<String>, Option<String>) = sqlx::query_as("SELECT app_id, guild_id FROM channels WHERE id = ? AND kind = 'space_type'").bind(cid).fetch_optional(&state.db).await.ok().flatten()?;
+    let (id, gid) = (id?, gid?);
+    if install_state(state, &id, &gid).await.as_deref() != Some("approved") {
+        return None;
+    }
+    one(state, &id).await.map(|(_, m)| m)
 }
 
 /// Who may ask for (or take off) a space type on a server: the people who run it. A space
@@ -295,6 +305,11 @@ pub async fn open(State(state): State<Shared>, auth: AuthUser, Path(cid): Path<S
     v["url"] = json!(format!("/games/play/{token}/{entry}"));
     v["guild"] = json!(gid);
     v["space"] = json!(cid);
+    // what it shows live (town.rs): its buildings and this space's switches
+    v["buildings"] = m["space"]["buildings"].clone();
+    v["settings"] = crate::town::settings(&state, &cid, &m).await;
+    v["capacity"] = m["space"]["capacity"].clone();
+    v["can_manage"] = json!(perms::require_guild(&state.db, &gid, &auth.id, perms::MANAGE_CHANNELS).await.is_ok());
     Ok(Json(v))
 }
 

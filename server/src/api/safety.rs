@@ -95,6 +95,7 @@ pub async fn block(State(state): State<Shared>, auth: AuthUser, Path(uid): Path<
     sqlx::query("INSERT OR IGNORE INTO blocks (user_id, blocked_id, created_at) VALUES (?,?,?)").bind(&auth.id).bind(&uid).bind(now_ms()).execute(&state.db).await?;
     // a block ends any friendship or pending request between you
     let _ = crate::api::social::remove_friend(State(state.clone()), auth.clone(), Path(uid.clone())).await;
+    crate::town::blocked(&state, &auth.id, &uid);
     tell_blocks(&state, &auth.id).await;
     Ok(Json(json!({ "ok": true })))
 }

@@ -1,12 +1,14 @@
 // Space types (spacetypes.ts): a space of one in a server (its web build in the space view),
 // Server Settings → Space types (ask to add one, take it off), and Space types on this Llamble
 // for the people who manage add-ons (add from the store, approve requests, remove).
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, session } from "../api";
 import { onEvent, useStore } from "../store";
 import type { Channel } from "../types";
 import { seatsText, useSpaceTypes, type SpaceType } from "../spacetypes";
 import { openModal, toast } from "../ui";
+import { openTown, TOWN_PROTOCOL } from "../town";
+import { Toggle } from "./common";
 
 function useBusy() {
   const [busy, setBusy] = useState(false);
@@ -49,7 +51,7 @@ export function SpaceTypeView({ channel }: { channel: Channel }) {
     // the same context the space type's own test page gives it (kind_flag: "town_square": true)
     const ctx = { space: d.space, guild: d.guild, kind: d.kind, protocol: d.protocol, [d.kind]: true };
     const src = `${session.server}${d.url}?llamble=${encodeURIComponent(JSON.stringify(ctx))}&b=${encodeURIComponent(d.version)}`;
-    return <iframe key={src} className="app-frame space-type-frame" src={src} sandbox="allow-scripts" allow="autoplay; fullscreen; gamepad" title={d.space_name || channel.name} />;
+    return <SpaceFrame key={src} src={src} d={d} title={d.space_name || channel.name} />;
   }
   const guild = channel.guild_id!;
   return (
@@ -87,6 +89,79 @@ export function SpaceTypeView({ channel }: { channel: Channel }) {
   );
 }
 
+/** The frame, and for a space type that shows the server live (a town), its link to Llamble
+ *  (town.ts): only messages from this frame are taken, as JSON strings, like a game's. */
+function SpaceFrame({ src, d, title }: { src: string; d: any; title: string }) {
+  const ref = useRef<HTMLIFrameElement>(null);
+  useEffect(() => {
+    if (d.protocol !== TOWN_PROTOCOL) return;
+    const link = openTown(
+      { space: d.space, guild: d.guild, version: d.version, capacity: d.capacity, can_manage: d.can_manage, settings: d.settings },
+      (m) => ref.current?.contentWindow?.postMessage(JSON.stringify(m), "*"),
+      () => ref.current,
+    );
+    const onMsg = (e: MessageEvent) => {
+      if (!ref.current || e.source !== ref.current.contentWindow || typeof e.data !== "string" || e.data.length > 20000) return;
+      try {
+        link.receive(JSON.parse(e.data));
+      } catch {
+        /* not ours */
+      }
+    };
+    window.addEventListener("message", onMsg);
+    return () => {
+      window.removeEventListener("message", onMsg);
+      link.close();
+    };
+  }, [src]);
+  return <iframe ref={ref} className="app-frame space-type-frame" src={src} sandbox="allow-scripts" allow="autoplay; fullscreen; gamepad" title={title} />;
+}
+
+/** Server Settings → Space types: what one space of a space type shows. Its buildings are the
+ *  space type's own (each shows a kind of space); any of the server's spaces can be left out. */
+function SpaceSwitches({ channel }: { channel: Channel }) {
+  const [d, setD] = useState<any>(null);
+  const { busy, run } = useBusy();
+  const chans = useStore((s) => s.channels);
+  useEffect(() => {
+    const load = () => api(`/api/channels/${channel.id}/space-type`).then(setD).catch(() => setD(null));
+    load();
+    return onEvent((t, e) => (t === "SPACE_SETTINGS_UPDATE" && e.channel === channel.id ? setD((was: any) => (was ? { ...was, settings: { buildings: e.buildings, hidden: e.hidden } } : was)) : t === "SPACE_TYPES_UPDATE" && load()));
+  }, [channel.id]);
+  if (!d?.ok || !Array.isArray(d.buildings) || !d.buildings.length) return null;
+  const st = d.settings || { buildings: {}, hidden: [] };
+  const save = (body: any) => run(() => api(`/api/channels/${channel.id}/space-type/settings`, { method: "PUT", body }));
+  const shown = new Set<string>(d.buildings.flatMap((b: any) => b.shows || []));
+  const spaces = Object.values(chans)
+    .filter((c) => c.guild_id === channel.guild_id && shown.has(c.kind))
+    .sort((a, b) => a.position - b.position);
+  return (
+    <div className="space-switches">
+      <h3>What {channel.name} shows</h3>
+      <p className="muted small">Each building shows one kind of space. Switch a building off to leave that kind out, or hide single spaces below. Changes show right away for everyone in it. Nothing in the server is changed.</p>
+      {d.buildings.map((b: any) => (
+        <label key={b.id} className="member-trow">
+          <span className="grow">
+            <b>{b.name}</b>
+          </span>
+          <Toggle on={st.buildings[b.id] !== false} disabled={busy || !d.can_manage} onChange={(on) => save({ buildings: { [b.id]: on } })} />
+        </label>
+      ))}
+      {!!spaces.length && <h4>Spaces in it</h4>}
+      {spaces.map((c) => (
+        <label key={c.id} className="member-trow">
+          <span className="grow">{c.name}</span>
+          <Toggle
+            on={!st.hidden.includes(c.id)}
+            disabled={busy || !d.can_manage}
+            onChange={(on) => save({ hidden: on ? st.hidden.filter((h: string) => h !== c.id) : [...st.hidden, c.id] })}
+          />
+        </label>
+      ))}
+    </div>
+  );
+}
+
 function stateChip(t: SpaceType) {
   const s = t.server?.state;
   if (s === "approved") return <span className="role-chip has">Added</span>;
@@ -99,6 +174,8 @@ function stateChip(t: SpaceType) {
 export function ServerSpaceTypes({ guildId }: { guildId: string }) {
   const [d, load] = useSpaceTypes(guildId);
   const { busy, run } = useBusy();
+  const chans = useStore((s) => s.channels);
+  const mine = Object.values(chans).filter((c) => c.guild_id === guildId && c.kind === "space_type");
   if (!d) return <p className="muted">Loading…</p>;
   return (
     <div>
@@ -150,6 +227,9 @@ export function ServerSpaceTypes({ guildId }: { guildId: string }) {
             </button>
           )}
         </div>
+      ))}
+      {mine.map((c) => (
+        <SpaceSwitches key={c.id} channel={c} />
       ))}
     </div>
   );
