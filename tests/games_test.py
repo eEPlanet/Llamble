@@ -255,12 +255,16 @@ assert call(W, {"op": "start"})["ok"]
 sw = ew.wait(lambda m: m["op"] == "start", "start w"); sx = ex.wait(lambda m: m["op"] == "start", "start x")
 sy = ey.wait(lambda m: m["op"] == "start", "start y")
 assert sw["slot"] == 0 and sx["slot"] == 1 and sy["slot"] is None and sw["slots"] == ["wren", "xena"] and sw["options"]["big"]
+# Start opens the game for both players (open_game, for the app), not for the spectator
+assert ew.wait(lambda m: m["op"] == "open_game", "open w")["session"] == sw["session"]
+assert ex.wait(lambda m: m["op"] == "open_game", "open x")["lobby"] == LID
 vw = ew.wait(lambda m: m["op"] == "view", "view w")
 assert vw["view"]["seat"] == 0 and vw["view"]["state"]["legal"], "the player to move sees their legal moves"
 vx = ex.wait(lambda m: m["op"] == "view", "view x")
 assert "legal" not in vx["view"]["state"], "only your own view"
 vy = ey.wait(lambda m: m["op"] == "view", "view y")
 assert vy["of"] == "public" and vy["view"]["seat"] is None
+assert not any(m["op"] == "open_game" for m in ey.game()), "a spectator isn't pulled into the game"
 assert call(X, {"op": "action", "action": {"type": "move", "cell": 4}})["code"] == "illegal"
 assert call(Y, {"op": "action", "action": {"type": "move", "cell": 4}})["code"] == "watching"
 assert call(W, {"op": "action", "slot": 1, "action": {"type": "move", "cell": 4}})["code"] == "bad_slot"

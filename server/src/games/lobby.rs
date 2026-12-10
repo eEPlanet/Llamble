@@ -2567,6 +2567,16 @@ fn start_msg(l: &Lobby, mem: &Member, max: usize) -> Value {
     msg
 }
 
+/// Start opens the game for everyone playing: each seated person's app opens it right away
+/// (as if they pressed Open game). An app-only message (`open_game`), never passed to a game;
+/// spectators and people waiting for a seat aren't sent it. Only at a match's start: a `start`
+/// sent again (a game that says hello, someone seated mid-match) never opens anything.
+fn open_for_players(state: &Shared, l: &Lobby) {
+    for x in l.members.iter().filter(|x| x.human() && !x.spectator && x.slot.is_some() && !x.waiting) {
+        send(state, &x.user, &l.package, json!({ "op": "open_game", "session": l.table, "game": l.game, "lobby": l.id }));
+    }
+}
+
 async fn send_start(state: &Shared, l: &Lobby, uid: &str) {
     let Some(mem) = l.member(uid) else { return };
     let m = manifest(state, l).await;
@@ -2710,6 +2720,7 @@ async fn start_game_inner(state: &Shared, l: &mut Lobby, m: &Value, cont: bool) 
     for x in l.members.iter().filter(|x| x.human()) {
         send(state, &x.user, &l.package, start_msg(l, x, max));
     }
+    open_for_players(state, l);
     distribute(state, l, &resp).await;
     Ok(())
 }
@@ -2790,6 +2801,7 @@ async fn start_rt(state: &Shared, l: &mut Lobby, m: &Value, c: &rt::Conf) -> Cal
     for x in l.members.iter().filter(|x| x.human()) {
         send(state, &x.user, &l.package, start_msg(l, x, max));
     }
+    open_for_players(state, l);
     // the conns join after everyone knows the game started (their first snap follows)
     rt_sync(l);
     links_sync(state, l);
@@ -2824,6 +2836,7 @@ async fn start_coord(state: &Shared, l: &mut Lobby, m: &Value) -> CallResult {
         });
         send(state, &x.user, &l.package, msg);
     }
+    open_for_players(state, l);
     voice_sync(state, l);
     Ok(())
 }

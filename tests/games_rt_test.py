@@ -181,6 +181,12 @@ SID = ew.wait(lambda m: m["op"] == "start", "start w")["session"]
 assert ex.wait(lambda m: m["op"] == "start", "start x")["slot"] == 1
 assert ey.wait(lambda m: m["op"] == "start", "start y")["slot"] is None
 snap(ew, lambda m: m["full"], "w full"); snap(ex, lambda m: m["full"], "x full"); snap(ey, lambda m: m["full"], "y full")
+# Start opens the game for everyone playing (open_game, for the app only), never for spectators
+for e, who in ((ew, "w"), (ex, "x")):
+    og = e.wait(lambda m: m["op"] == "open_game", "open_game " + who)
+    assert og["session"] == SID and og["lobby"] == LID and og["game"] == "race", og
+time.sleep(0.3)
+assert not any(m["op"] == "open_game" for m in ey.game()), "a spectator isn't pulled into the game"
 
 # ---- hidden information: a snap addressed to one conn reaches only that player
 snap(ew, lambda m: "secret" in m["d"], "w's secret")
@@ -248,6 +254,14 @@ fx = snap(ex, what="x back")
 assert fx["full"] is True, "back from away: a full snap first"
 ix2 = ask(ex, RACE, SID, {"info": True}, lambda d: "conn" in d, "x info again")
 assert ix2["conn"] == ix["conn"] and "away" in ix2["leaves"] and len(ix2["joins"]) >= 2 and ix2["slot"] == 1, ix2
+# a game that says hello (opened late, or reloaded) gets start again and a fresh full snap, but
+# Start isn't pressed again: nothing opens
+ex.clear()
+call(X, {"op": "hello", "protocol": 1, "game": "race", "context": {"lobby": LID}}, RACE)
+assert ex.wait(lambda m: m["op"] == "start", "start again on hello")["session"] == SID
+assert snap(ex, lambda m: m["full"], "a full snap after hello")["session"] == SID
+time.sleep(0.3)
+assert not any(m["op"] == "open_game" for m in ex.game()), "hello never opens the game"
 
 # ---- the spectator delay: players see snaps now, spectators 30 s later
 call(W, {"op": "set_setting", "key": "delay_s", "value": 30}, RACE)

@@ -382,6 +382,11 @@ export function onGameEvent(t: string, d: any) {
     if (!msg.on) onLobbyVoiceOff(msg.lobby);
     return;
   }
+  if (msg?.op === "open_game") {
+    // the host pressed Start and you're playing: the game opens now, for everyone at once
+    autoOpen(d.package, msg);
+    return;
+  }
   if (msg?.op === "voice_rooms") {
     // who is in which game voice room: for Llamble's lobby page only
     onVoiceRooms(msg as VoicePeople);
@@ -456,6 +461,39 @@ export function onGameEvent(t: string, d: any) {
       break;
   }
 }
+
+// ---------------------------------------------------------------- Start opens the game
+
+/** A Start that's waiting for this device to be looked at (a phone in a pocket, a hidden tab). */
+let openWhenShown: { package: string; game: string; lobby: string } | null = null;
+
+/** Start opens the game for everyone playing (open_game: only to people with a slot, only when
+ *  a match starts): as if each pressed Open game (or Back to the game). A device nobody is
+ *  looking at opens it when it's shown again, if that match is still on. */
+function autoOpen(packageId: string, msg: any) {
+  const lobby = typeof msg.lobby === "string" ? msg.lobby : useGames.getState().lobby?.id;
+  const game = typeof msg.game === "string" ? msg.game : useGames.getState().lobby?.game;
+  if (!lobby || !game) return;
+  if (document.visibilityState === "hidden") {
+    openWhenShown = { package: packageId, game, lobby };
+    return;
+  }
+  openWhenShown = null;
+  const f = useGames.getState().frame;
+  if (f && f.package === packageId && !f.inline) {
+    if (!f.shown) showFrame(true);
+    return;
+  }
+  openGame(packageId, game, lobby);
+}
+
+document.addEventListener("visibilitychange", () => {
+  const w = openWhenShown;
+  if (document.visibilityState !== "visible" || !w) return;
+  openWhenShown = null;
+  const l = useGames.getState().lobby;
+  if (l && l.id === w.lobby && l.package === w.package && l.state === "playing") autoOpen(w.package, w);
+});
 
 // ---------------------------------------------------------------- the game frame
 // One code path for both ways a game runs: the web frame (postMessage) and a native build
