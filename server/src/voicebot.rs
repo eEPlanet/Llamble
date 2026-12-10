@@ -410,8 +410,14 @@ static CONTEXT: Lazy<DashMap<String, VecDeque<Line>>> = Lazy::new(Default::defau
 static AUDIO: Lazy<DashMap<String, (Vec<u8>, i64)>> = Lazy::new(Default::default);
 static ANSWER_LOCKS: Lazy<DashMap<String, std::sync::Arc<Mutex<()>>>> = Lazy::new(Default::default);
 /// Conversation mode: after answering, Llamble keeps listening to the person who called it
-/// (no wake word needed) until they go quiet for a while. channel → (user, until ms)
-static CONVO: Lazy<DashMap<String, (String, i64, bool)>> = Lazy::new(Default::default);
+/// (no wake word needed) until they go quiet for a while. channel → (user, until ms, asked
+/// with just the name, server)
+static CONVO: Lazy<DashMap<String, (String, i64, bool, Option<String>)>> = Lazy::new(Default::default);
+/// Switching listening off (for one server, or everywhere) moves these on. Audio that was
+/// already taken in carries the numbers it came in with: while it's turned into text, waits
+/// its turn for an answer or is being answered, any change means it's dropped, never spoken.
+static STOPS_ALL: AtomicU64 = AtomicU64::new(0);
+static STOPS: Lazy<DashMap<String, u64>> = Lazy::new(Default::default);
 /// when Llamble's own voice is playing (so its words picked up by a mic aren't taken as a question)
 static SPEAKING: Lazy<DashMap<String, (i64, String)>> = Lazy::new(Default::default);
 
@@ -575,10 +581,11 @@ pub async fn utterance(State(state): State<Shared>, auth: AuthUser, Path(cid): P
         a.received += 1;
         a.last_at = Some(now_ms());
     });
+    let t = ticket(&gid);
     let st = state.clone();
     let uid = auth.id.clone();
     tokio::spawn(async move {
-        if let Err(e) = handle(st, ch, uid, s, body).await {
+        if let Err(e) = handle(st, ch, uid, s, body, t).await {
             tracing::warn!("voice: {e:#}");
             act(|a| a.last_error = Some(format!("{e:#}")));
         }
@@ -592,9 +599,13 @@ fn junk(text: &str) -> bool {
     t.is_empty() || (text.trim().starts_with('[') && text.trim().ends_with(']')) || (text.trim().starts_with('(') && text.trim().ends_with(')')) || ["you", "thank you", "thanks for watching", "bye"].contains(&t.as_str())
 }
 
-async fn handle(state: Shared, ch: Channel, uid: String, s: VoiceAiSettings, pcm: Bytes) -> anyhow::Result<()> {
+async fn handle(state: Shared, ch: Channel, uid: String, s: VoiceAiSettings, pcm: Bytes, t: Ticket) -> anyhow::Result<()> {
+    // (it may have waited its turn for speech recognition: switched off since, it's dropped)
+    if !still_listening(&state, &ch, t).await {
+        return Ok(());
+    }
     let text = transcribe(&state, &s.stt, &pcm).await?;
-    if junk(&text) {
+    if junk(&text) || !still_listening(&state, &ch, t).await {
         return Ok(());
     }
     act(|a| a.recognized += 1);
@@ -623,14 +634,14 @@ async fn handle(state: Shared, ch: Channel, uid: String, s: VoiceAiSettings, pcm
         Some(q) if q.chars().count() >= 3 => Some(q),
         Some(_) => {
             // just the name: their next sentence is the question
-            start_convo(&state, &ch, &uid, now + 10_000, true);
-            say(&state, &ch, &s, "Yes?", &uid).await;
+            start_convo(&state, &ch, &uid, now + 10_000, true, t);
+            say(&state, &ch, &s, "Yes?", &uid, t).await;
             None
         }
         None if in_convo => {
             if done_talking(&text) {
                 end_convo(&state, &ch);
-                say(&state, &ch, &s, "Okay!", &uid).await;
+                say(&state, &ch, &s, "Okay!", &uid, t).await;
                 None
             } else {
                 Some(text.clone())
@@ -639,7 +650,7 @@ async fn handle(state: Shared, ch: Channel, uid: String, s: VoiceAiSettings, pcm
         None => None,
     };
     if let Some(q) = question {
-        answer(&state, &ch, &s, &uid, &name, &q).await?;
+        answer(&state, &ch, &s, &uid, &name, &q, t).await?;
     }
     Ok(())
 }
@@ -665,8 +676,13 @@ fn similar(a: &str, b: &str) -> bool {
     }
 }
 
-fn start_convo(state: &Shared, ch: &Channel, uid: &str, until: i64, asked_name_only: bool) {
-    CONVO.insert(ch.id.clone(), (uid.to_string(), until, asked_name_only));
+fn start_convo(state: &Shared, ch: &Channel, uid: &str, until: i64, asked_name_only: bool, t: Ticket) {
+    CONVO.insert(ch.id.clone(), (uid.to_string(), until, asked_name_only, ch.guild_id.clone()));
+    // switched off meanwhile (stop_listening moves the ticket on, then ends conversations)
+    if !ticket_ok(ch, t) {
+        CONVO.remove(&ch.id);
+        return;
+    }
     state.hub.send_users(&listeners(state, &ch.id), "BOT_CONVERSATION", &json!({ "channel_id": ch.id, "user_id": uid, "until": until }));
 }
 
@@ -705,6 +721,57 @@ fn listeners(state: &Shared, cid: &str) -> Vec<String> {
     state.hub.voice.iter().filter(|v| v.channel_id == cid).map(|v| v.user_id.clone()).collect()
 }
 
+/// Where listening stood (in this server and everywhere) when a stretch of audio came in.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Ticket(u64, u64);
+
+fn ticket(gid: &str) -> Ticket {
+    Ticket(STOPS_ALL.load(Ordering::SeqCst), STOPS.get(gid).map(|v| *v).unwrap_or(0))
+}
+
+/// Not switched off since the audio came in (instant; checked right before anything is sent).
+fn ticket_ok(ch: &Channel, t: Ticket) -> bool {
+    ch.guild_id.as_deref().map(|g| ticket(g) == t).unwrap_or(false)
+}
+
+/// Still listening in this channel's server, as it's set now (checked between the slow steps:
+/// turning speech into text, waiting for an answer's turn, making the answer and its voice).
+async fn still_listening(state: &Shared, ch: &Channel, t: Ticket) -> bool {
+    let Some(gid) = ch.guild_id.as_deref() else { return false };
+    if !ticket_ok(ch, t) {
+        return false;
+    }
+    let s = load_settings(state).await;
+    s.enabled && guild_listens(state, gid).await && ticket_ok(ch, t)
+}
+
+/// Listening was switched off: in one server (`Some(gid)`: its owner's switch, or its AI bot
+/// turned off) or everywhere (`None`: the instance's switch). Ends every conversation there,
+/// and drops what's still on its way (audio being turned into text, answers waiting or being
+/// made or voiced); the apps in those calls are told to stop its voice and clear "Thinking…".
+pub fn stop_listening(state: &Shared, gid: Option<&str>) {
+    match gid {
+        Some(g) => *STOPS.entry(g.to_string()).or_insert(0) += 1,
+        None => {
+            STOPS_ALL.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    let here = |g: Option<&str>| g.is_some() && (gid.is_none() || g == gid);
+    let convos: Vec<String> = CONVO.iter().filter(|c| here(c.3.as_deref())).map(|c| c.key().clone()).collect();
+    for cid in convos {
+        if CONVO.remove(&cid).is_some() {
+            state.hub.send_users(&listeners(state, &cid), "BOT_CONVERSATION", &json!({ "channel_id": cid, "user_id": null }));
+        }
+    }
+    let mut calls: Vec<String> = state.hub.voice.iter().filter(|v| here(v.guild_id.as_deref())).map(|v| v.channel_id.clone()).collect();
+    calls.sort();
+    calls.dedup();
+    for cid in calls {
+        SPEAKING.remove(&cid);
+        state.hub.send_users(&listeners(state, &cid), "BOT_STOPPED", &json!({ "channel_id": cid }));
+    }
+}
+
 /// Strip markdown and emoji-ish bits so the voice reads it naturally.
 fn speakable(t: &str) -> String {
     let re = regex::Regex::new(r"(```[\s\S]*?```|`|\*\*|\*|__|#+ |\[([^\]]+)\]\([^)]+\))").unwrap();
@@ -716,9 +783,13 @@ fn speakable(t: &str) -> String {
 ///
 /// The speech engine (tts) says it with Ming when it can keep up; when it's busy with games
 /// or slow it falls back to Kokoro, else text only, and `note` says so.
-async fn say(state: &Shared, ch: &Channel, s: &VoiceAiSettings, text: &str, asked_by: &str) -> i64 {
+async fn say(state: &Shared, ch: &Channel, s: &VoiceAiSettings, text: &str, asked_by: &str, t: Ticket) -> i64 {
     let mut dur = (text.len() as i64) * 60; // reading time if there's no audio
     let live = crate::tts::speak_live(state, &speakable(text), s.voice, s.speed).await;
+    // its voice can take a while (a busy speech engine): switched off since, it isn't said
+    if !still_listening(state, ch, t).await {
+        return 0;
+    }
     let audio = match live.wav {
         Some(w) => {
             dur = wav_ms(&w);
@@ -733,6 +804,9 @@ async fn say(state: &Shared, ch: &Channel, s: &VoiceAiSettings, text: &str, aske
             None
         }
     };
+    if !ticket_ok(ch, t) {
+        return 0;
+    }
     state.hub.send_users(
         &listeners(state, &ch.id),
         "BOT_SPEAK",
@@ -746,9 +820,13 @@ fn wav_ms(w: &[u8]) -> i64 {
     crate::tts::audio::wav_ms(w)
 }
 
-async fn answer(state: &Shared, ch: &Channel, s: &VoiceAiSettings, uid: &str, name: &str, question: &str) -> anyhow::Result<()> {
+async fn answer(state: &Shared, ch: &Channel, s: &VoiceAiSettings, uid: &str, name: &str, question: &str, t: Ticket) -> anyhow::Result<()> {
     let lock = ANSWER_LOCKS.entry(ch.id.clone()).or_default().clone();
     let _g = lock.lock().await;
+    // answers wait their turn: one switched off meanwhile isn't made
+    if !still_listening(state, ch, t).await {
+        return Ok(());
+    }
     state.hub.send_users(&listeners(state, &ch.id), "BOT_THINKING", &json!({ "channel_id": ch.id, "asked_by": uid, "question": question }));
     let bot = state.s().bot_name.clone();
     let custom = match &ch.guild_id {
@@ -781,13 +859,16 @@ async fn answer(state: &Shared, ch: &Channel, s: &VoiceAiSettings, uid: &str, na
         Ok(r) => r,
         Err(e) => format!("Sorry, I can't answer right now: {e}."),
     };
+    if !still_listening(state, ch, t).await {
+        return Ok(()); // switched off while it was being made: not said
+    }
     act(|a| a.answers += 1);
     remember(&ch.id, &bot, &reply);
     save_for_kids(state, ch, &state.bot_id, &reply).await;
-    let dur = say(state, ch, s, &reply, uid).await;
+    let dur = say(state, ch, s, &reply, uid, t).await;
     // conversation mode: keep listening to them for a bit after it finishes talking
     if s.follow_up_secs > 0 {
-        start_convo(state, ch, uid, now_ms() + dur + s.follow_up_secs * 1000, false);
+        start_convo(state, ch, uid, now_ms() + dur + s.follow_up_secs * 1000, false, t);
     }
     Ok(())
 }
@@ -824,6 +905,7 @@ pub async fn put_admin(State(state): State<Shared>, auth: AuthUser, Json(req): J
         return Err(AppError::forbidden());
     }
     let mut cur = serde_json::to_value(load_settings(&state).await).unwrap();
+    let was_on = cur["enabled"].as_bool().unwrap_or(false);
     if let (Some(c), Some(r)) = (cur.as_object_mut(), req.as_object()) {
         for (k, v) in r {
             if c.contains_key(k) {
@@ -847,6 +929,9 @@ pub async fn put_admin(State(state): State<Shared>, auth: AuthUser, Json(req): J
         s.notice = DEFAULT_NOTICE.into();
     }
     save_settings(&state, &s).await?;
+    if was_on && !s.enabled {
+        stop_listening(&state, None);
+    }
     ensure_models(state.clone());
     announce_config(&state).await;
     get_admin(State(state), auth).await
@@ -889,6 +974,9 @@ pub async fn set_guild_listen(State(state): State<Shared>, auth: AuthUser, Path(
         return Err(AppError::bad("turn on the AI bot for this server first"));
     }
     sqlx::query("UPDATE bot_settings SET voice_listen = ? WHERE guild_id = ?").bind(req.voice_listen).bind(&gid).execute(&state.db).await?;
+    if !req.voice_listen {
+        stop_listening(&state, Some(&gid));
+    }
     announce_config(&state).await;
     Ok(Json(json!({ "voice_listen": req.voice_listen })))
 }

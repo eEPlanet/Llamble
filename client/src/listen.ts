@@ -173,9 +173,25 @@ export async function testHearing(seconds = 4): Promise<{ text: string; wake: bo
   return j;
 }
 
+/** Its voice playing in this app right now (stopped when listening is switched off). */
+let botAudio: HTMLAudioElement | null = null;
+
+/** Listening was switched off here (or everywhere): stop its voice, "Thinking…" and
+ * "Talking with…" now, not when an answer that was on its way would have finished. */
+function botStopped() {
+  if (botAudio) {
+    botAudio.onended = botAudio.onerror = null;
+    botAudio.pause();
+    botAudio = null;
+  }
+  const b = useBotVoice.getState();
+  if (b.thinking || b.caption || b.convo || b.speaking) useBotVoice.setState({ thinking: null, caption: null, convo: null, speaking: false });
+}
+
 /** Keep capture in step with: in a call where Llamble listens, mic on. */
 function sync() {
   const v = useVoice.getState();
+  if (!listeningIn(v.channelId)) botStopped();
   const want = v.status === "connected" && !v.muted && !v.deafened && listeningIn(v.channelId);
   const track = want ? (getRoom()?.localParticipant.getTrackPublication(Track.Source.Microphone)?.track?.mediaStreamTrack ?? null) : null;
   if (!want || !track) {
@@ -191,7 +207,9 @@ setInterval(sync, 3000); // mic restarts swap the track underneath us
 // ---------------------------------------------------------------- answers
 
 onEvent((t, d) => {
-  if (t === "BOT_CONVERSATION") {
+  if (t === "BOT_STOPPED") {
+    if (d.channel_id === useVoice.getState().channelId) botStopped();
+  } else if (t === "BOT_CONVERSATION") {
     if (d.channel_id === useVoice.getState().channelId) useBotVoice.setState({ convo: d.user_id ? { user: d.user_id, until: d.until } : null });
   } else if (t === "VOICE_HEARD") {
     useListen.setState({ heard: { text: d.text, wake: d.wake, at: Date.now() } });
@@ -203,7 +221,9 @@ onEvent((t, d) => {
     const text = d.note ? `${d.text} (${d.note})` : d.text;
     useBotVoice.setState({ thinking: null, caption: { text, at: Date.now(), asked_by: d.asked_by } });
     if (d.audio_url && !useVoice.getState().deafened) {
+      if (botAudio) botAudio.pause();
       const a = new Audio(media(d.audio_url));
+      botAudio = a;
       a.volume = Math.min(1, Number(prefs.get("botVolume", "1")));
       const out = prefs.get("audioOutput");
       if (out && "setSinkId" in a) (a as any).setSinkId(out).catch(() => {});
@@ -213,6 +233,7 @@ onEvent((t, d) => {
       speaking = false;
       a.play().catch(() => useBotVoice.setState({ speaking: false }));
       a.onended = () => {
+        if (botAudio === a) botAudio = null;
         setTimeout(() => useBotVoice.setState({ speaking: false }), 500);
         setTimeout(() => clearCaption(text), 2500);
       };

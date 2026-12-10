@@ -157,6 +157,9 @@ pub async fn update_settings(State(state): State<Shared>, auth: AuthUser, Path(g
         sqlx::query("DELETE FROM members WHERE guild_id = ? AND user_id = ?").bind(&gid).bind(&state.bot_id).execute(&state.db).await?;
         state.hub.send_users(&members, "GUILD_MEMBER_REMOVE", &json!({ "guild_id": gid, "user_id": state.bot_id }));
     }
+    if !s.enabled && was {
+        crate::voicebot::stop_listening(&state, Some(&gid)); // (it can't listen with the bot off)
+    }
     if s.enabled != was {
         crate::voicebot::announce_config(&state).await;
     }

@@ -144,3 +144,50 @@ call("POST", "/api/voice-ai/test", MOM, data=pcm(18400))
 r1 = call("POST", "/api/voice-ai/test", MOM, data=pcm(18400)); r2 = call("POST", "/api/voice-ai/test", MOM, data=pcm(18500))
 assert not r1["wake"] and r2["wake"] and r2["question"] == "are you there", (r1, r2)
 print("custom wake phrase works")
+
+# ---- the server's switch off, with two people in the call: it stops for everyone, not only
+# the admin who flipped it. A conversation underway ends ("Talking with…" goes), an answer
+# being made isn't said, and audio still being turned into text isn't answered either.
+call("PUT", "/api/admin/voice-ai", M, json={"wake_phrases": [], "follow_up_secs": 20})
+mom_id = call("GET", "/api/users/@me", MOM)["id"]
+json.dump({"19000": "hey llamble tell me a story", "19100": "and then what", "19200": "hey llamble what is two plus two",
+           "19400": {"text": "hey llamble count to three", "delay": 2}}, open(MAP, "w"))
+time.sleep(0.5)
+events(wsM, "-", 0.5); events(wsMom, "-", 0.5)  # (drop what's queued up)
+call("POST", f"/api/channels/{vc}/listen", MOM, data=pcm(19000))
+assert events(wsMom, "BOT_SPEAK", 10, stop=lambda d: True)
+conv = events(wsMom, "BOT_CONVERSATION", 3, stop=lambda d: True)
+assert conv and conv[0]["user_id"] == mom_id, conv
+call("POST", f"/api/channels/{vc}/listen", M, data=pcm(19400))     # alex: slow to recognize
+call("POST", f"/api/channels/{vc}/listen", MOM, data=pcm(19100))   # mom's follow-up: being answered
+assert events(wsMom, "BOT_THINKING", 5, stop=lambda d: True)
+call("PUT", f"/api/guilds/{gid}/voice-listen", M, json={"voice_listen": False})
+got = []
+end = time.time() + 6
+while time.time() < end:
+    try: m = json.loads(wsMom.recv())
+    except Exception: continue
+    if m.get("t") in ("BOT_SPEAK", "BOT_THINKING", "BOT_CONVERSATION", "BOT_STOPPED", "CONFIG_UPDATE"): got.append(m)
+kinds = [m["t"] for m in got]
+assert "BOT_SPEAK" not in kinds and "BOT_THINKING" not in kinds, got   # nothing said after it's off
+assert any(m["t"] == "BOT_CONVERSATION" and m["d"]["user_id"] is None for m in got), got
+assert any(m["t"] == "BOT_STOPPED" and m["d"]["channel_id"] == vc for m in got), got
+assert any(m["t"] == "CONFIG_UPDATE" and gid not in m["d"]["voice_ai"]["guilds"] for m in got), got
+# a fresh "Hey Llamble" from either of them now: not taken in at all
+for who in (MOM, M):
+    call("POST", f"/api/channels/{vc}/listen", who, expect=400, data=pcm(19200))
+assert not events(wsMom, "BOT_SPEAK", 2, stop=lambda d: True)
+print("switching it off stops it for everyone in the server, ends the conversation and drops answers on their way")
+
+# on again: fresh questions are answered, the old conversation doesn't come back
+call("PUT", f"/api/guilds/{gid}/voice-listen", M, json={"voice_listen": True})
+call("POST", f"/api/channels/{vc}/listen", MOM, data=pcm(19100))   # no wake word: not a question now
+assert not events(wsMom, "BOT_SPEAK", 3, stop=lambda d: True)
+call("POST", f"/api/channels/{vc}/listen", MOM, data=pcm(19200))
+assert events(wsMom, "BOT_SPEAK", 10, stop=lambda d: True)
+assert events(wsMom, "BOT_CONVERSATION", 3, stop=lambda d: d["user_id"] == mom_id)
+# the instance's switch ends conversations everywhere too
+call("PUT", "/api/admin/voice-ai", M, json={"enabled": False})
+assert events(wsMom, "BOT_CONVERSATION", 3, stop=lambda d: d["user_id"] is None)
+call("POST", f"/api/channels/{vc}/listen", MOM, expect=400, data=pcm(19200))
+print("on again answers fresh questions only; the instance switch ends conversations too")
