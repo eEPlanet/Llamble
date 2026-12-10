@@ -14,6 +14,7 @@ import { api, session } from "./api";
 import { binaryHandler, sendGateway, sendGatewayBinary } from "./gateway";
 import { directFor, onDirect, onHostEvent, sendDirect, sendDirectBin } from "./gamehosting";
 import { onGameAsk, onStillHere } from "./gameask";
+import { forFreshGame, hold } from "./framequeue";
 import { onLobbyVoiceOff, onVoiceRooms, onVoiceRoute, setGameVoiceWanted, useGameVoice, type VoicePeople, type VoiceRoute } from "./gamevoice";
 import { selectChannel, useStore } from "./store";
 import { toast } from "./ui";
@@ -319,8 +320,18 @@ function frameOpenFor(packageId: string) {
   return !!f && f.package === packageId;
 }
 
-// reconnected (or signed in): pick the lobby back up within its grace period
-window.addEventListener("llamble:gateway-open", () => setTimeout(loadGames, 500));
+// reconnected (or signed in): pick the lobby back up within its grace period. Whatever was sent
+// while the connection was down (lobby changes, a match starting, the full snap a real-time
+// game needs) is gone, and when the old connection hadn't closed yet on the server nothing is
+// sent again by itself: so hello again. The server answers with the lobby, start if a match
+// began that the open game hasn't had, and a fresh full snap for a real-time game.
+window.addEventListener("llamble:gateway-open", () =>
+  setTimeout(() => {
+    const l = useGames.getState().lobby;
+    if (l) call(l.package, { op: "hello", resync: true, lobby: l.id, ...(frameOpenFor(l.package) && frameSession ? { session: frameSession } : {}) });
+    loadGames();
+  }, 500),
+);
 
 // ---------------------------------------------------------------- server events
 
@@ -395,7 +406,10 @@ export function onGameEvent(t: string, d: any) {
   // the game in the frame gets everything for its package
   if (frameOpenFor(d.package)) {
     // a real-time game's session: binary frames for it go to the frame
-    if (msg.op === "start" && msg.session) setRtSession(msg.session);
+    if (msg.op === "start" && msg.session) {
+      setRtSession(msg.session);
+      frameSession = msg.session;
+    }
     toFrame(msg);
   }
   const s = useGames.getState();
@@ -504,6 +518,8 @@ let frameWin: Window | null = null;
 let post: ((msg: any) => void) | null = null;
 let queue: any[] = [];
 let ready = false;
+/** the match the open game was given (start): a hello after a reconnect doesn't start it again */
+let frameSession: string | null = null;
 const nativeGame = () => window.llambleNative?.nativeGame;
 
 function resetBridge(to: ((msg: any) => void) | null, w: Window | null = null) {
@@ -511,6 +527,7 @@ function resetBridge(to: ((msg: any) => void) | null, w: Window | null = null) {
   post = to;
   ready = false;
   queue = [];
+  frameSession = null;
   gameOverlayHook.reset?.();
 }
 
@@ -531,12 +548,8 @@ export function setFrameWindow(w: Window | null) {
 function toFrame(msg: any) {
   if (!post) return;
   if (!ready) {
-    // held until the game says hello (a real-time game's snaps would pile up: keep the last few)
-    queue.push(msg);
-    if (queue.length > 300) {
-      const i = queue.findIndex((m) => m.op === "rt_snap" || (m.rt && !m.reliable));
-      if (i >= 0) queue.splice(i, 1);
-    }
+    // held until the game says hello (a full snap is never dropped: framequeue.ts)
+    queue = hold(queue, msg);
     return;
   }
   post(msg);
@@ -567,7 +580,7 @@ function fromGame(msg: any) {
   if (msg.op === "hello") {
     ready = true;
     const p = post;
-    for (const m of queue) p?.(m);
+    for (const m of forFreshGame(queue)) p?.(m);
     queue = [];
     sendVoice();
   }

@@ -265,6 +265,11 @@ assert "legal" not in vx["view"]["state"], "only your own view"
 vy = ey.wait(lambda m: m["op"] == "view", "view y")
 assert vy["of"] == "public" and vy["view"]["seat"] is None
 assert not any(m["op"] == "open_game" for m in ey.game()), "a spectator isn't pulled into the game"
+# a reconnect whose open game already has this match: no second start, but where things stand
+ex.clear()
+call(X, {"op": "hello", "resync": True, "lobby": LID, "session": sw["session"]})
+assert ex.wait(lambda m: m["op"] == "view", "the view again after a reconnect")["view"]["seat"] == 1
+assert not any(m["op"] == "start" for m in ex.game()), "no second start for the same match"
 assert call(X, {"op": "action", "action": {"type": "move", "cell": 4}})["code"] == "illegal"
 assert call(Y, {"op": "action", "action": {"type": "move", "cell": 4}})["code"] == "watching"
 assert call(W, {"op": "action", "slot": 1, "action": {"type": "move", "cell": 4}})["code"] == "bad_slot"
@@ -366,6 +371,11 @@ ez.close()
 ex.wait(lambda m: m["op"] == "lobby" and any(x["user"] == ZID and x["away"] for x in m["lobby"]["members"]), "zane away")
 ex.wait(lambda m: m["op"] == "lobby" and ZID not in [x["user"] for x in m["lobby"]["members"]], "grace ran out", timeout=6)
 ez.open()
+# zane's app still shows the lobby (it never heard while it was away): its hello after the
+# reconnect says he's out
+ez.clear()
+call(Z, {"op": "hello", "resync": True, "lobby": LID})
+assert ez.wait(lambda m: m["op"] == "lobby", "out after a reconnect")["lobby"] == {}
 call(X, {"op": "leave"})
 time.sleep(0.2)
 call(W, {"op": "list_lobbies", "filters": {}})

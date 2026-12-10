@@ -2578,11 +2578,18 @@ fn open_for_players(state: &Shared, l: &Lobby) {
 }
 
 async fn send_start(state: &Shared, l: &Lobby, uid: &str) {
+    send_start_as(state, l, uid, true).await;
+}
+
+/// `start` (unless the game already has this match: then only where things stand now).
+async fn send_start_as(state: &Shared, l: &Lobby, uid: &str, start: bool) {
     let Some(mem) = l.member(uid) else { return };
     let m = manifest(state, l).await;
     let max = slots_max(&m, &l.game);
     let slot = if mem.spectator { None } else { mem.slot };
-    send(state, uid, &l.package, start_msg(l, mem, max));
+    if start {
+        send(state, uid, &l.package, start_msg(l, mem, max));
+    }
     // a real-time game's state comes from its server (snaps), never views
     if l.rt.is_some() {
         return;
@@ -3444,12 +3451,17 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
 
     match op.as_str() {
         "hello" => {
+            // `resync`: the app's own hello after its connection came back (anything sent while
+            // it was down is gone). `session`: the match its open game already has (no second
+            // start for it, just where things stand).
+            let resync = msg["resync"].as_bool() == Some(true);
             if let Some(id) = &mine {
                 let l = g.lobbies.get_mut(id).unwrap();
                 let max = slots_max(&m, &l.game);
                 send(state, uid, package, json!({ "op": "lobby", "lobby": l.json(uid, max) }));
                 if l.state == "playing" {
-                    send_start(state, l, uid).await;
+                    let has = resync && l.table.is_some() && msg["session"].as_str() == l.table.as_deref();
+                    send_start_as(state, l, uid, !has).await;
                 }
                 // a (re)loaded real-time game starts from a full snap: join again
                 if let (Some(_), Some(t)) = (&l.rt, &l.table) {
@@ -3464,6 +3476,10 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
                 voice::resend(state, &l.id, uid);
                 let chat = chat_for(l, uid);
                 send(state, uid, package, json!({ "op": "chat_log", "lines": chat }));
+            } else if resync && msg["lobby"].is_string() {
+                // the app still shows a lobby it's no longer in (its grace period ran out while
+                // the connection was down, so it never heard): an empty lobby means you're out
+                send(state, uid, package, json!({ "op": "lobby", "lobby": {} }));
             }
             return Ok(());
         }

@@ -262,6 +262,20 @@ assert ex.wait(lambda m: m["op"] == "start", "start again on hello")["session"] 
 assert snap(ex, lambda m: m["full"], "a full snap after hello")["session"] == SID
 time.sleep(0.3)
 assert not any(m["op"] == "open_game" for m in ex.game()), "hello never opens the game"
+# a reconnect while the old connection was still open on the server: nothing comes again by
+# itself (it wasn't the last connection), so the app says hello with resync. Its game already
+# has this match: the lobby and a fresh full snap, no second start
+ex2 = Ear(X)
+ex.close(); ex2.clear()
+call(X, {"op": "hello", "resync": True, "lobby": LID, "session": SID}, RACE)
+ex2.wait(lambda m: m["op"] == "lobby" and m["lobby"]["id"] == LID, "the lobby again after a reconnect")
+assert snap(ex2, lambda m: m["full"], "a full snap after a reconnect")["session"] == SID
+time.sleep(0.4)
+assert not any(m["op"] == "start" for m in ex2.game()), "the open game already has this match"
+# ... a match it hasn't had (it started while the connection was down): start
+call(X, {"op": "hello", "resync": True, "lobby": LID, "session": "an-older-one"}, RACE)
+assert ex2.wait(lambda m: m["op"] == "start", "a start it missed")["session"] == SID
+ex = ex2
 
 # ---- the spectator delay: players see snaps now, spectators 30 s later
 call(W, {"op": "set_setting", "key": "delay_s", "value": 30}, RACE)
