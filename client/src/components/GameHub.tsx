@@ -1,7 +1,7 @@
 // Games in the app: Home → Games, each game's hub in the side panel, the lobby space (the
 // same lobby the game shows inside itself), the game frame, Play a game from a call, the
 // invite picker, and the staff settings.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api, media, session } from "../api";
 import { can, useStore } from "../store";
@@ -311,7 +311,9 @@ function PickLobby({ p }: { p: GamePackage }) {
   const [mine, setMine] = useState(lobbyFilters());
   const [asking, setAsking] = useState<GameOption[] | null>(null);
   const setMineF = (f: Partial<typeof mine>) => (setLobbyFilters(f), setMine({ ...mine, ...f }));
-  const reload = () => loadPlaces(id).then((x) => x && setPlaces(x));
+  // the list didn't come (an older server, or no connection): say so instead of "Loading…" forever
+  const [failed, setFailed] = useState(false);
+  const reload = () => loadPlaces(id).then((x) => (x ? (setPlaces(x), setFailed(false)) : setFailed(true)));
   useEffect(() => {
     reload();
     const t = setInterval(reload, 15000);
@@ -385,7 +387,15 @@ function PickLobby({ p }: { p: GamePackage }) {
           )}
         </>
       )}
-      {!places && <p className="muted">Loading…</p>}
+      {!places && !failed && <p className="muted">Loading…</p>}
+      {!places && failed && (
+        <p className="muted">
+          Couldn't get the lobbies from this Llamble. It may be running an older version than this app, or the connection dropped.{" "}
+          <button className="link-btn" onClick={reload}>
+            Try again
+          </button>
+        </p>
+      )}
       {places && shown.length === 0 && (
         <p className="muted">
           {tab === "here"
@@ -1004,7 +1014,10 @@ function WhoCanJoinSheet({ lobby, close }: { lobby: Lobby; close: () => void }) 
   const friends = useStore((s) => s.friends);
   const users = useStore((s) => s.users);
   const me = useStore((s) => s.me?.id);
-  const parties = useStore((s) => Object.values(s.channels).filter((c) => c.kind === "party"));
+  // (the whole map, then filtered here: a selector that makes a new list every time it's asked
+  // never settles, and the app stops with "Maximum update depth exceeded")
+  const channels = useStore((s) => s.channels);
+  const parties = useMemo(() => Object.values(channels).filter((c) => c.kind === "party"), [channels]);
   const [access, setAccess] = useState<"invited" | "open">(lobby.access === "open" ? "open" : "invited");
   const [reach, setReach] = useState<Reach[]>(lobby.reach?.length ? lobby.reach : ["here"]);
   const [allowed, setAllowed] = useState<Reach[]>(["here"]);
