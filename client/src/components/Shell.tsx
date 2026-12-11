@@ -1,5 +1,5 @@
 import { SpaceTypeView } from "./SpaceTypes";
-import { AppPlacePicker, AppRail, AppSpaceView, AppsPage, AppView } from "./Apps";
+import { AppLobbyView, AppPlacePicker, AppRail, AppSpaceView, AppsPage, AppView } from "./Apps";
 import { appOf, isAppView, openStartupLink } from "../apps";
 import { RecordingBar } from "./RecordingBar";
 import { StageView } from "./StageView";
@@ -184,6 +184,8 @@ export function Shell() {
               <ForumView key={channel.id} channel={channel} />
             ) : channel.kind === "stage" ? (
               <StageView key={channel.id} channel={channel} />
+            ) : channel.kind === "applobby" ? (
+              <AppLobbyView key={channel.id} channel={channel} />
             ) : channel.kind === "app" ? (
               <AppSpaceView key={channel.id} channel={channel} />
             ) : channel.kind === "game" ? (

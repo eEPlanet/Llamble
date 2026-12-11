@@ -417,8 +417,9 @@ async fn session(state: Shared, auth: AuthUser, sock: WebSocket, quiet: bool, pe
                                 let cid = if state.hub.is_quiet(conn_id) { None } else { v["channel_id"].as_str().map(str::to_string) };
                                 let ok = match &cid {
                                     Some(c) => match crate::models::load_channel(&state.db, c).await {
-                                        // chat spaces, and rooms (voice, Watch) whose chat you can be in without talking
-                                        Ok(ch) => ch.guild_id.is_some() && ["text", "voice", "watch", "forum", "stage"].contains(&ch.kind.as_str()) && crate::perms::require_channel(&state.db, &ch, &auth.id, crate::perms::VIEW).await.is_ok(),
+                                        // chat spaces, rooms (voice, Watch) whose chat you can be in without talking,
+                                        // and app lobbies (who is on a lobby is what keeps it open)
+                                        Ok(ch) => ((ch.guild_id.is_some() && ["text", "voice", "watch", "forum", "stage"].contains(&ch.kind.as_str())) || ch.kind == crate::apps::lobbies::KIND) && crate::perms::require_channel(&state.db, &ch, &auth.id, crate::perms::VIEW).await.is_ok(),
                                         Err(_) => false,
                                     },
                                     None => true,

@@ -95,7 +95,8 @@ pub async fn join(State(state): State<Shared>, auth: AuthUser, Path(cid): Path<S
     // learned its address or after an update: give it a moment instead of failing the call
     crate::voice_server::wait_ready(&state, std::time::Duration::from_secs(12)).await;
     let ch = load_channel(&state.db, &cid).await?;
-    if !(ch.kind == "voice" || ch.kind == "dm" || ch.kind == "party" || ch.kind == "watch" || ch.kind == "stage") {
+    let app_lobby = ch.kind == crate::apps::lobbies::KIND && crate::apps::lobbies::voice_ok(&state, &ch.id).await;
+    if !(ch.kind == "voice" || ch.kind == "dm" || ch.kind == "party" || ch.kind == "watch" || ch.kind == "stage" || app_lobby) {
         return Err(AppError::bad("that isn't a voice room"));
     }
     if ch.kind == "watch" {

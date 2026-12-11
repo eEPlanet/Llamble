@@ -73,6 +73,7 @@ run games_lobby "${LK[@]}" LIVEKIT_INTERNAL_URL=http://127.0.0.1:8087 LLAMBLE_GA
 run updates LLAMBLE_GAME_UPDATE_SOFT_S=0 LLAMBLE_GAME_UPDATE_TICK_MS=300 LLAMBLE_STORE_URL=http://127.0.0.1:8188 -- updates_test.py http://127.0.0.1:8099
 run speech LLAMBLE_MING_BIN=$T/fake_ming.py FAKE_MING_RTF_FILE=/tmp/fake_ming_rtf FAKE_MING_LOG=/tmp/fake_ming.log FAKE_MING_NO_GPU=1 LLAMBLE_TTS_RECOVER_MS=4000 LLAMBLE_HF_ENDPOINT=http://127.0.0.1:8097 LLAMBLE_VOICE_MODELS_URL=http://127.0.0.1:8094 LLAMBLE_TTS_BIN=$T/fake_tts.py LLAMBLE_STORE_URL=http://127.0.0.1:8188 LLAMBLE_TTS_DAY_MS=6000 LLAMBLE_TTS_EXPIRE_POLL_MS=200 -- speech_test.py http://127.0.0.1:8099
 run apps LLAMBLE_STORE_URL=http://127.0.0.1:8188 LLAMBLE_APP_PLACES_TICK_MS=500 -- apps_test.py http://127.0.0.1:8099
+run app_lobbies LLAMBLE_STORE_URL=http://127.0.0.1:8188 LLAMBLE_APP_LOBBY_IDLE_MS=2000 "${LK[@]}" -- app_lobbies_test.py http://127.0.0.1:8099
 run apps_idle LLAMBLE_STORE_URL=http://127.0.0.1:8188 LLAMBLE_APP_IDLE_S=2 LLAMBLE_APP_IDLE_TICK_MS=300 LLAMBLE_APP_HERE_MS=1500 -- apps_idle_test.py http://127.0.0.1:8099
 run space_types LLAMBLE_STORE_URL=http://127.0.0.1:8188 -- space_types_test.py http://127.0.0.1:8099
 run town LLAMBLE_STORE_URL=http://127.0.0.1:8188 -- town_test.py http://127.0.0.1:8099

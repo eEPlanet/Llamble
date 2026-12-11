@@ -4,14 +4,20 @@
 // the rail, phone apps in Devices, My data in apps, and Apps on this Llamble for admins.
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError, media, session } from "../api";
-import { appInfo, isBookmarked, listen, loadApps, loadBookmarks, openApp, openAppLink, openAppSpace, openPlace, PERMISSION_TEXT, pickPlace, runText, toggleBookmark, useApps, type AppInfo, type Bookmark, type Door, type Place } from "../apps";
+import { appInfo, joinLobby, loadLobbies, openLobby, setLobbyInServer, isBookmarked, listen, loadApps, loadBookmarks, openApp, openAppLink, openAppSpace, openPlace, PERMISSION_TEXT, pickPlace, runText, toggleBookmark, useApps, type AppInfo, type AppLobby, type Bookmark, type Door, type Place } from "../apps";
 import { can, openHome, selectChannel, useStore } from "../store";
 import type { Channel } from "../types";
 import { P } from "../types";
 import { closeModal, copy, openMenu, openModal, toast } from "../ui";
 import { ChatView } from "./ChatView";
-import { Icon } from "./common";
+import { Avatar, Icon } from "./common";
+import { joinVoice, leaveVoice, useVoice } from "../voice";
+import { useIsPhone } from "../phone";
+import { memberName } from "../store";
 import { MyLicenses } from "./GameHub";
+
+/** Doors that lead to a place: a space in a server, or a lobby. */
+const placed = (d: Door) => d.kind === "space" || d.kind === "lobby";
 
 function useBusy() {
   const [busy, setBusy] = useState(false);
@@ -73,7 +79,7 @@ export function AppFrame({ app, door }: { app: string; door: Door }) {
     const beat = async () => {
       let state = "running";
       try {
-        const r = await api(`/api/apps/${app}/here`, { body: { door: door.kind, place: door.kind === "space" ? door.place || null : null } });
+        const r = await api(`/api/apps/${app}/here`, { body: { door: door.kind, place: placed(door) ? door.place || null : null } });
         state = r.status?.state || "running";
       } catch {}
       if (gone) return;
@@ -95,7 +101,7 @@ export function AppFrame({ app, door }: { app: string; door: Door }) {
       if (!helloSeen) return held.push(m);
       win()?.postMessage(JSON.stringify(m), "*");
     };
-    const place = door.kind === "space" ? door.place || null : null;
+    const place = placed(door) ? door.place || null : null;
     const onMessage = async (ev: MessageEvent) => {
       if (!win() || ev.source !== win()) return;
       let m = ev.data;
@@ -144,7 +150,7 @@ export function AppFrame({ app, door }: { app: string; door: Door }) {
       } else if (m.op === "open_place" && typeof m.place === "string") {
         openPlace(m.place);
       } else if (m.op === "close") {
-        if (door.kind !== "space") openHome();
+        if (!placed(door)) openHome();
       }
     };
     window.addEventListener("message", onMessage);
@@ -289,30 +295,259 @@ export function AppRail() {
     loadBookmarks();
     loadApps();
   }, []);
-  if (!list.length) return null;
   const go = (b: Bookmark) => {
-    if (b.kind === "space" && b.space) openAppSpace(b.space.guild_id, b.space.id);
+    if (b.kind === "lobby" && b.lobby) openLobby(b.lobby.id);
+    else if (b.kind === "space" && b.space) openAppSpace(b.space.guild_id, b.space.id);
     else if (b.kind === "shortcut" && b.shortcut) openApp(b.app, { kind: "shortcut", screen: b.shortcut.screen });
     else openApp(b.app);
   };
   return (
     <>
+      <OpenLobbiesRail />
       {list.map((b) => (
         <div key={`${b.kind}|${b.app}|${b.target}`} className="guild-wrap">
           <button
             className={"guild-btn app-rail-btn" + (b.kind === "app" && selected === "@app:" + b.app ? " active" : "")}
-            title={b.kind === "space" ? `${b.space?.name} (${b.name})` : b.kind === "shortcut" ? `${b.shortcut?.name} (${b.name})` : b.name}
+            title={b.kind === "lobby" ? `${b.lobby?.name} (${b.name})` : b.kind === "space" ? `${b.space?.name} (${b.name})` : b.kind === "shortcut" ? `${b.shortcut?.name} (${b.name})` : b.name}
             onClick={() => go(b)}
             onContextMenu={(e) => openMenu(e, [{ label: "Remove bookmark", onClick: () => toggleBookmark(b).catch((x) => toast(x.message, "error")) }])}
           >
             <AppIcon app={{ name: b.name, icon: b.icon }} size={40} />
             {b.kind === "space" && <span className="app-rail-mark">#</span>}
+            {b.kind === "lobby" && <span className="app-rail-mark">★</span>}
             {b.kind === "shortcut" && <span className="app-rail-mark">↗</span>}
           </button>
         </div>
       ))}
+      {list.length > 0 && <div className="guild-sep" />}
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- app lobbies
+
+/** Who is in a lobby's space right now: on its voice, or with it open. */
+function useLobbyHere(id: string) {
+  const voiceStates = useStore((s) => s.voiceStates);
+  const readers = useStore((s) => s.viewers[id]);
+  const onCall = Object.values(voiceStates).filter((v) => v.channel_id === id);
+  const here: any[] = [...onCall, ...(readers || []).filter((u) => !onCall.some((v) => v.user_id === u)).map((u) => ({ user_id: u }))];
+  return { onCall, here };
+}
+
+/** The two numbers on a space name: everyone here, and how many of them are on voice. */
+function LobbyCounts({ id }: { id: string }) {
+  const { onCall, here } = useLobbyHere(id);
+  if (!here.length) return null;
+  return (
+    <span className="space-counts">
+      <span className="sc-people" title={here.length === 1 ? "1 person here" : `${here.length} people here`}>
+        <Icon name="users" size={13} />
+        {here.length}
+      </span>
+      {onCall.length > 0 && (
+        <span className="sc-voice" title={`${onCall.length} on voice`}>
+          <Icon name="headset" size={13} />
+          {onCall.length}
+        </span>
+      )}
+    </span>
+  );
+}
+
+/** The people on a lobby, with the same marks as any space. A lobby's people all know the
+ *  thing it is about, so everyone is named. */
+function LobbyPeople({ id }: { id: string }) {
+  const { here } = useLobbyHere(id);
+  const users = useStore((s) => s.users);
+  const speaking = useVoice((v) => v.speaking);
+  const inThis = useVoice((v) => v.channelId === id);
+  if (!here.length) return null;
+  return (
+    <div className="voice-users">
+      {here.map((v) => (
+        <div key={v.user_id} className="voice-user">
+          <Avatar user={users[v.user_id]} size={22} status speaking={inThis && speaking.includes(v.user_id)} />
+          <span className="ellipsis">{memberName(null, users[v.user_id])}</span>
+          {v.channel_id && (
+            <span className="vu-mark on-voice" title={v.muted ? "On voice, muted" : "On voice"}>
+              <Icon name={v.muted ? "headphones" : "headset"} size={14} />
+            </span>
+          )}
+          {v.muted && <Icon name="micOff" size={14} className="red" />}
+          {v.deafened && <Icon name="headsetOff" size={14} className="red" />}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** One lobby as a row in the left bar: its name, who is on it, dimmed when nobody is. */
+function LobbyRow({ l, guildId }: { l: AppLobby; guildId?: string }) {
+  const active = useStore((s) => s.selectedGuild === (guildId || "@lobby") && s.lastChannel[guildId || "@lobby"] === l.id && !s.guildView[guildId || "@lobby"]);
+  const info = useApps((s) => s.apps.find((a) => a.id === l.app));
+  const { here } = useLobbyHere(l.id);
+  const menu = (e: React.MouseEvent) =>
+    guildId ? openMenu(e, [{ label: "Take it out of this server", onClick: () => setLobbyInServer(l.id, guildId, false).catch((x) => toast(x.message, "error")) }]) : undefined;
+  return (
+    <>
+      <div
+        className={"channel applobby-row" + (active ? " active" : "") + (here.length ? "" : " quiet")}
+        data-lobby={l.id}
+        title={`${l.name}: ${info?.name ?? "app"} ${(l.kind_name || "lobby").toLowerCase()}, only for its people`}
+        onClick={() => (l.mine ? openLobby(l.id, guildId) : joinLobby(l).catch((x) => toast(x.message, "error")))}
+        onContextMenu={menu}
+      >
+        <span className="channel-icon">{info ? <AppIcon app={info} size={18} /> : "🧩"}</span>
+        <span className="ellipsis">{l.name}</span>
+        <LobbyCounts id={l.id} />
+      </div>
+      <LobbyPeople id={l.id} />
+    </>
+  );
+}
+
+/** In a server's list of spaces: the lobbies added to this server that you are one of the
+ *  people of. Nobody else in the server sees them. */
+export function ServerLobbies({ guildId }: { guildId: string }) {
+  const lobbies = useApps((s) => s.lobbies);
+  const mine = lobbies.filter((l) => l.mine && l.guilds.includes(guildId));
+  if (!mine.length) return null;
+  return (
+    <div className="server-lobbies">
+      {mine.map((l) => (
+        <LobbyRow key={l.id} l={l} guildId={guildId} />
+      ))}
+    </div>
+  );
+}
+
+/** The rail, under OPEN: an app's own icon while one of its lobbies is open and you are one of
+ *  its people (or anyone may walk in). Games use the one general gaming icon; apps don't. */
+function OpenLobbiesRail() {
+  const lobbies = useApps((s) => s.lobbies);
+  const apps = useApps((s) => s.apps);
+  const selected = useStore((s) => s.selectedGuild);
+  const current = useStore((s) => s.lastChannel["@lobby"]);
+  useEffect(() => {
+    loadLobbies();
+  }, []);
+  const open = lobbies.filter((l) => l.open);
+  if (!open.length) return null;
+  const byApp: Record<string, AppLobby[]> = {};
+  for (const l of open) (byApp[l.app] ||= []).push(l);
+  const go = (e: React.MouseEvent, list: AppLobby[]) => {
+    const pick = (l: AppLobby) => (l.mine ? openLobby(l.id) : joinLobby(l).catch((x) => toast(x.message, "error")));
+    if (list.length === 1) pick(list[0]);
+    else openMenu(e, list.map((l) => ({ label: l.name, onClick: () => pick(l) })));
+  };
+  return (
+    <>
+      {Object.entries(byApp).map(([app, list]) => {
+        const info = apps.find((a) => a.id === app);
+        return (
+          <div key={app} className="guild-wrap">
+            <span className={"guild-pill live" + (selected === "@lobby" && list.some((l) => l.id === current) ? " active" : "")} />
+            <button
+              className={"guild-btn app-rail-btn" + (selected === "@lobby" && list.some((l) => l.id === current) ? " active" : "")}
+              data-open-lobbies={app}
+              title={list.length === 1 ? `${list[0].name} (${info?.name ?? "app"}): someone is on it now` : `${info?.name ?? "App"}: ${list.length} open now`}
+              onClick={(e) => go(e, list)}
+            >
+              <AppIcon app={{ name: info?.name ?? "App", icon: info?.icon }} size={40} />
+              {list.length > 1 && <span className="badge">{list.length}</span>}
+            </button>
+          </div>
+        );
+      })}
       <div className="guild-sep" />
     </>
+  );
+}
+
+/** The left bar while a lobby is open on its own page: your lobbies, open ones first. */
+export function LobbySidebar() {
+  const lobbies = useApps((s) => s.lobbies);
+  useEffect(() => {
+    loadLobbies();
+    loadApps();
+  }, []);
+  const open = lobbies.filter((l) => l.open);
+  const rest = lobbies.filter((l) => !l.open && l.mine);
+  return (
+    <>
+      <div className="sidebar-header static">App lobbies</div>
+      <div className="channel-scroll">
+        <div className="category-head"><span className="cat-arrow-space" />OPEN NOW</div>
+        {open.length ? open.map((l) => <LobbyRow key={l.id} l={l} />) : <div className="muted small pad">Nobody is on one right now.</div>}
+        {rest.length > 0 && <div className="category-head"><span className="cat-arrow-space" />YOURS</div>}
+        {rest.map((l) => (
+          <LobbyRow key={l.id} l={l} />
+        ))}
+      </div>
+    </>
+  );
+}
+
+/** A lobby: the app, on the one thing the lobby is about, with the lobby's chat beside it. */
+export function AppLobbyView({ channel }: { channel: Channel }) {
+  const app = (channel as any).app_id as string;
+  const info = useApps((s) => s.apps.find((a) => a.id === app));
+  const l = useApps((s) => s.lobbies.find((x) => x.id === channel.id));
+  const guilds = useStore((s) => s.guilds);
+  const phone = useIsPhone();
+  const [chat, setChat] = useState(!phone);
+  const inVoice = useVoice((v) => v.channelId === channel.id);
+  useApps((s) => s.bookmarks);
+  useEffect(() => {
+    if (!info) loadApps();
+    loadLobbies();
+  }, [channel.id]);
+  const door: Door = { kind: "lobby", place: channel.id };
+  const bm: Bookmark = { kind: "lobby", app, target: channel.id };
+  const fail = (e: any) => toast(e.message, "error");
+  const servers = (e: React.MouseEvent) =>
+    openMenu(
+      e,
+      Object.values(guilds).map((g: any) => {
+        const on = !!l?.guilds.includes(g.id);
+        return { label: (on ? "✓ " : "") + g.name, onClick: () => setLobbyInServer(channel.id, g.id, !on).then(() => toast(on ? `Taken out of ${g.name}` : `Added to ${g.name}. Only this lobby's people see it there.`)).catch(fail) };
+      }),
+    );
+  return (
+    <div className="app-view app-lobby-view">
+      <div className="app-bar">
+        {info && <AppIcon app={info} size={22} />}
+        <span className="grow">
+          <span className="bold">{channel.name}</span>
+          <span className="muted small lobby-kind"> {info?.name}{l?.kind_name ? ` · ${l.kind_name} lobby` : ""} · only its people see this</span>
+        </span>
+        {l?.can.voice && (
+          <button className={"btn small" + (inVoice ? " red" : " green")} onClick={() => (inVoice ? leaveVoice() : joinVoice(channel.id).catch(fail))}>
+            {inVoice ? "Leave voice" : "Join voice"}
+          </button>
+        )}
+        <button className="btn small secondary" onClick={() => toggleBookmark(bm).catch(fail)} title="Keep it on your left rail. Only you see your bookmarks.">
+          {isBookmarked(bm) ? "Remove bookmark" : "Bookmark"}
+        </button>
+        {l?.can.server_space && (
+          <button className="btn small secondary" onClick={servers} title="Show it in one of your servers, to this lobby's people only">
+            Add to a server
+          </button>
+        )}
+        <button className={"btn small" + (chat ? " primary" : " secondary")} onClick={() => setChat(!chat)}>
+          Chat
+        </button>
+      </div>
+      <div className="app-space-body">
+        {info ? <AppFrame key={channel.id} app={app} door={door} /> : <div className="app-frame-msg muted">This app isn't installed here anymore.</div>}
+        {chat && (
+          <div className="app-space-chat">
+            <ChatView channel={channel} />
+          </div>
+        )}
+      </div>
+    </div>
   );
 }
 

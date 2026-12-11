@@ -122,7 +122,7 @@ export interface Role {
   deny?: number;
 }
 
-export type ChannelKind = "text" | "voice" | "category" | "dm" | "party" | "watch" | "forum" | "stage" | "app" | "game" | "space_type";
+export type ChannelKind = "text" | "voice" | "category" | "dm" | "party" | "applobby" | "watch" | "forum" | "stage" | "app" | "game" | "space_type";
 
 export interface Channel {
   id: string;

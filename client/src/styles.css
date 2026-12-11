@@ -1718,6 +1718,11 @@ body.pop-body > .pop { height: 100vh; }
 .icon-btn.green { color: var(--green) !important; }
 .call-btn.friends, .call-controls .call-btn.friends:hover:not(:disabled) { background: var(--green); color: #fff; }
 .vu-mark { display: inline-flex; }
+/* app lobbies in the left bar: a quiet one (nobody on it) is just its name, dimmed */
+.applobby-row.quiet { opacity: .55; }
+.applobby-row .channel-icon { display: inline-flex; }
+.app-lobby-view .lobby-kind { margin-left: 6px; }
+@media (max-width: 720px) { .app-lobby-view .lobby-kind { display: none; } .app-lobby-view .app-bar { flex-wrap: wrap; } .app-lobby-view .app-bar .grow { flex-basis: calc(100% - 40px); } }
 /* voice marks on a space: blue is the people count, green is voice, red is muted, purple is Just friends */
 .vu-mark.on-voice { color: var(--green); }
 /* a small picture gets a small dot, so the initials still show */

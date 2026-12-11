@@ -13,6 +13,8 @@ function wanted(): string | null {
   const cid = currentChannelId(s);
   const ch = cid ? s.channels[cid] : undefined;
   // chat spaces, and rooms (voice, Watch): being in a room's space counts even after hanging up
+  // (and an app lobby: who is on it is what keeps it open)
+  if (ch?.kind === "applobby") return ch.id;
   return ch && ["text", "voice", "watch", "forum", "stage"].includes(ch.kind) && ch.guild_id ? ch.id : null;
 }
 

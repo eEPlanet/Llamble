@@ -209,22 +209,35 @@ pub struct DoorReq {
 fn door_of(r: &DoorReq) -> &str {
     match r.door.as_deref() {
         Some("space") => "space",
+        Some("lobby") => "lobby",
         Some("shortcut") => "shortcut",
         _ => "home",
     }
+}
+
+/// Doors that lead to a place: a space in a server, or a lobby.
+fn placed(door: &str) -> bool {
+    door == "space" || door == "lobby"
 }
 
 /// Open an app: the signed address of its screens, for this person.
 pub async fn open(State(state): State<Shared>, auth: AuthUser, Path(id): Path<String>, Json(r): Json<DoorReq>) -> ApiResult<Json<Value>> {
     let (v, m) = app_or_404(&state, &id).await?;
     access(&state, &id, &m, &auth.id).await.map_err(|e| AppError::forbidden_msg(e.1))?;
-    if door_of(&r) == "space" {
+    if placed(door_of(&r)) {
         let pid = r.place.as_deref().unwrap_or("");
         if !places::in_place(&state, &id, pid, &auth.id).await {
             return Err(AppError::not_found());
         }
+        // going into a lobby opens it again (it shows on its people's rail while someone is on it)
+        if door_of(&r) == "lobby" {
+            if !super::lobbies::is_lobby_of(&state, &id, pid).await {
+                return Err(AppError::not_found());
+            }
+            super::lobbies::touch(&state, pid, &auth.id).await;
+        }
     }
-    let place = if door_of(&r) == "space" { r.place.as_deref() } else { None };
+    let place = if placed(door_of(&r)) { r.place.as_deref() } else { None };
     runtime::touch(&id, &auth.id, place);
     let status = runtime::status(&id);
     // starting it now saves the first call a wait
@@ -244,7 +257,7 @@ pub async fn open(State(state): State<Shared>, auth: AuthUser, Path(id): Path<St
 pub async fn here(State(state): State<Shared>, auth: AuthUser, Path(id): Path<String>, Json(r): Json<DoorReq>) -> ApiResult<Json<Value>> {
     let (_, m) = app_or_404(&state, &id).await?;
     access(&state, &id, &m, &auth.id).await.map_err(|e| AppError::forbidden_msg(e.1))?;
-    let place = if door_of(&r) == "space" { r.place.as_deref().filter(|p| !p.is_empty()) } else { None };
+    let place = if placed(door_of(&r)) { r.place.as_deref().filter(|p| !p.is_empty()) } else { None };
     if let Some(pid) = place {
         if !places::in_place(&state, &id, pid, &auth.id).await {
             return Err(AppError::not_found());
@@ -266,7 +279,7 @@ pub async fn context(State(state): State<Shared>, auth: AuthUser, Path(id): Path
     let (_, m) = app_or_404(&state, &id).await?;
     access(&state, &id, &m, &auth.id).await.map_err(|e| AppError::forbidden_msg(e.1))?;
     let door = door_of(&r);
-    let place = if door == "space" { r.place.as_deref() } else { None };
+    let place = if placed(door) { r.place.as_deref() } else { None };
     runtime::touch(&id, &auth.id, place);
     Ok(Json(context_for(&state, &id, &m, &auth.id, door, place, r.screen.as_deref()).await))
 }
@@ -285,6 +298,7 @@ pub struct CallReq {
 pub async fn call(State(state): State<Shared>, auth: AuthUser, Path(id): Path<String>, Json(r): Json<CallReq>) -> ApiResult<Json<Value>> {
     let door = match r.door.as_deref() {
         Some("space") => "space",
+        Some("lobby") => "lobby",
         Some("shortcut") => "shortcut",
         _ => "home",
     };

@@ -215,6 +215,7 @@ export function guildPrefs(s: State, gid: string): GuildBoardPrefs {
 /** Where a channel lives in the left bar: its server, Parties, or Direct Messages. */
 export function homeOf(ch: { guild_id?: string | null; kind?: string } | undefined): string {
   if (ch?.guild_id) return ch.guild_id;
+  if (ch?.kind === "applobby") return "@lobby";
   return ch?.kind === "party" ? "@parties" : "@me";
 }
 
@@ -228,7 +229,9 @@ export function currentChannelId(s: State = get()): string | null {
   const g = s.selectedGuild;
   if (g === "@home" || g === "@friends" || g === "@voicemail" || s.guildView[g]) return null;
   const c = s.lastChannel[g];
-  if (c && s.channels[c] && homeOf(s.channels[c]) === g) return c;
+  // (an app lobby is the same lobby wherever it's opened from: its own page, or a server it was added to)
+  if (c && s.channels[c] && (homeOf(s.channels[c]) === g || s.channels[c].kind === "applobby")) return c;
+  if (g === "@lobby") return null;
   if (g === "@me" || g === "@parties") return null;
   const first = Object.values(s.channels)
     .filter((ch) => ch.guild_id === g && ch.kind === "text")
@@ -363,7 +366,7 @@ export function onEvent(l: Listener) {
 // ---------- gateway events ----------
 
 export function handleEvent(t: string, d: any) {
-  if (t === "APP_EVENT" || t === "APPS_UPDATE" || t === "APP_BOOKMARKS" || t === "APP_DEVICES") {
+  if (t === "APP_EVENT" || t === "APPS_UPDATE" || t === "APP_BOOKMARKS" || t === "APP_DEVICES" || t === "APP_LOBBIES") {
     import("./apps").then((m) => m.onAppEvent(t, d));
     return;
   }

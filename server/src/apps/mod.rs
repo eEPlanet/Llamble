@@ -13,6 +13,7 @@
 
 pub mod bridge;
 pub mod gateway;
+pub mod lobbies;
 pub mod places;
 pub mod qr;
 pub mod running;
@@ -43,7 +44,7 @@ const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::URL
 /// How long an uninstalled app's data (and its files, for Restore) is kept.
 pub const KEEP_REMOVED_MS: i64 = 30 * 24 * 3600 * 1000;
 
-pub const DOORS: [&str; 4] = ["home", "space", "shortcut", "standalone"];
+pub const DOORS: [&str; 5] = ["home", "space", "shortcut", "standalone", "lobby"];
 
 pub async fn init(state: &Shared) {
     let _ = sqlx::raw_sql(
@@ -120,6 +121,8 @@ CREATE TABLE IF NOT EXISTS app_bookmarks (
     )
     .execute(&state.db)
     .await;
+    lobbies::init(state).await;
+    lobbies::start(state.clone());
     places::start(state.clone());
     storage::start(state.clone());
     // apps start when someone opens them (or Llamble has something for them); only always-on
@@ -152,6 +155,10 @@ pub fn routes() -> Router<Shared> {
         .route("/api/apps/devices/{id}", delete(gateway::remove_device))
         .route("/api/apps/admin", get(storage::admin_get).put(storage::admin_put))
         .route("/api/apps/spaces", get(places::spaces_mine))
+        .route("/api/apps/lobbies", get(lobbies::list))
+        .route("/api/apps/lobbies/{id}/join", post(lobbies::join))
+        .route("/api/apps/lobbies/{id}/pin", post(lobbies::pin))
+        .route("/api/apps/lobbies/{id}/pin/{guild}", delete(lobbies::unpin))
         .route("/api/apps/running", get(running::list))
         .route("/api/apps/running/stop", post(running::stop))
         .route("/api/apps/{id}", delete(uninstall))
@@ -249,6 +256,7 @@ pub fn check_manifest(m: &Value, platform: &str) -> Result<(), String> {
     if m["client"]["web"].as_str().filter(|p| p.starts_with("client/") && !p.contains("..")).is_none() {
         return Err("This app has no screens (client.web)".into());
     }
+    lobbies::check_manifest(m)?;
     Ok(())
 }
 
@@ -520,6 +528,7 @@ pub async fn forget_now(State(state): State<Shared>, auth: AuthUser, Path(id): P
 /// An uninstalled app's time is up: its files, data and records go.
 pub async fn forget(state: &Shared, id: &str) {
     runtime::stop(id).await;
+    lobbies::remove_app(state, id).await;
     for q in [
         "DELETE FROM app_packages WHERE id = ?",
         "DELETE FROM app_removed WHERE id = ?",
@@ -686,6 +695,11 @@ pub async fn bookmarks(State(state): State<Shared>, auth: AuthUser) -> ApiResult
             let Some((name, gid)) = ch else { continue };
             b["space"] = json!({ "id": target, "name": name, "guild_id": gid });
         }
+        if kind == "lobby" {
+            // a lobby you are no longer one of the people of isn't shown (or named)
+            let Some(l) = lobbies::bookmark_json(&state, &target, &auth.id).await else { continue };
+            b["lobby"] = l;
+        }
         if kind == "shortcut" {
             let Some(s) = m["shortcuts"].as_array().and_then(|a| a.iter().find(|s| s["id"].as_str() == Some(target.as_str()))) else { continue };
             b["shortcut"] = s.clone();
@@ -705,7 +719,10 @@ pub async fn set_bookmarks(State(state): State<Shared>, auth: AuthUser, Json(r):
         return Err(AppError::bad("That's a lot of bookmarks. Remove some first."));
     }
     for b in &r.bookmarks {
-        if !["app", "space", "shortcut"].contains(&b.kind.as_str()) || !safe_id(&b.app) || b.target.len() > 80 {
+        if !["app", "space", "shortcut", "lobby"].contains(&b.kind.as_str()) || !safe_id(&b.app) || b.target.len() > 80 {
+            return Err(AppError::bad("bad bookmark"));
+        }
+        if b.kind == "lobby" && (!lobbies::valid_bookmark(&state, &b.app, &b.target).await || !lobbies::people_of(&state, &b.target).await.contains(&auth.id)) {
             return Err(AppError::bad("bad bookmark"));
         }
     }

@@ -58,6 +58,8 @@ async fn is_place(state: &Shared, app: &str, c: &Chan) -> bool {
     match c.kind.as_str() {
         "app" => c.app_id.as_deref() == Some(app) && c.guild_id.is_some(),
         "party" => true,
+        // one of this app's lobbies (lobbies.rs)
+        super::lobbies::KIND => c.app_id.as_deref() == Some(app),
         "dm" => {
             let bots: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM dm_members d JOIN users u ON u.id = d.user_id WHERE d.channel_id = ? AND u.is_bot = 1").bind(&c.id).fetch_one(&state.db).await.unwrap_or(1);
             bots == 0
@@ -70,6 +72,7 @@ fn place_kind(kind: &str) -> &'static str {
     match kind {
         "app" => "space",
         "party" => "party",
+        super::lobbies::KIND => "lobby",
         _ => "dm",
     }
 }
@@ -87,6 +90,7 @@ async fn place_json(state: &Shared, c: &Chan) -> Value {
             let names: Vec<String> = sqlx::query_scalar("SELECT u.display_name FROM dm_members d JOIN users u ON u.id = d.user_id WHERE d.channel_id = ? ORDER BY d.rowid").bind(&c.id).fetch_all(&state.db).await.unwrap_or_default();
             v["name"] = json!(names.join(", "));
         }
+        "lobby" => v["lobby"] = super::lobbies::place_extra(state, &c.id).await,
         _ => {}
     }
     v
@@ -158,9 +162,10 @@ pub async fn places_for(state: &Shared, app: &str, uid: &str) -> Vec<Value> {
     .await
     .unwrap_or_default();
     let chats: Vec<String> = sqlx::query_scalar(
-        "SELECT c.id FROM channels c JOIN dm_members d ON d.channel_id = c.id WHERE d.user_id = ? AND c.kind IN ('dm', 'party') ORDER BY CASE c.kind WHEN 'dm' THEN 0 ELSE 1 END, c.created_at",
+        "SELECT c.id FROM channels c JOIN dm_members d ON d.channel_id = c.id WHERE d.user_id = ? AND (c.kind IN ('dm', 'party') OR (c.kind = 'applobby' AND c.app_id = ?)) ORDER BY CASE c.kind WHEN 'dm' THEN 0 WHEN 'party' THEN 1 ELSE 2 END, c.created_at",
     )
     .bind(uid)
+    .bind(app)
     .fetch_all(&state.db)
     .await
     .unwrap_or_default();

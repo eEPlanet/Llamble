@@ -2,7 +2,7 @@
 //! Llamble answers with `reply`. Services that need a permission the manifest doesn't list are
 //! refused (`forbidden`).
 
-use super::{has_perm, places, runtime, storage};
+use super::{has_perm, lobbies, places, runtime, storage};
 use crate::error::{new_id, now_ms};
 use crate::state::Shared;
 use dashmap::DashMap;
@@ -74,6 +74,10 @@ pub async fn handle(state: &Shared, app: &str, msg: &Value) -> Value {
         "notify.send" => notify(state, app, &m, id, p).await,
         "share.card" => share_card(state, app, &m, id, p).await,
         "web.lookup" => web_lookup(state, app, id, p).await,
+        s if s.starts_with("lobby.") => match lobbies::service(state, app, &m, s, p).await {
+            Ok(v) => ok(id, v),
+            Err((code, msg)) => fail(id, code, msg),
+        },
         "" => fail(id, "bad_request", "no service"),
         other => fail(id, "bad_request", format!("unknown service {other}")),
     }

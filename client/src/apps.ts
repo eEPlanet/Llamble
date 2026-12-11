@@ -53,25 +53,44 @@ export function runText(state: string | undefined) {
 
 /** How an app was opened: its home, one of its spaces, or a shortcut screen. */
 export interface Door {
-  kind: "home" | "space" | "shortcut";
+  kind: "home" | "space" | "shortcut" | "lobby";
   place?: string | null;
   screen?: string | null;
   params?: any;
 }
 
 export interface Bookmark {
-  kind: "app" | "space" | "shortcut";
+  kind: "app" | "space" | "shortcut" | "lobby";
   app: string;
   target: string;
   name?: string;
   icon?: string | null;
   space?: { id: string; name: string; guild_id: string };
   shortcut?: AppShortcut;
+  lobby?: { id: string; name: string; open: boolean };
+}
+
+/** An app lobby (APP_PROTOCOL 2.1): one shared thing in an app, with its people, chat and voice. */
+export interface AppLobby {
+  id: string;
+  app: string;
+  kind: string;
+  kind_name?: string;
+  thing: string;
+  name: string;
+  /** someone is on it now */
+  open: boolean;
+  /** you are one of its people (otherwise: a lobby anyone may walk into) */
+  mine: boolean;
+  people: number;
+  /** the servers of yours it was added to */
+  guilds: string[];
+  can: { server_space: boolean; voice: boolean; join: boolean };
 }
 
 export interface Place {
   id: string;
-  kind: "space" | "dm" | "party" | "meetup";
+  kind: "space" | "dm" | "party" | "meetup" | "lobby";
   name: string;
   server?: { id: string; name: string };
 }
@@ -83,6 +102,7 @@ interface AppsState {
   removed: { id: string; name: string; removed_at: number; delete_after: number }[];
   store: boolean;
   bookmarks: Bookmark[];
+  lobbies: AppLobby[];
   /** the app open on its own page (Apps library, bookmark, shortcut, notice) */
   open: { app: string; door: Door; n: number } | null;
   /** a screen to open in an app space next time it's shown (a share card's link) */
@@ -91,7 +111,7 @@ interface AppsState {
   picker: { app: string; kinds: string[]; places: Place[]; resolve: (p: Place | null) => void } | null;
 }
 
-export const useApps = create<AppsState>(() => ({ loaded: false, apps: [], manager: false, removed: [], store: false, bookmarks: [], open: null, spaceDoor: {}, picker: null }));
+export const useApps = create<AppsState>(() => ({ loaded: false, apps: [], manager: false, removed: [], store: false, bookmarks: [], lobbies: [], open: null, spaceDoor: {}, picker: null }));
 
 export const PERMISSION_TEXT: Record<string, string> = {
   camera: "Camera: takes photos with your device's camera",
@@ -120,6 +140,34 @@ export async function loadBookmarks() {
     const r = await api("/api/apps/bookmarks");
     useApps.setState({ bookmarks: r.bookmarks });
   } catch {}
+}
+
+export async function loadLobbies() {
+  try {
+    const r = await api("/api/apps/lobbies");
+    useApps.setState({ lobbies: r.lobbies });
+  } catch {}
+}
+
+/** Go into a lobby: on its own page, or in a server it was added to. */
+export function openLobby(id: string, guildId?: string) {
+  if (!useStore.getState().channels[id]) return;
+  selectChannel(guildId || "@lobby", id);
+}
+
+/** Walk into a lobby anyone may be in. */
+export async function joinLobby(l: AppLobby) {
+  const r = await api(`/api/apps/lobbies/${l.id}/join`, { method: "POST" });
+  if (r.channel) useStore.setState((s) => ({ channels: { ...s.channels, [r.channel.id]: { ...s.channels[r.channel.id], ...r.channel } } }));
+  await loadLobbies();
+  openLobby(l.id);
+}
+
+/** Add a lobby to one of your servers, or take it out again. */
+export async function setLobbyInServer(id: string, guildId: string, on: boolean) {
+  if (on) await api(`/api/apps/lobbies/${id}/pin`, { body: { guild_id: guildId } });
+  else await api(`/api/apps/lobbies/${id}/pin/${guildId}`, { method: "DELETE" });
+  await loadLobbies();
 }
 
 const same = (a: Bookmark, b: Bookmark) => a.kind === b.kind && a.app === b.app && (a.target || "") === (b.target || "");
@@ -160,10 +208,15 @@ export function openAppLink(app: string, open: { screen?: string; params?: any }
 }
 
 /** Open a place an app pointed at (open_place). */
-export function openPlace(id: string) {
+export function openPlace(id: string, tries = 10) {
   const ch = useStore.getState().channels[id];
-  if (!ch) return;
+  // a lobby the app made a moment ago may still be on its way here
+  if (!ch) {
+    if (tries > 0) setTimeout(() => openPlace(id, tries - 1), 200);
+    return;
+  }
   if (ch.guild_id) selectChannel(ch.guild_id, ch.id);
+  else if (ch.kind === "applobby") openLobby(ch.id);
   else selectChannel(ch.kind === "party" ? "@parties" : "@me", ch.id);
 }
 
@@ -185,6 +238,10 @@ export function onAppEvent(t: string, d: any) {
     for (const fn of listeners.get(d.app) || []) fn(d.msg);
   } else if (t === "APPS_UPDATE") {
     loadApps();
+    loadBookmarks();
+    loadLobbies();
+  } else if (t === "APP_LOBBIES") {
+    loadLobbies();
     loadBookmarks();
   } else if (t === "APP_BOOKMARKS") {
     loadBookmarks();
