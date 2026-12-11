@@ -319,17 +319,31 @@ export function AppRail() {
 
 export function AppsPage() {
   const s = useApps();
+  const [tab, setTab] = useState<"here" | "get">("here");
   useEffect(() => {
     loadApps();
     loadBookmarks();
   }, []);
   return (
     <div className="library apps-page">
-      <h1 className="library-title">🧩 Apps</h1>
-      {!s.loaded ? (
+      <h1 className="library-title">
+        🧩 Apps
+      </h1>
+      {s.manager && (
+        <div className="watch-tabs">
+          {([["here", "On this Llamble"], ["get", "Get apps"]] as const).map(([k, v]) => (
+            <button key={k} className={"watch-tab" + (tab === k ? " on" : "")} onClick={() => setTab(k)}>
+              {v}
+            </button>
+          ))}
+        </div>
+      )}
+      {tab === "get" && s.manager ? (
+        <StoreApps />
+      ) : !s.loaded ? (
         <p className="muted">Loading…</p>
       ) : !s.apps.length ? (
-        <p className="muted">No apps here yet.{s.manager ? " Add one below." : " Ask an admin to add one."}</p>
+        <p className="muted">No apps here yet.{s.manager ? " Look in Get apps." : " Ask an admin to add one."}</p>
       ) : (
         <div className="apps-grid">
           {s.apps.map((a) => (
@@ -337,7 +351,6 @@ export function AppsPage() {
           ))}
         </div>
       )}
-      {s.manager && <StoreApps />}
     </div>
   );
 }

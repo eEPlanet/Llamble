@@ -15,6 +15,8 @@ import {
 import { answerAsk, askButtons, askText, useAsks } from "../gameask";
 import { setGameVoiceWanted, useGameVoice } from "../gamevoice";
 import { leaveVoice, useVoice } from "../voice";
+import { useIsPhone } from "../phone";
+import type { LobbySheet } from "../gamehub";
 import { Avatar, Icon, Toggle } from "./common";
 
 function TRow({ on, onChange, label }: { on: boolean; onChange: (v: boolean) => void; label: string }) {
@@ -146,17 +148,21 @@ export function GamesPage() {
   }, []);
   if (!enabled) {
     return (
-      <div className="games-page">
-        <h1>Games</h1>
+      <div className="library games-library">
+        <h1 className="library-title">
+          🎲 Games
+        </h1>
         <p className="muted">Games are turned off on this Llamble.</p>
       </div>
     );
   }
   return (
-    <div className="games-page">
-      <h1>Games</h1>
+    <div className="library games-library">
+      <h1 className="library-title">
+        🎲 Games
+      </h1>
       <div className="watch-tabs">
-        {([["here", "Games here"], ["get", "Get games"], ["mine", "My licenses"]] as const).map(([k, v]) => (
+        {([["here", "On this Llamble"], ["mine", "You own"], ["get", "Get games"]] as const).map(([k, v]) => (
           <button key={k} className={"watch-tab" + (tab === k ? " on" : "")} onClick={() => setTab(k)}>
             {v}
           </button>
@@ -197,71 +203,71 @@ export function GamesPage() {
             </div>
           </div>
         ))}
-      {tab === "here" && packages.length === 0 && <p className="muted">No games are here yet. Look in Get games.</p>}
-      {tab === "here" && packages.map((p) => (
-        <div key={p.id} className="game-card">
-          <div className="game-card-head">
-            {p.store?.cover ? <img className="game-cover" src={p.store.cover} alt="" width={96} height={54} style={{ objectFit: "cover", borderRadius: 6 }} /> : <Icon name="gamepad" size={26} />}
-            <div className="grow">
-              <div className="bold">{p.store?.title || p.name}</div>
-              <div className="muted small">
-                {[p.studio, seatText(p), p.playing ? `${p.playing} playing` : ""].filter(Boolean).join(" · ")}
-              </div>
-              {p.store?.tagline && <div className="small">{p.store.tagline}</div>}
-            </div>
-            {p.update?.status === "available" && (
-              <button className="btn" onClick={() => updateGame(p.id)} title={`Version ${p.update.version} from the Llamble Store`}>
-                Update
+      {tab === "here" && packages.length === 0 && <p className="muted">No games are here yet.{manager ? " Look in Get games." : " Ask an admin to add one."}</p>}
+      {tab === "here" && (
+        <div className="apps-grid">
+          {packages.map((p) => (
+            <div key={p.id} className="app-tile game-tile">
+              <button className="tile-art" onClick={() => openGameHub(p.id)} aria-label={`Open ${p.store?.title || p.name}`}>
+                {p.store?.cover ? <img src={p.store.cover} alt="" /> : <Icon name="gamepad" size={44} />}
+                {p.playing > 0 && <span className="tile-live">{p.playing} playing</span>}
               </button>
-            )}
-            <button className="btn secondary" onClick={() => openGameHub(p.id)}>
-              Lobbies
-            </button>
-          </div>
-          {p.update && (
-            <div className={"muted small game-update-note" + (p.update.status === "failed" ? " error" : "")}>
-              {p.update.status === "available"
-                ? `Update available: version ${p.update.version}.`
-                : p.update.status === "queued"
-                  ? `Updating to version ${p.update.version} when the matches on this version end.`
-                  : `The update to version ${p.update.version} didn't install${p.update.error ? `: ${p.update.error}` : ""}. Press Update to try again.`}
-              {p.update.status === "failed" && (
-                <button className="link-btn small" onClick={() => updateGame(p.id)}>
-                  Update
-                </button>
-              )}
-            </div>
-          )}
-          {p.store?.description && <p className="small game-description">{p.store.description}</p>}
-          <div className="game-list">
-            {p.games.map((g) => (
-              <div key={g.id} className="game-row">
-                <div className="grow">
-                  <div>
-                    {g.name}
+              <div>
+                <div className="bold">{p.store?.title || p.name}</div>
+                <div className="muted small">{[p.studio, seatText(p)].filter(Boolean).join(" · ")}</div>
+              </div>
+              {p.store?.tagline && <p className="small">{p.store.tagline}</p>}
+              <ul className="tile-games small">
+                {p.games.map((g) => (
+                  <li key={g.id} className="game-row">
+                    <span className="bold">{g.name}</span>
                     {g.rating && <span className="game-rating" title="Age rating (rated by the publisher)"> {ratingName(g.rating)}</span>}
-                  </div>
-                  {g.blurb && <div className="muted small">{g.blurb}</div>}
-                  {(g as any).hosting?.how === "unavailable" && <div className="muted small hosting-unavailable">{(g as any).hosting.text}</div>}
-                  {(g as any).hosting?.how === "player" && <div className="muted small">Hosted by a player on the Llamble Windows app</div>}
+                    {g.blurb && <span className="muted"> {g.blurb}</span>}
+                    {(g as any).hosting?.how === "unavailable" && <div className="muted hosting-unavailable">{(g as any).hosting.text}</div>}
+                    {(g as any).hosting?.how === "player" && <div className="muted">Hosted by a player on the Llamble Windows app</div>}
+                  </li>
+                ))}
+              </ul>
+              {p.update && (
+                <div className={"muted small game-update-note" + (p.update.status === "failed" ? " error" : "")}>
+                  {p.update.status === "available"
+                    ? `Update available: version ${p.update.version}.`
+                    : p.update.status === "queued"
+                      ? `Updating to version ${p.update.version} when the matches on this version end.`
+                      : `The update to version ${p.update.version} didn't install${p.update.error ? `: ${p.update.error}` : ""}.`}
                 </div>
-                <button className="btn" disabled={!canPlay(p)} onClick={() => startLobby(p.id, g.id, "games", "open")}>
-                  Host
+              )}
+              <div className="row gap wrap tile-actions">
+                <button className="btn primary small" onClick={() => openGameHub(p.id)}>
+                  Open
                 </button>
-                <button className="btn secondary" disabled={!canPlay(p)} onClick={() => call(p.id, { op: "quick_match", game: g.id }).then((r) => r.ok && openGameHub(p.id))}>
-                  Quick match
-                </button>
-                <button className={"btn secondary" + (statsOf === p.id + "/" + g.id ? " on" : "")} onClick={() => setStatsOf(statsOf === p.id + "/" + g.id ? "" : p.id + "/" + g.id)}>
+                {(p.update?.status === "available" || p.update?.status === "failed") && (
+                  <button className="btn secondary small" onClick={() => updateGame(p.id)} title={`Version ${p.update.version} from the Llamble Store`}>
+                    Update
+                  </button>
+                )}
+                <button className={"btn secondary small" + (statsOf.startsWith(p.id + "/") ? " on" : "")} onClick={() => setStatsOf(statsOf.startsWith(p.id + "/") ? "" : p.id + "/" + (p.games[0]?.id ?? ""))}>
                   Leaderboards
                 </button>
               </div>
-            ))}
-          </div>
-          {p.games.filter((g) => statsOf === p.id + "/" + g.id).map((g) => (
-            <GameStats key={g.id} p={p} g={g} />
+              {statsOf.startsWith(p.id + "/") && (
+                <div className="tile-stats">
+                  {p.games.length > 1 && <Seg value={statsOf} onChange={setStatsOf} options={p.games.map((g) => [p.id + "/" + g.id, g.name] as [string, string])} />}
+                  {p.games.filter((g) => statsOf === p.id + "/" + g.id).map((g) => (
+                    <GameStats key={g.id} p={p} g={g} />
+                  ))}
+                </div>
+              )}
+              {p.store?.description && (
+                <details className="small muted">
+                  <summary>About</summary>
+                  <p className="game-description">{p.store.description}</p>
+                </details>
+              )}
+            </div>
           ))}
         </div>
-      ))}
+      )}
     </div>
   );
 }
@@ -276,20 +282,15 @@ export function GameHubView({ scope }: { scope: string }) {
     if (!p) loadGames();
   }, [id]);
   if (!p) return <div className="games-page muted">Loading…</div>;
+  if (lobby)
+    return (
+      <div className="games-page in-lobby">
+        <LobbySpace lobby={lobby} p={p} />
+      </div>
+    );
   return (
     <div className="games-page">
-      <h1>
-        <Icon name="gamepad" size={26} /> {p.name}
-      </h1>
-      <div className="muted small">{seatText(p)}</div>
-      {!!p.seats.lends?.length && (
-        <div className="muted small game-lends">
-          Lent here:{" "}
-          {p.seats.lends.map((l) => `${l.mine ? "you" : l.owner_name} (${l.unlimited ? "unlimited" : `${l.seats} seat${l.seats === 1 ? "" : "s"}`}${l.reserved ? `, ${l.reserved} reserved` : ""})`).join(", ")}
-        </div>
-      )}
-      <AddonsLine p={p} />
-      {lobby ? <LobbySpace lobby={lobby} p={p} /> : <PickLobby p={p} />}
+      <PickLobby p={p} />
     </div>
   );
 }
@@ -312,8 +313,9 @@ function PickLobby({ p }: { p: GamePackage }) {
   const [asking, setAsking] = useState<GameOption[] | null>(null);
   const setMineF = (f: Partial<typeof mine>) => (setLobbyFilters(f), setMine({ ...mine, ...f }));
   // the list didn't come (an older server, or no connection): say so instead of "Loading…" forever
-  const [failed, setFailed] = useState(false);
-  const reload = () => loadPlaces(id).then((x) => (x ? (setPlaces(x), setFailed(false)) : setFailed(true)));
+  const [failed, setFailed] = useState<boolean | string>(false);
+  const [showFilters, setShowFilters] = useState(false);
+  const reload = () => loadPlaces(id).then((x) => (typeof x === "string" || !x ? setFailed(x || true) : (setPlaces(x), setFailed(false))));
   useEffect(() => {
     reload();
     const t = setInterval(reload, 15000);
@@ -337,84 +339,103 @@ function PickLobby({ p }: { p: GamePackage }) {
     if (ask.length) setAsking(ask);
     else newLobby(p.id, g);
   };
+  const nFilters = (mine.maxRating !== "ao" ? 1 : 0) + (mine.genre ? 1 : 0) + (mine.mine ? 1 : 0) + (mine.notFull ? 1 : 0) + Object.keys(filters).length;
   return (
     <div className="pick-lobby">
-      <p className="muted">Pick a lobby, or start one. Nothing runs until someone presses Start.</p>
-      <div className="game-host-row">
-        {p.games.length > 1 && (
-          <select value={g} onChange={(e) => setGame(e.target.value)}>
-            {p.games.map((x) => (
-              <option key={x.id} value={x.id}>
-                {x.name}
-                {x.addon ? ` (add-on: ${p.addons?.find((a) => a.id === x.addon)?.name ?? x.addon})` : ""}
-              </option>
-            ))}
-          </select>
-        )}
-        <button className="btn" disabled={!canPlay(p)} onClick={startNew}>
+      <div className="pick-top">
+        {p.store?.cover ? <img className="pick-icon" src={p.store.cover} alt="" /> : <div className="pick-icon"><Icon name="gamepad" size={28} /></div>}
+        <div className="grow">
+          <h1>{p.store?.title || p.name}</h1>
+          <div className="muted">Pick a lobby, or start one. Nothing runs until someone presses Start.</div>
+        </div>
+        <button className="btn primary big" disabled={!canPlay(p)} onClick={startNew}>
           New lobby
         </button>
-        <button className="btn secondary" disabled={!canPlay(p)} onClick={() => call(p.id, { op: "quick_match", game: g })}>
+      </div>
+      <div className="pick-sub">
+        {p.games.length > 1 && (
+          <Seg value={g} onChange={setGame} options={p.games.map((x) => [x.id, x.name] as [string, string])} />
+        )}
+        <span className="grow" />
+        <button className="btn secondary small" disabled={!canPlay(p)} onClick={() => call(p.id, { op: "quick_match", game: g })} title="Join any open lobby with room, or start one">
           Quick match
         </button>
-        <button className="btn secondary" onClick={() => openGame(p.id, g)}>
+        <button className="btn secondary small" onClick={() => openGame(p.id, g)}>
           Open the game
         </button>
       </div>
-      <div className="pick-head">
-        <h3>Open lobbies</h3>
-        <Seg value={tab} onChange={setTab} options={[["here", "Here"], ["sisters", "Sister Llambles"], ["network", "Network"]]} />
+      <div className="muted small">
+        {seatText(p)}
+        {!!p.seats.lends?.length && (
+          <span className="game-lends">
+            {" · "}Lent here:{" "}
+            {p.seats.lends.map((l) => `${l.mine ? "you" : l.owner_name} (${l.unlimited ? "unlimited" : `${l.seats} seat${l.seats === 1 ? "" : "s"}`}${l.reserved ? `, ${l.reserved} reserved` : ""})`).join(", ")}
+          </span>
+        )}
       </div>
-      {tab === "here" && (
-        <>
-          <LobbyFiltersBar f={mine} set={setMineF} genres={genres} />
-          {filterable.length > 0 && (
-            <div className="lobby-filters">
-              {filterable.map((o) => (
-                <label key={o.key}>
-                  {o.label}
-                  <select value={filters[o.key] ?? ""} onChange={(e) => setFilters((f) => { const n = { ...f }; if (e.target.value === "") delete n[o.key]; else n[o.key] = e.target.value; return n; })}>
-                    <option value="">Any</option>
-                    {(o.type === "bool" ? [{ label: "On", value: true }, { label: "Off", value: false }] : o.choices ?? []).map((c) => (
-                      <option key={c.label} value={JSON.stringify(c.value ?? null)}>
-                        {c.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              ))}
-            </div>
+      <AddonsLine p={p} />
+      <div className="pick-grid">
+        <div className="lobby-box">
+          <div className="pick-head">
+            <span className="lobby-group-head grow">Open lobbies</span>
+            {tab === "here" && (
+              <button className={"btn link small" + (showFilters ? " on" : "")} onClick={() => setShowFilters(!showFilters)}>
+                Filters{nFilters ? ` (${nFilters})` : ""}
+              </button>
+            )}
+          </div>
+          <Seg value={tab} onChange={setTab} options={[["here", "Here"], ["sisters", "Sister Llambles"], ["network", "Network"]]} />
+          {tab === "here" && showFilters && (
+            <>
+              <LobbyFiltersBar f={mine} set={setMineF} genres={genres} />
+              {filterable.length > 0 && (
+                <div className="lobby-filters">
+                  {filterable.map((o) => (
+                    <label key={o.key}>
+                      {o.label}
+                      <select value={filters[o.key] ?? ""} onChange={(e) => setFilters((f) => { const n = { ...f }; if (e.target.value === "") delete n[o.key]; else n[o.key] = e.target.value; return n; })}>
+                        <option value="">Any</option>
+                        {(o.type === "bool" ? [{ label: "On", value: true }, { label: "Off", value: false }] : o.choices ?? []).map((c) => (
+                          <option key={c.label} value={JSON.stringify(c.value ?? null)}>
+                            {c.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  ))}
+                </div>
+              )}
+            </>
           )}
-        </>
-      )}
-      {!places && !failed && <p className="muted">Loading…</p>}
-      {!places && failed && (
-        <p className="muted">
-          Couldn't get the lobbies from this Llamble. It may be running an older version than this app, or the connection dropped.{" "}
-          <button className="link-btn" onClick={reload}>
-            Try again
-          </button>
-        </p>
-      )}
-      {places && shown.length === 0 && (
-        <p className="muted">
-          {tab === "here"
-            ? `No open lobbies right now${open.length ? " that match your filters" : ""}. Start one and invite people, or open it.`
-            : tab === "sisters"
-              ? "No sister Llambles are connected to this one yet."
-              : "This Llamble isn't on the network yet."}
-        </p>
-      )}
-      {shown.map((l) => (
-        <LobbyRow key={l.id} l={l} p={p} />
-      ))}
-      {!!places?.mine.length && (
-        <>
-          <h3>Your lobbies and invites</h3>
-          {places.mine.map((l) => (
+          {!places && !failed && <p className="muted">Loading…</p>}
+          {!places && failed && (
+            <p className="muted">
+              Couldn't get the lobbies from this Llamble{failed === true ? "" : ` (${failed})`}.{" "}
+              <button className="link-btn" onClick={reload}>
+                Try again
+              </button>
+            </p>
+          )}
+          {places && shown.length === 0 && (
+            <p className="muted">
+              {tab === "here"
+                ? `No open lobbies right now${open.length ? " that match your filters" : ""}. Start one and invite people, or open it.`
+                : tab === "sisters"
+                  ? "No sister Llambles are connected to this one yet."
+                  : "This Llamble isn't on the network yet."}
+            </p>
+          )}
+          {shown.map((l) => (
+            <LobbyRow key={l.id} l={l} p={p} />
+          ))}
+        </div>
+        <div className="lobby-box">
+          <div className="lobby-group-head">Your lobbies and invites</div>
+          {places && !places.mine.length && <p className="muted">None right now. A lobby you start or are invited to shows here.</p>}
+          {(places?.mine ?? []).map((l) => (
             <div key={l.id} className="lobby-row my-lobby">
               <div className="grow">
-                <div>{l.origin?.kind === "party" || l.origin?.kind === "dm" ? (l.origin_name ? `${l.origin_name}` : "Your party's lobby") : `${l.host_name}'s lobby`}</div>
+                <div className="bold">{l.origin?.kind === "party" || l.origin?.kind === "dm" ? (l.origin_name ? `${l.origin_name}` : "Your party's lobby") : `${l.host_name}'s lobby`}</div>
                 <div className="muted small">
                   {[
                     l.origin?.kind === "party" || l.origin?.kind === "dm" ? "the party's lobby" : l.invited ? `${l.host_name} invited you` : accessText(l.access, l.reach),
@@ -425,41 +446,42 @@ function PickLobby({ p }: { p: GamePackage }) {
                     .join(" · ")}
                 </div>
               </div>
-              <button className="btn" onClick={() => joinLobby(p.id, l.id)}>
+              <button className="btn primary" onClick={() => joinLobby(p.id, l.id)}>
                 Open
               </button>
             </div>
           ))}
-        </>
-      )}
-      {!!places?.spaces.length && (
-        <>
-          <h3>Spaces in your servers <span className="muted small">(the same place every time)</span></h3>
-          {places.spaces.map((sp) => (
-            <div key={sp.channel} className="lobby-row game-space-row">
-              <div className="grow">
-                <div>
-                  {sp.guild_name} › {sp.name}
+        </div>
+        <div className="lobby-box pick-spaces">
+          <div className="lobby-group-head">Spaces in your servers (same place every time)</div>
+          {places && !places.spaces.length && <p className="muted">No spaces for this yet. A lobby can be kept as a space with Keep it.</p>}
+          <div className="pick-space-grid">
+            {(places?.spaces ?? []).map((sp) => (
+              <div key={sp.channel} className="lobby-row game-space-row">
+                <div className="grow">
+                  <div className="bold">
+                    {sp.guild_name} › {sp.name}
+                  </div>
+                  <div className="muted small">
+                    {[
+                      sp.access === "private" ? "private space" : "public space",
+                      sp.locked ? "locked by staff" : "",
+                      sp.usually.length ? `usually ${andList(sp.usually)}` : "",
+                      sp.here.length ? `${andList(sp.here)} ${sp.here.length === 1 ? "is" : "are"} here` : "nobody here",
+                      sp.state === "playing" ? "playing" : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </div>
                 </div>
-                <div className="muted small">
-                  {[
-                    sp.access === "private" ? "private space" : "public space",
-                    sp.locked ? "locked by staff" : "",
-                    sp.usually.length ? `usually ${andList(sp.usually)}` : "",
-                    sp.here.length ? `${andList(sp.here)} ${sp.here.length === 1 ? "is" : "are"} here` : "nobody here",
-                    sp.state === "playing" ? "playing" : "",
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
-                </div>
+                <button className="btn secondary" disabled={sp.locked} onClick={() => enterSpace(p.id, sp.channel).then((r) => r.ok && openGameHub(p.id))}>
+                  Go in
+                </button>
               </div>
-              <button className="btn" disabled={sp.locked} onClick={() => enterSpace(p.id, sp.channel).then((r) => r.ok && openGameHub(p.id))}>
-                Go in
-              </button>
-            </div>
-          ))}
-        </>
-      )}
+            ))}
+          </div>
+        </div>
+      </div>
       {asking && gi && (
         <AskEachTime
           game={gi}
@@ -620,7 +642,12 @@ function LobbySpace({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
   const seat = useGames((s) => s.seat);
   const frame = useGames((s) => s.frame);
   const [text, setText] = useState("");
-  const [sheet, setSheet] = useState<null | "settings" | "access" | "keep">(null);
+  const sheet = useGames((s) => s.lobbySheet);
+  const setSheet = (x: LobbySheet) => useGames.setState({ lobbySheet: x });
+  const phone = useIsPhone();
+  // a sheet belongs to the lobby it was opened in
+  useEffect(() => () => useGames.setState({ lobbySheet: null }), [lobby.id]);
+  const [tab, setTab] = useState<"lobby" | "people" | "chat" | "voice">("lobby");
   const me = lobby.members.find((m) => m.user === lobby.you);
   const host = lobby.host === lobby.you;
   const info = p.games.find((x) => x.id === lobby.game);
@@ -636,6 +663,8 @@ function LobbySpace({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
   const filled = lobby.members.filter((m) => m.slot !== null).length;
   const canStart = host && !playing && !tOn && filled >= (info?.slots?.min ?? 2) && !notReady;
   const inQueue = !!me?.queue;
+  const openSeats = Array.from({ length: max }, (_, i) => i).filter((i) => !lobby.members.some((m) => m.slot === i)).length;
+  const firstOpen = Array.from({ length: max }, (_, i) => i).find((i) => !lobby.members.some((m) => m.slot === i)) ?? max;
   const nextMatch = t && t.next !== null ? t.matches[t.next] : null;
   const waitLabel = (m: (typeof lobby.members)[number]) => {
     if (tOn) {
@@ -647,37 +676,12 @@ function LobbySpace({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
     if (m.waiting) return "waiting for a seat";
     return "watching";
   };
+  const inFrame = frame?.package === p.id;
+  const openIt = () => (inFrame ? showFrame(true) : openGame(p.id, lobby.game, lobby.id));
+  const show = (k: "lobby" | "people" | "chat" | "voice") => !phone || tab === k;
+  const playingCount = lobby.members.filter((m) => m.slot !== null).length;
   return (
-    <div className="lobby-space">
-      <div className="session-card lobby-head">
-        <div className="grow">
-          <div className="bold">
-            {gameName(p.id, lobby.game)} <span className={"session-state " + lobby.state}>{STATE_NAMES[lobby.state] ?? lobby.state}</span>
-          </div>
-          <StatusView st={lobby.status} />
-          <div className="muted small">
-            Host: {host ? "you" : lobby.members.find((m) => m.user === lobby.host)?.name} · {filled} of {max} playing
-            {lobby.queue?.length ? ` · ${lobby.queue.length} next up` : ""} · {ROTATION_NAMES[lobby.rotation ?? "hold"]} · {whoText(lobby)}
-            {originText(lobby.origin) ? <span className="lobby-origin"> · {originText(lobby.origin)}</span> : null}
-          </div>
-          <div className="lobby-summary">
-            <span className="grow">{lobby.summary || spectatorText(lobby.settings, lobby.privacy, lobby.join, lobby.origin)}</span>
-            {host && (
-              <button className="btn small secondary" onClick={() => setSheet("settings")}>
-                Settings
-              </button>
-            )}
-          </div>
-          <SeriesLine lobby={lobby} host={host} send={send} />
-          <div className="muted small program-state" data-program={lobby.program ?? "not_running"}>
-            Status: {programText(lobby)}
-          </div>
-          {lobby.options_in === "game" && <div className="muted small">The game's own settings are set in its lobby: Open the game.</div>}
-        </div>
-        <button className="btn" onClick={() => (frame?.package === p.id ? showFrame(true) : openGame(p.id, lobby.game, lobby.id))}>
-          {frame?.package === p.id ? "Back to the game" : "Open the game"}
-        </button>
-      </div>
+    <div className={"lobby-space" + (phone ? " phone" : "")}>
       {seat && seat.state === "waiting" && <div className="lobby-note">All seats are in use. You're number {seat.position} in line.</div>}
       {seat && seat.state === "offered" && (
         <div className="lobby-note">
@@ -688,142 +692,259 @@ function LobbySpace({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
         </div>
       )}
       {host && lobby.access === "invited" && !playing && humans.filter((m) => !m.bot).length === 1 && (
-        <div className="lobby-note new-lobby-note">
+        <div className="new-lobby-note">
           <span className="grow">
-            <b>New lobby: just you so far.</b> Invite people, or open it so others can find it. The game isn't running yet: it starts when you press Start.
+            <b>New lobby: just you so far</b>
+            <span className="muted">Invite people, or open it so others can find it. The game isn't running yet: it starts when you press Start.</span>
           </span>
-          <button className="btn small secondary" onClick={() => setSheet("access")}>
+          <button className="btn secondary" onClick={() => setSheet("access")}>
             Open it
           </button>
-          <button className="btn small" onClick={() => useGames.setState({ inviting: true })}>
+          <button className="btn primary" onClick={() => useGames.setState({ inviting: true })}>
             Invite
           </button>
         </div>
       )}
-      <LobbyAccessBox lobby={lobby} host={host} send={send} open={(x) => setSheet(x)} />
-      {t && <Bracket t={t} />}
-      <GameVoice lobby={lobby} />
-      <LobbyVoiceChannels lobby={lobby} />
-      {lobby.teams ? (
-        <TeamBoxes lobby={lobby} send={send} host={host} playing={playing} levels={info?.bots?.levels} />
-      ) : (
-      <div className="lobby-group">
-        <div className="lobby-group-head">Playing</div>
-        <div className="lobby-slots">
-          {Array.from({ length: max }, (_, i) => {
-            const m = lobby.members.find((x) => x.slot === i);
-            return (
-              <div key={i} className="lobby-slot">
-                <span className="slot-name">{names[i] ?? `Slot ${i + 1}`}</span>
-                {m ? (
-                  <span className="grow">
-                    {m.name}
-                    {m.user === lobby.you ? " (you)" : ""}
-                    {m.user === lobby.host ? " · host" : ""}
-                    {!m.bot && !playing && m.user !== lobby.host ? (m.ready ? " · ready" : " · not ready") : ""}
-                    {m.away ? " · away" : ""}
-                  </span>
-                ) : (
-                  <span className="grow muted">Open</span>
-                )}
-                {m && host && m.user !== lobby.you && !playing && (
-                  <button className="btn small secondary" onClick={() => send({ op: "kick", user: m.user })}>
-                    {m.bot ? "Remove" : "Kick"}
-                  </button>
-                )}
-                {m && !host && m.away && !m.bot && m.user !== lobby.you && (
-                  <button className="btn small secondary" onClick={() => send({ op: "vote_kick", user: m.user })}>
-                    Vote kick
-                  </button>
-                )}
-              </div>
-            );
-          })}
+      {phone && (
+        <div className="lobby-tabs" role="tablist">
+          {(
+            [
+              ["lobby", "Lobby"],
+              ["people", `People · ${humans.length}`],
+              ["chat", "Chat"],
+              ["voice", "Voice"],
+            ] as const
+          ).map(([k, v]) => (
+            <button key={k} role="tab" aria-selected={tab === k} className={"lobby-tab" + (tab === k ? " on" : "")} onClick={() => setTab(k)}>
+              {v}
+            </button>
+          ))}
         </div>
-      </div>
       )}
-      <Standings lobby={lobby} />
-      <div className="lobby-group">
-        <div className="lobby-group-head">Waiting</div>
-        {waitingList.length === 0 && <div className="muted small">Nobody is waiting.</div>}
-        {waitingList.map((m) => (
-          <div key={m.user} className="lobby-wait">
-            <span className="grow">
-              {m.name}
-              {m.user === lobby.you ? " (you)" : ""}
-              {m.user === lobby.host ? " · host" : ""}
-              {m.away ? " · away" : ""}
-            </span>
-            <span className={"wait-tag" + (waitLabel(m).startsWith("next up") ? " next" : "")}>{waitLabel(m)}</span>
-            {host && m.user !== lobby.you && (
-              <button className="btn small secondary" onClick={() => send({ op: "kick", user: m.user })}>
-                Kick
+      <div className="lobby-cols">
+        {show("lobby") && (
+          <div className="lobby-main">
+            <div className="session-card lobby-head">
+              <div className="grow">
+                <div className="bold">
+                  {p.name} · {gameName(p.id, lobby.game)} <span className={"session-state " + lobby.state}>{STATE_NAMES[lobby.state] ?? lobby.state}</span>
+                </div>
+                <div className="lobby-summary muted small">
+                  {[lobby.summary || spectatorText(lobby.settings, lobby.privacy, lobby.join, lobby.origin), lobby.rotation && lobby.rotation !== "hold" ? ROTATION_NAMES[lobby.rotation] : ""].filter(Boolean).join(" · ")}
+                  {originText(lobby.origin) ? <span className="lobby-origin"> · {originText(lobby.origin)}</span> : null}
+                </div>
+                <StatusView st={lobby.status} />
+                <SeriesLine lobby={lobby} host={host} send={send} />
+              </div>
+              {host && (
+                <button className="btn secondary" onClick={() => setSheet("settings")}>
+                  Settings
+                </button>
+              )}
+            </div>
+            {t && <Bracket t={t} />}
+            <div className="lobby-feed">
+              {playing && (me?.spectator || me?.slot === null) ? (
+                <WatchArea lobby={lobby} p={p} />
+              ) : (
+                <div className="lobby-feed-empty muted">
+                  {playing ? "You're playing in this match." : lobby.state === "ended" ? "That match is over." : "The feed shows here once a match starts"}
+                </div>
+              )}
+            </div>
+            <div className="lobby-actions">
+              <button className="btn green" onClick={openIt}>
+                {inFrame ? "Back to the game" : "Open the game"}
               </button>
+              {host && !tOn && (
+                <button className="btn primary" disabled={!canStart} onClick={() => send({ op: lobby.state === "ended" ? "rematch" : "start" })} title={notReady ? "Waiting for everyone to be ready" : ""}>
+                  {lobby.state === "ended" ? "Rematch" : "Start"}
+                </button>
+              )}
+              {!host && me && me.slot !== null && !playing && !tOn && (
+                <button className="btn primary" onClick={() => send({ op: "ready", on: !me.ready })}>
+                  {me.ready ? "Not ready" : "Ready"}
+                </button>
+              )}
+              {me && me.slot === null && !inQueue && !tOn && (
+                <button className="btn secondary" onClick={() => send({ op: "queue_join" })}>
+                  Join the queue
+                </button>
+              )}
+              {me && (inQueue || (me.slot !== null && !playing && !tOn)) && (
+                <button className="btn secondary" onClick={() => send({ op: "queue_leave" })}>
+                  Just watch
+                </button>
+              )}
+              {host && playing && lobby.realtime && (
+                <button className="btn secondary" onClick={() => send({ op: "stop" })} title="Ends the game for everyone">
+                  Stop the game
+                </button>
+              )}
+              <button className="btn secondary" onClick={() => useGames.setState({ inviting: true })}>
+                Invite
+              </button>
+              <span className="grow" />
+              <button className="btn secondary" onClick={() => leaveLobby()}>
+                Leave
+              </button>
+            </div>
+            <div className="muted small program-state" data-program={lobby.program ?? "not_running"}>
+              {lobby.options_in === "game"
+                ? "This game is set up in its own lobby: Open the game."
+                : "This page is the waiting and watching area. The game's own lobby opens with Open the game."}{" "}
+              Status: {programText(lobby)}
+            </div>
+            {(lobby as any).hosting?.by === "player" && (
+              <div className="muted small lobby-hosted">
+                Hosted by a player: {(lobby as any).hosting.host_name || "someone here"}'s PC runs this game. Casual stats count; it isn't a ranked match.
+              </div>
+            )}
+            <LobbyAddons lobby={lobby} send={send} host={host} playing={playing} />
+          </div>
+        )}
+        {(show("people") || show("chat")) && (
+          <div className="lobby-right">
+            {show("people") && (
+              <div className="lobby-box lobby-people">
+                {lobby.teams ? (
+                  <TeamBoxes lobby={lobby} send={send} host={host} playing={playing} levels={info?.bots?.levels} />
+                ) : (
+                  <div className="lobby-group">
+                    <div className="lobby-group-head">
+                      Playing · {playingCount} of {max}
+                    </div>
+                    <div className="lobby-slots">
+                      {Array.from({ length: max }, (_, i) => {
+                        const m = lobby.members.find((x) => x.slot === i);
+                        // open seats past the first one fold into one line, so twelve seats aren't twelve rows
+                        if (!m && i > firstOpen) return null;
+                        return (
+                          <div key={i} className={"lobby-slot" + (m ? "" : " open")}>
+                            {names[i] && <span className="slot-name">{names[i]}</span>}
+                            {m ? (
+                              <span className="grow">
+                                {m.name}
+                                {m.user === lobby.you ? " (you)" : ""}
+                                {m.user === lobby.host ? " · host" : ""}
+                                {!m.bot && !playing && m.user !== lobby.host ? (m.ready ? " · ready" : " · not ready") : ""}
+                                {m.away ? " · away" : ""}
+                              </span>
+                            ) : (
+                              <span className="grow muted">{openSeats > 1 && !names[i] ? `${openSeats} open seats` : "Open"}</span>
+                            )}
+                            {m && host && m.user !== lobby.you && !playing && (
+                              <button className="btn small secondary" onClick={() => send({ op: "kick", user: m.user })}>
+                                {m.bot ? "Remove" : "Kick"}
+                              </button>
+                            )}
+                            {m && !host && m.away && !m.bot && m.user !== lobby.you && (
+                              <button className="btn small secondary" onClick={() => send({ op: "vote_kick", user: m.user })}>
+                                Vote kick
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+                <Standings lobby={lobby} />
+                <div className="lobby-group">
+                  <div className="lobby-group-head">Waiting · {waitingList.length}</div>
+                  {waitingList.length === 0 && <div className="muted small">Nobody is waiting.</div>}
+                  {waitingList.map((m) => (
+                    <div key={m.user} className="lobby-wait">
+                      <span className="grow">
+                        {m.name}
+                        {m.user === lobby.you ? " (you)" : ""}
+                        {m.user === lobby.host ? " · host" : ""}
+                        {m.away ? " · away" : ""}
+                      </span>
+                      <span className={"wait-tag" + (waitLabel(m).startsWith("next up") ? " next" : "")}>{waitLabel(m)}</span>
+                      {host && m.user !== lobby.you && (
+                        <button className="btn small secondary" onClick={() => send({ op: "kick", user: m.user })}>
+                          Kick
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+            {show("chat") && (
+              <div className="lobby-box lobby-chat">
+                <div className="lobby-group-head">Lobby chat</div>
+                <div className="lobby-chat-lines">
+                  {chat.length === 0 && <div className="muted small">{me?.spectator ? "Spectators chat with each other here." : "Chat with the lobby."}</div>}
+                  {chat.map((c, i) => (
+                    <div key={(c.at ?? 0) + ":" + i} className="lobby-chat-line">
+                      <span className="bold">{users[c.from]?.display_name || c.name}</span>
+                      {c.spectator ? <span className="muted small"> (watching)</span> : null}: {c.text}
+                    </div>
+                  ))}
+                </div>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (text.trim()) send({ op: "chat", text });
+                    setText("");
+                  }}
+                >
+                  <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Message the lobby" maxLength={500} />
+                </form>
+              </div>
             )}
           </div>
-        ))}
+        )}
+        {phone && tab === "voice" && (
+          <div className="lobby-box">
+            <LobbySide lobby={lobby} p={p} />
+          </div>
+        )}
       </div>
-      {playing && (me?.spectator || me?.slot === null) && <WatchArea lobby={lobby} p={p} />}
-      <div className="lobby-actions">
-        {me && me.slot === null && !inQueue && !tOn && (
-          <button className="btn" onClick={() => send({ op: "queue_join" })}>
-            Join the queue
-          </button>
-        )}
-        {me && (inQueue || (me.slot !== null && !playing && !tOn)) && (
-          <button className="btn secondary" onClick={() => send({ op: "queue_leave" })}>
-            Just watch
-          </button>
-        )}
-        {!host && me && me.slot !== null && !playing && !tOn && (
-          <button className="btn" onClick={() => send({ op: "ready", on: !me.ready })}>
-            {me.ready ? "Not ready" : "Ready"}
-          </button>
-        )}
-        {host && playing && lobby.realtime && (
-          <button className="btn secondary" onClick={() => send({ op: "stop" })} title="Ends the game for everyone">
-            Stop the game
-          </button>
-        )}
-        {host && !tOn && (
-          <button className="btn" disabled={!canStart} onClick={() => send({ op: lobby.state === "ended" ? "rematch" : "start" })} title={notReady ? "Waiting for everyone to be ready" : ""}>
-            {lobby.state === "ended" ? "Rematch" : "Start"}
-          </button>
-        )}
-        <button className="btn secondary" onClick={() => useGames.setState({ inviting: true })}>
-          Invite
-        </button>
-        <button className="btn secondary" onClick={() => leaveLobby()}>
-          Leave
-        </button>
-      </div>
-      {(lobby as any).hosting?.by === "player" && (
-        <div className="muted small lobby-hosted">
-          Hosted by a player: {(lobby as any).hosting.host_name || "someone here"}'s PC runs this game. Casual stats count; it isn't a ranked match.
-        </div>
-      )}
-      <LobbyAddons lobby={lobby} send={send} host={host} playing={playing} />
       {sheet === "settings" && <SettingsSheet lobby={lobby} info={info} send={send} close={() => setSheet(null)} />}
       {sheet === "access" && <WhoCanJoinSheet lobby={lobby} close={() => setSheet(null)} />}
       {sheet === "keep" && <KeepSheet lobby={lobby} gameName={gameName(p.id, lobby.game)} close={() => setSheet(null)} />}
-      <div className="lobby-chat">
-        {chat.length === 0 && <div className="muted small">{me?.spectator ? "Spectators chat with each other here." : "Chat with the lobby."}</div>}
-        {chat.map((c, i) => (
-          <div key={(c.at ?? 0) + ":" + i} className="lobby-chat-line">
-            <span className="bold">{users[c.from]?.display_name || c.name}</span>
-            {c.spectator ? <span className="muted small"> (watching)</span> : null}: {c.text}
+    </div>
+  );
+}
+
+/** The lobby's side column (the left column on a computer, the Voice tab on a phone): whose
+ *  lobby it is, who can get in, its voice channels, who's here now, and Keep it. */
+export function LobbySide({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
+  const users = useStore((s) => s.users);
+  const host = lobby.host === lobby.you;
+  const send = (msg: Record<string, any>) => call(p.id, msg);
+  const setSheet = (x: LobbySheet) => useGames.setState({ lobbySheet: x });
+  const k = lobby.origin?.kind ?? "games";
+  const here = lobby.members.filter((m) => !m.bot);
+  const title =
+    k === "space" || k === "party" || k === "dm" || k === "voice_room"
+      ? lobby.origin?.name || (k === "dm" ? "Your DM's lobby" : "This lobby")
+      : host
+        ? "Your lobby"
+        : `${lobby.members.find((m) => m.user === lobby.host)?.name ?? "Someone"}'s lobby`;
+  return (
+    <div className="lobby-side">
+      <div className="lobby-side-title">{title}</div>
+      <LobbyAccessBox lobby={lobby} host={host} send={send} open={(x) => setSheet(x)} />
+      <LobbyVoiceChannels lobby={lobby} />
+      <GameVoice lobby={lobby} />
+      <div className="lobby-group">
+        <div className="lobby-group-head">Here now · {here.length}</div>
+        {here.map((m) => (
+          <div key={m.user} className="lobby-here">
+            <Avatar user={users[m.user]} size={24} />
+            <span className="ellipsis">{m.name}</span>
           </div>
         ))}
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (text.trim()) send({ op: "chat", text });
-            setText("");
-          }}
-        >
-          <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Message the lobby" maxLength={500} />
-        </form>
       </div>
+      {host && k !== "space" && (
+        <button className="btn secondary wide-btn" onClick={() => setSheet("keep")} title="A place with the same link every time">
+          Keep it…
+        </button>
+      )}
     </div>
   );
 }
@@ -894,11 +1015,6 @@ function LobbyAccessBox({ lobby, host, send, open }: { lobby: Lobby; host: boole
             </option>
           ))}
         </select>
-      )}
-      {host && k !== "space" && (
-        <button className="btn small secondary" onClick={() => open("keep")} title="A place with the same link every time">
-          Keep it…
-        </button>
       )}
     </div>
   );
@@ -1025,7 +1141,7 @@ function WhoCanJoinSheet({ lobby, close }: { lobby: Lobby; close: () => void }) 
   const [picked, setPicked] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState(false);
   useEffect(() => {
-    loadPlaces(lobby.package).then((x) => x && setAllowed(x.reach_allowed));
+    loadPlaces(lobby.package).then((x) => x && typeof x !== "string" && setAllowed(x.reach_allowed));
   }, [lobby.package]);
   const list = Object.values(friends).filter((f) => f.state === "friend" && !lobby.members.some((m) => m.user === f.user.id));
   const invited = (lobby.invited ?? []).map((u) => users[u]?.display_name || users[u]?.username || lobby.members.find((m) => m.user === u)?.name || "someone");

@@ -2190,3 +2190,82 @@ label.perm-row select { width: auto; min-width: 180px; margin-top: 0; flex: 0 0 
 .space-type-frame { background: #0b0f17; }
 .space-type-note { max-width: 520px; }
 .space-type-note .btn { min-height: 44px; }
+
+/* ---------------------------------------------------------------- lobbies and libraries (mockup boards 1 to 6, Dec 9) */
+.library.games-library, .library.apps-page { max-width: 1180px; display: flex; flex-direction: column; gap: 12px; }
+.library .watch-tabs { padding: 0 0 8px; }
+.library .watch-tab { flex: none; padding: 8px 14px; min-height: 40px; }
+.game-tile .tile-art { position: relative; display: grid; place-items: center; aspect-ratio: 16 / 9; width: 100%; border: 0; padding: 0; border-radius: 10px; overflow: hidden; cursor: pointer; color: var(--text-strong); background: linear-gradient(135deg, color-mix(in srgb, var(--brand) 55%, var(--bg-1)), var(--bg-1)); }
+.game-tile .tile-art img { width: 100%; height: 100%; object-fit: cover; }
+.tile-live { position: absolute; left: 8px; bottom: 8px; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 700; background: rgba(0,0,0,.6); color: #7fe3a1; }
+.tile-games { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.tile-games .game-row { display: block; padding: 6px 8px; }
+.tile-actions { margin-top: auto; }
+.app-tile .tile-actions .btn, .app-tile > .row .btn.small { min-height: 36px; padding: 6px 14px; }
+.tile-stats { display: flex; flex-direction: column; gap: 8px; }
+
+.games-page.in-lobby { padding: 16px 20px; }
+.lobby-space { max-width: none; flex: 1; min-height: 0; }
+.lobby-box { display: flex; flex-direction: column; gap: 8px; padding: 14px 16px; border-radius: 12px; background: var(--bg-1); min-width: 0; }
+.new-lobby-note { padding: 12px 16px; border-radius: 12px; background: var(--bg-1); border: 1px solid color-mix(in srgb, var(--brand) 45%, transparent); gap: 10px; }
+.new-lobby-note .grow { display: flex; flex-direction: column; gap: 2px; min-width: 220px; }
+.new-lobby-note .btn, .lobby-actions .btn, .pick-top .btn.big { min-height: 42px; padding: 8px 16px; font-weight: 600; }
+.lobby-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, 320px); gap: 16px; flex: 1; min-height: 0; }
+.lobby-main, .lobby-right { display: flex; flex-direction: column; gap: 12px; min-width: 0; min-height: 0; }
+.lobby-right { overflow-y: auto; }
+.session-card.lobby-head { background: var(--bg-1); flex-wrap: nowrap; }
+.lobby-feed { flex: 1; min-height: 220px; display: flex; flex-direction: column; border-radius: 12px; background: rgba(0,0,0,.28); overflow: hidden; }
+.lobby-feed-empty { flex: 1; display: grid; place-items: center; padding: 20px; text-align: center; }
+.lobby-feed .watch-area { padding: 10px; }
+.lobby-slot.open { background: none; outline: 1px dashed rgba(255,255,255,.14); }
+.lobby-slot .slot-name { min-width: 0; margin-right: 4px; }
+.lobby-chat { background: var(--bg-1); max-height: none; flex: 1; min-height: 200px; overflow: hidden; }
+.lobby-chat-lines { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
+.lobby-chat input { min-height: 40px; }
+/* the lobby's side column: the sidebar on a computer, the Voice tab on a phone */
+.lobby-side { display: flex; flex-direction: column; gap: 12px; padding: 4px; }
+.lobby-side-title { font-size: 13px; color: var(--muted); }
+.lobby-side .lobby-access { flex-wrap: wrap; border: 1px solid color-mix(in srgb, var(--brand) 55%, transparent); background: rgba(0,0,0,.18); }
+.lobby-side .lobby-access .lobby-group-head { flex-basis: 100%; }
+.lobby-side .lobby-access .grow { font-weight: 600; }
+.lobby-side .lobby-voice-panel { padding: 0; background: none; }
+.lobby-side .voice-chan { padding: 8px 10px; }
+.lobby-side .voice-bar .btn { background: #da373c; color: #fff; }
+.lobby-side .game-voice { font-size: 13px; }
+.lobby-here { display: flex; align-items: center; gap: 8px; padding: 4px 6px; }
+.wide-btn { width: 100%; min-height: 40px; }
+.lobby-tabs { display: flex; gap: 4px; padding: 4px; border-radius: 12px; background: var(--bg-1); }
+.lobby-tab { flex: 1; min-height: 44px; border: 0; border-radius: 9px; background: none; color: var(--muted); font: inherit; font-weight: 600; cursor: pointer; }
+.lobby-tab.on { background: var(--bg-active); color: var(--text-strong); }
+/* picking a lobby */
+.pick-lobby { display: flex; flex-direction: column; gap: 12px; max-width: 1180px; }
+.pick-top, .pick-sub { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.pick-top h1 { margin: 0; font-size: 26px; }
+.pick-icon { width: 56px; height: 56px; border-radius: 12px; object-fit: cover; display: grid; place-items: center; background: var(--brand); color: var(--on-brand); flex: none; }
+.pick-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start; }
+.pick-spaces { grid-column: 1 / -1; }
+.pick-space-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 8px; }
+.pick-grid .lobby-row { padding: 10px 12px; background: rgba(0,0,0,.18); flex-wrap: nowrap; }
+.pick-grid .lobby-row .btn { min-height: 38px; }
+.pick-grid p { margin: 4px 0; }
+@media (max-width: 1000px) {
+  .lobby-cols { grid-template-columns: 1fr; }
+  .pick-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 760px) {
+  .games-page, .games-page.in-lobby { padding: 12px; }
+  .library { padding: 14px 12px; }
+  .library .watch-tabs { overflow-x: auto; }
+  .library .watch-tab { white-space: nowrap; }
+  .apps-grid { grid-template-columns: 1fr; }
+  .pick-top h1 { font-size: 22px; }
+  .pick-top .btn.big { width: 100%; min-height: 48px; }
+  .lobby-space.phone { gap: 10px; }
+  .lobby-space.phone .lobby-cols { display: flex; flex-direction: column; }
+  .lobby-space.phone .lobby-feed { min-height: 150px; flex: none; }
+  .lobby-space.phone .lobby-actions { position: sticky; bottom: 0; padding: 8px 0; background: var(--bg-2); }
+  .lobby-space.phone .lobby-actions .btn { flex: 1 1 40%; min-height: 48px; }
+  .lobby-space.phone .lobby-actions .grow { display: none; }
+  .lobby-space.phone .lobby-chat { min-height: 50vh; }
+  .new-lobby-note .btn { flex: 1; min-height: 46px; }
+}

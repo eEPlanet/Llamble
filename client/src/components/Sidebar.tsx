@@ -21,6 +21,7 @@ import { useShallow } from "zustand/react/shallow";
 import { BOARD_NAME } from "../names";
 import { logout } from "../App";
 import { gameName, hubPackage, isGameHub, openGameHub, useGames } from "../gamehub";
+import { LobbySide } from "./GameHub";
 import { setGameVoiceWanted, useGameVoice } from "../gamevoice";
 import { hotkeyLabel } from "../overlay";
 
@@ -617,7 +618,8 @@ function HomeSidebar() {
   );
 }
 
-/** A game hub's left column: the game's name and your lobby. */
+/** A game hub's left column: the game's name, then your lobby's side column (who can get in,
+ *  voice, who's here, Keep it), or just "Lobbies" while you're picking one. */
 function GameHubSidebar({ scope }: { scope: string }) {
   const id = hubPackage(scope);
   const p = useGames((s) => s.packages.find((x) => x.id === id));
@@ -626,11 +628,17 @@ function GameHubSidebar({ scope }: { scope: string }) {
     <>
       <div className="sidebar-header static">{p?.name ?? "Game"}</div>
       <div className="channel-scroll">
-        <div className="channel active">
-          <span className="channel-emoji">🎲</span>
-          <span className="ellipsis">{lobby ? "Your lobby" : "Lobbies"}</span>
-        </div>
-        {p && p.playing > 0 && <div className="muted small pad">{p.playing} playing now</div>}
+        {lobby && p ? (
+          <LobbySide lobby={lobby} p={p} />
+        ) : (
+          <>
+            <div className="channel active">
+              <span className="channel-emoji">🎲</span>
+              <span className="ellipsis">Lobbies</span>
+            </div>
+            {p && p.playing > 0 && <div className="muted small pad">{p.playing} playing now</div>}
+          </>
+        )}
       </div>
     </>
   );

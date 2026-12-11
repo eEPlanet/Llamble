@@ -211,6 +211,8 @@ type GS = {
   /** the lobby I'm in (any package) */
   lobby: Lobby | null;
   lists: Record<string, LobbyListing[]>;
+  /** the lobby sheet that is open (Settings, Who can join, Keep it) */
+  lobbySheet: LobbySheet;
   seat: Record<string, any> | null;
   chat: Chat[];
   invites: GameInvite[];
@@ -236,7 +238,8 @@ type GS = {
   launcher: string | null;
 };
 
-export const useGames = create<GS>(() => ({ enabled: false, packages: [], lobby: null, lists: {}, seat: null, chat: [], invites: [], frame: null, inviting: false, watchEl: null, standings: null, roomLobbies: 0, starting: null, launcher: null }));
+export type LobbySheet = null | "settings" | "access" | "keep";
+export const useGames = create<GS>(() => ({ lobbySheet: null, enabled: false, packages: [], lobby: null, lists: {}, seat: null, chat: [], invites: [], frame: null, inviting: false, watchEl: null, standings: null, roomLobbies: 0, starting: null, launcher: null }));
 
 /** Age ratings, lowest first. */
 export const RATINGS: [string, string][] = [
@@ -933,11 +936,15 @@ function lobbyVoiceOnOpen() {
 
 /** Opening a game from the library: open lobbies, your lobbies and invites, and its spaces in
  *  your servers. */
-export async function loadPlaces(packageId: string): Promise<Places | null> {
+export async function loadPlaces(packageId: string): Promise<Places | string | null> {
   try {
-    return await api(`/api/games/places/${encodeURIComponent(packageId)}?adult=${lobbyFilters().adult ? "true" : "false"}`);
-  } catch {
-    return null;
+    // an answer that never comes is a failure too (the page says so instead of waiting for good)
+    return await Promise.race([
+      api<Places>(`/api/games/places/${encodeURIComponent(packageId)}?adult=${lobbyFilters().adult ? "true" : "false"}`),
+      new Promise<string>((res) => setTimeout(() => res("no answer after 12 seconds"), 12000)),
+    ]);
+  } catch (e: any) {
+    return e?.message ? String(e.message) : null;
   }
 }
 

@@ -107,15 +107,20 @@ with sync_playwright() as p:
     pg.get_by_role("button", name="Get games").click()
     pg.locator(".game-row", has_text="Test Games").get_by_role("button", name="Add").click()
     pg.locator(".game-row", has_text="Test Games").get_by_text("Here").wait_for(timeout=8000)
-    pg.get_by_role("button", name="Games here").click()
-    # the game, Host
+    pg.get_by_role("button", name="On this Llamble").click()
+    # the library tile: Open goes to the game's page (pick a lobby, or start one); New lobby
     pg.locator(".sidebar .channel", has_text="Games").click()
-    row = pg.locator(".game-row", has_text="Tic-tac-toe")
-    row.wait_for()
-    row.get_by_role("button", name="Host").click()
+    tile = pg.locator(".game-tile", has_text="Tic-tac-toe")
+    tile.wait_for()
+    assert tile.get_by_role("button", name="Host").count() == 0, "the library launches; it isn't a lobby"
+    tile.get_by_role("button", name="Open", exact=True).click()
+    pg.get_by_text("No open lobbies right now").wait_for(timeout=8000)
+    pg.get_by_role("button", name="New lobby").click()
+    # the lobby page first (waiting and watching); the game opens with Open the game
+    pg.locator(".lobby-actions").get_by_role("button", name="Open the game").click()
     pg.wait_for_selector(".game-frame iframe")
     fr = next(f for f in pg.frames if "/games/play/" in f.url)
-    fr.wait_for_function("window.got && window.got.some(m => m.op === 'lobby')", timeout=6000)
+    fr.wait_for_function("window.got && window.got.some(m => m.op === 'lobby')", timeout=6000, polling=200)
     lob = fr.evaluate("window.got.filter(m => m.op === 'lobby').pop().lobby")
     assert lob["game"] == "ttt" and lob["members"][0]["slot"] == 0
     # the game can't reach Llamble's sign-in
@@ -126,13 +131,18 @@ with sync_playwright() as p:
     pg.locator(".modal").get_by_role("button", name="Cancel").click()
     # the game asks for full screen: the app decides and answers (the same op as native builds)
     fr.evaluate("send({op: 'fullscreen', on: true})")
-    fr.wait_for_function("window.got.some(m => m.op === 'fullscreen' && typeof m.on === 'boolean')", timeout=6000)
+    fr.wait_for_function("window.got.some(m => m.op === 'fullscreen' && typeof m.on === 'boolean')", timeout=6000, polling=200)
     if fr.evaluate("window.got.filter(m => m.op === 'fullscreen').pop().on"):
         fr.evaluate("send({op: 'fullscreen', on: false})")
-        fr.wait_for_function("window.got.filter(m => m.op === 'fullscreen').pop().on === false", timeout=6000)
+        fr.wait_for_function("window.got.filter(m => m.op === 'fullscreen').pop().on === false", timeout=6000, polling=200)
+    # a new lobby is invited people only: the Who can join sheet opens (it used to stop the app), then the host opens it to this Llamble
+    pg.locator(".game-frame-bar").get_by_role("button", name="Lobby", exact=True).click()
+    pg.get_by_role("button", name="Open it").click()
+    pg.get_by_text("Who can get into this").wait_for()
+    pg.locator(".modal").get_by_role("button", name="Cancel").click()
+    assert call(M, {"op": "set_access", "access": "open", "reach": ["here"]})["ok"]
     # sam joins and readies; Start from the lobby space
     call(S, {"op": "join", "id": lob["id"]}); call(S, {"op": "ready", "on": True})
-    pg.locator(".game-frame-bar").get_by_role("button", name="Lobby", exact=True).click()
     pg.locator(".lobby-slot", has_text="Sam · ready").wait_for()
     assert pg.locator(".game-hub-btn").count() == 1, "the game's hub is in the server list"
     # the staging page: the game's status on the session card
@@ -157,20 +167,20 @@ with sync_playwright() as p:
     pg.locator(".lobby-slot", has_text="Maya").wait_for()
     pg.locator(".lobby-wait", has_text="Kim").get_by_text("watching").wait_for()
     pg.locator(".lobby-actions").get_by_role("button", name="Start").click()
-    fr.wait_for_function("window.got.some(m => m.op === 'start') && window.got.some(m => m.op === 'view')", timeout=6000)
+    fr.wait_for_function("window.got.some(m => m.op === 'start') && window.got.some(m => m.op === 'view')", timeout=6000, polling=200)
     assert fr.evaluate("window.got.filter(m => m.op === 'start').pop().slot") == 0
     card.locator(".session-state", has_text="Playing").wait_for()
     # the game's move goes to the referee; the view comes back to the game
     fr.evaluate("send({op: 'action', action: {type: 'move', cell: 4}})")
-    fr.wait_for_function("window.got.some(m => m.op === 'view' && m.view.moves === 1)", timeout=6000)
+    fr.wait_for_function("window.got.some(m => m.op === 'view' && m.view.moves === 1)", timeout=6000, polling=200)
     # an illegal move: the error goes to the game (not a toast in Llamble)
     fr.evaluate("send({op: 'action', action: {type: 'move', cell: 4}})")
-    fr.wait_for_function("window.got.some(m => m.op === 'error')", timeout=6000)
+    fr.wait_for_function("window.got.some(m => m.op === 'error')", timeout=6000, polling=200)
     # closing the game keeps the lobby
-    pg.locator(".lobby-head").get_by_role("button", name="Back to the game").click()
+    # (Start opened the game for everyone playing, so it's in front already)
     pg.locator(".game-frame-bar button[title^='Close']").click()
     assert pg.locator(".game-frame").count() == 0
-    pg.locator(".lobby-head").get_by_role("button", name="Open the game").wait_for()
+    pg.locator(".lobby-actions").get_by_role("button", name="Open the game").wait_for()
     # Leave: out of the lobby
     pg.locator(".lobby-actions").get_by_role("button", name="Leave").click()
     pg.get_by_role("button", name="New lobby").wait_for()
@@ -205,13 +215,18 @@ with sync_playwright() as p:
     rcall = lambda t, msg: ok(requests.post(B + "/api/games/call", headers=H(t), json={"package": R, "msg": msg}))
     pg.locator(".guildbar .guild-logo").first.click()
     pg.locator(".sidebar .channel", has_text="Games").click()
-    rrow = pg.locator(".game-row", has_text="Race")
+    rrow = pg.locator(".game-tile", has_text="Race")
     rrow.wait_for(timeout=8000)
-    rrow.get_by_role("button", name="Host").click()
+    rrow.get_by_role("button", name="Open", exact=True).click()
+    pg.get_by_role("button", name="New lobby").click()
+    # the lobby page first (waiting and watching); the game opens with Open the game
+    pg.locator(".lobby-actions").get_by_role("button", name="Open the game").click()
     pg.wait_for_selector(".game-frame iframe")
+    pg.wait_for_function("[...document.querySelectorAll('.game-frame iframe')].some(f => f.src.includes('/games/play/'))"); pg.wait_for_timeout(500)
     fr = next(f for f in pg.frames if "/games/play/" in f.url and f.url != "about:blank")
-    fr.wait_for_function("window.got && window.got.some(m => m.op === 'lobby' && m.lobby.teams)", timeout=8000)
+    fr.wait_for_function("window.got && window.got.some(m => m.op === 'lobby' && m.lobby.teams)", timeout=8000, polling=200)
     RL = fr.evaluate("window.got.filter(m => m.op === 'lobby').pop().lobby.id")
+    assert rcall(M, {"op": "set_access", "access": "open", "reach": ["here"]})["ok"]
     rcall(S, {"op": "join", "id": RL}); rcall(S, {"op": "ready", "on": True})
     pg.locator(".game-frame-bar").get_by_role("button", name="Lobby", exact=True).click()
     boxes = pg.locator(".team-box")
@@ -247,27 +262,27 @@ with sync_playwright() as p:
     gv.get_by_role("button", name="Leave voice").click()
     gv.get_by_role("button", name="Join lobby voice").wait_for()
     # the host picks where players who are out talk (Llamble's settings are behind Settings)
-    pg.locator(".lobby-summary").get_by_role("button", name="Settings").click()
+    pg.locator(".session-card").get_by_role("button", name="Settings").click()
     dv = pg.locator("select.dead-voice")
     dv.wait_for()
     assert dv.input_value() == "with_spectators"
     assert dv.locator("option").count() == 3
     dv.select_option("team_dead")
-    fr.wait_for_function("window.got.filter(m => m.op === 'lobby').pop().lobby.settings.dead_voice === 'team_dead'", timeout=6000)
+    fr.wait_for_function("window.got.filter(m => m.op === 'lobby').pop().lobby.settings.dead_voice === 'team_dead'", timeout=6000, polling=200)
     assert fr.evaluate("window.got.filter(m => m.op === 'lobby').pop().lobby.voice.dead_options").__len__() == 3
     pg.locator(".settings-sheet").get_by_role("button", name="Done").click()
     rcall(S, {"op": "ready", "on": True})
     pg.locator(".lobby-actions").get_by_role("button", name="Start").click()
-    fr.wait_for_function("window.got.some(m => m.op === 'start' && m.team === 1 && m.role === 'driver')", timeout=8000)
+    fr.wait_for_function("window.got.some(m => m.op === 'start' && m.team === 1 && m.role === 'driver')", timeout=8000, polling=200)
     st = fr.evaluate("window.got.filter(m => m.op === 'start').pop()")
     assert [t["user"] for t in st["teammates"]] and st["teammates"][0]["role"] == "codriver", st
     # binary frames both ways through the frame: the server's binary snaps, and an echo
     fr.evaluate("sendRt('snaps', 0, true)")
-    fr.wait_for_function("window.bins.some(b => b.stream === 2 && b.text[0] === 'P')", timeout=8000)
+    fr.wait_for_function("window.bins.some(b => b.stream === 2 && b.text[0] === 'P')", timeout=8000, polling=200)
     b = fr.evaluate("window.bins.find(b => b.stream === 2)")
     assert b["from"] == 255 and b["reliable"] is False and b["session"] == st["session"] and b["tick"] > 0, b
     fr.evaluate("sendRt('echo:hello', 5, true)")
-    fr.wait_for_function("window.bins.some(b => b.text === 'echo:hello')", timeout=8000)
+    fr.wait_for_function("window.bins.some(b => b.text === 'echo:hello')", timeout=8000, polling=200)
     e = fr.evaluate("window.bins.find(b => b.text === 'echo:hello')")
     assert e["from"] == st["slot"] == 2 and e["stream"] == 5 and e["reliable"] is True, e
     # unreliable inputs from the frame reach the server: every one, straight on (none held or
@@ -277,10 +292,12 @@ with sync_playwright() as p:
     fr.evaluate("sendRtEv('click', 1, 5)")
     pg.wait_for_timeout(300)
     fr.evaluate("sendRt('ask', 0, true)")
-    fr.wait_for_function("window.bins.some(b => b.text[0] === '{')", timeout=8000)
+    fr.wait_for_function("window.bins.some(b => b.text[0] === '{')", timeout=8000, polling=200)
     asked = json.loads(fr.evaluate("window.bins.filter(b => b.text[0] === '{').pop().text"))
     assert asked["last"]["1"] == "click" and asked["bin"]["1"] == [0, 1, 2, 3, 4, 5] and asked["bin_events"]["1"] == [5], asked
     # Running game servers: the game's tick rate, and the live readout of the match
+    # (Start opened the game for everyone playing: back to Llamble first)
+    pg.locator(".game-frame-bar").get_by_role("button", name="Lobby", exact=True).click()
     pg.locator("button[title='User Settings']").first.click()
     pg.get_by_text("Games on this Llamble", exact=True).click()
     ro = pg.locator(".rt-readout").first
@@ -294,13 +311,13 @@ with sync_playwright() as p:
     pg.keyboard.press("Escape"); pg.wait_for_timeout(500)
     # the server's standings show on the lobby page
     fr.evaluate("sendRt('standings', 0, true)")
-    pg.locator(".lobby-head").get_by_role("button", name="Back to the game").click()
+    pg.locator(".lobby-actions").get_by_role("button", name="Back to the game").click()
     pg.locator(".game-frame-bar").get_by_role("button", name="Lobby", exact=True).click()
     pg.locator("table.standings", has_text="Red").wait_for(timeout=8000)
     assert "5:12.00" in pg.locator("table.standings").inner_text(), pg.locator("table.standings").inner_text()
     # the host stops it
     pg.locator(".lobby-actions").get_by_role("button", name="Stop the game").click()
-    fr.wait_for_function("window.got.some(m => m.op === 'ended' && m.outcome.reason === 'stopped')", timeout=8000)
+    fr.wait_for_function("window.got.some(m => m.op === 'ended' && m.outcome.reason === 'stopped')", timeout=8000, polling=200)
     pg.locator(".lobby-actions").get_by_role("button", name="Rematch").wait_for()
     pg.screenshot(path="/tmp/shots/games-race.png")
     for t in (S, M): rcall(t, {"op": "leave"})
@@ -322,7 +339,7 @@ with sync_playwright() as p:
     pg.screenshot(path="/tmp/shots/games-room-join.png")
     rl.get_by_role("button", name="Join", exact=True).click()
     pg.locator(".lobby-space .lobby-origin", has_text="Started in").wait_for(timeout=8000)
-    assert "Only this voice room" in pg.locator(".lobby-head").inner_text(), pg.locator(".lobby-head").inner_text()
+    assert "Only this voice room" in pg.locator(".lobby-access").inner_text(), pg.locator(".lobby-access").inner_text()
     pg.locator(".lobby-slot", has_text="Maya").wait_for()
     pg.locator(".lobby-actions").get_by_role("button", name="Leave").click()
     call(S, {"op": "leave"})
@@ -341,7 +358,7 @@ with sync_playwright() as p:
         time.sleep(0.1)
     assert lid, "the join rule reached the server"
     assert not pg.locator(".perm-row", has_text="Move players to lobby voice").count(), "nobody is moved by the host"
-    pg.locator(".lobby-summary").get_by_role("button", name="Settings").click()
+    pg.locator(".session-card").get_by_role("button", name="Settings").click()
     sheet = pg.locator(".settings-sheet")
     if sheet.get_by_role("button", name="Llamble", exact=True).count():
         sheet.get_by_role("button", name="Llamble", exact=True).click()
@@ -369,7 +386,7 @@ with sync_playwright() as p:
     ask.get_by_role("button", name="Join", exact=True).click()
     pg.locator(".lobby-space .lobby-origin", has_text="Started in a DM").wait_for(timeout=8000)
     pg.locator(".lobby-slot", has_text="Maya").wait_for()
-    assert "Only the people in this chat" in pg.locator(".lobby-head").inner_text()
+    assert "Only the people in this chat" in pg.locator(".lobby-access").inner_text()
     pg.screenshot(path="/tmp/shots/games-dm-joined.png")
     call(M, {"op": "leave"}); voice_out(M)
     # the DM's own Game button (its chat header): Sam's lobby going now, and games to start
