@@ -2196,7 +2196,11 @@ label.perm-row select { width: auto; min-width: 180px; margin-top: 0; flex: 0 0 
 .library .watch-tabs { padding: 0 0 8px; }
 .library .watch-tab { flex: none; padding: 8px 14px; min-height: 40px; }
 .game-tile .tile-art { position: relative; display: grid; place-items: center; aspect-ratio: 16 / 9; width: 100%; border: 0; padding: 0; border-radius: 10px; overflow: hidden; cursor: pointer; color: var(--text-strong); background: linear-gradient(135deg, color-mix(in srgb, var(--brand) 55%, var(--bg-1)), var(--bg-1)); }
-.game-tile .tile-art img { width: 100%; height: 100%; object-fit: cover; }
+.game-tile .tile-art img.tile-cover { width: 100%; height: 100%; object-fit: cover; }
+.game-tile .tile-art:disabled { cursor: default; }
+.library .apps-grid { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); align-items: start; }
+.library .app-tile { background: var(--bg-1); min-width: 0; }
+.tile-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .tile-live { position: absolute; left: 8px; bottom: 8px; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 700; background: rgba(0,0,0,.6); color: #7fe3a1; }
 .tile-games { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .tile-games .game-row { display: block; padding: 6px 8px; }
@@ -2257,7 +2261,7 @@ label.perm-row select { width: auto; min-width: 180px; margin-top: 0; flex: 0 0 
   .library { padding: 14px 12px; }
   .library .watch-tabs { overflow-x: auto; }
   .library .watch-tab { white-space: nowrap; }
-  .apps-grid { grid-template-columns: 1fr; }
+  .apps-grid, .library .apps-grid { grid-template-columns: minmax(0, 1fr); }
   .pick-top h1 { font-size: 22px; }
   .pick-top .btn.big { width: 100%; min-height: 48px; }
   .lobby-space.phone { gap: 10px; }

@@ -11,6 +11,7 @@ import { P } from "../types";
 import { closeModal, copy, openMenu, openModal, toast } from "../ui";
 import { ChatView } from "./ChatView";
 import { Icon } from "./common";
+import { MyLicenses } from "./GameHub";
 
 function useBusy() {
   const [busy, setBusy] = useState(false);
@@ -319,31 +320,34 @@ export function AppRail() {
 
 export function AppsPage() {
   const s = useApps();
-  const [tab, setTab] = useState<"here" | "get">("here");
+  const [tab, setTab] = useState<"here" | "mine" | "get">("here");
   useEffect(() => {
     loadApps();
     loadBookmarks();
   }, []);
   return (
     <div className="library apps-page">
-      <h1 className="library-title">
-        🧩 Apps
-      </h1>
-      {s.manager && (
-        <div className="watch-tabs">
-          {([["here", "On this Llamble"], ["get", "Get apps"]] as const).map(([k, v]) => (
-            <button key={k} className={"watch-tab" + (tab === k ? " on" : "")} onClick={() => setTab(k)}>
-              {v}
-            </button>
-          ))}
-        </div>
-      )}
-      {tab === "get" && s.manager ? (
-        <StoreApps />
+      <h1 className="library-title">🧩 Apps</h1>
+      {/* the same tabs, in the same order, as Home → Games */}
+      <div className="watch-tabs">
+        {([["here", "On this Llamble"], ["mine", "You own"], ["get", "Get apps"]] as const).map(([k, v]) => (
+          <button key={k} className={"watch-tab" + (tab === k ? " on" : "")} onClick={() => setTab(k)}>
+            {v}
+          </button>
+        ))}
+      </div>
+      {tab === "mine" ? (
+        <MyLicenses only="app" />
+      ) : tab === "get" ? (
+        s.manager ? (
+          <StoreApps />
+        ) : (
+          <p className="muted">Apps are added by the people who manage this Llamble. Ask an admin to add one.</p>
+        )
       ) : !s.loaded ? (
         <p className="muted">Loading…</p>
       ) : !s.apps.length ? (
-        <p className="muted">No apps here yet.{s.manager ? " Look in Get apps." : " Ask an admin to add one."}</p>
+        <p className="muted">No apps are here yet.{s.manager ? " Look in Get apps." : " Ask an admin to add one."}</p>
       ) : (
         <div className="apps-grid">
           {s.apps.map((a) => (
@@ -363,21 +367,21 @@ function AppTile({ a }: { a: AppInfo }) {
   const servers = Object.values(useStore((s) => s.guilds)).filter((g) => can(g.id, P.MANAGE_CHANNELS));
   const bm: Bookmark = { kind: "app", app: a.id, target: "" };
   return (
-    <div className="app-tile">
-      <div className="row gap" style={{ alignItems: "center" }}>
-        <AppIcon app={a} size={56} />
-        <div className="grow">
-          <div className="bold">
-            {a.name} {spaceOnly && <span className="role-chip">Space</span>} {a.kids && <span className="role-chip kid">kids</span>}
-          </div>
-          {a.studio && <div className="muted small">{a.studio}</div>}
+    <div className="app-tile game-tile">
+      <button className="tile-art" disabled={spaceOnly || !a.can_use} onClick={() => openApp(a.id)} aria-label={`Open ${a.name}`}>
+        <AppIcon app={a} size={72} />
+      </button>
+      <div>
+        <div className="bold">
+          {a.name} {spaceOnly && <span className="role-chip">Space</span>} {a.kids && <span className="role-chip kid">kids</span>}
         </div>
+        {a.studio && <div className="muted small">{a.studio}</div>}
       </div>
       {a.blurb && <p className="small">{a.blurb}</p>}
       {spaceOnly && <p className="muted small">This one works as a space in a server.</p>}
       {!a.can_use && a.why && <p className="muted small">{a.why}</p>}
       {a.status?.state === "crashed" && <p className="form-error small">This app keeps stopping. An admin can start it again.</p>}
-      <div className="row gap wrap">
+      <div className="row gap wrap tile-actions">
         {!spaceOnly && (
           <button className="btn primary small" disabled={!a.can_use} onClick={() => openApp(a.id)}>
             Open
@@ -459,19 +463,19 @@ function StoreApps() {
     load();
   }, []);
   return (
-    <div style={{ marginTop: 24 }}>
-      <h2>Add apps</h2>
+    <div className="game-list">
       {!linked ? (
-        <p className="muted small">Link this Llamble to your Llamble account first (My Settings → Games on this Llamble).</p>
+        <p className="muted">Link this Llamble to your Llamble account first (My Settings → Games on this Llamble).</p>
       ) : items === null ? (
         <p className="muted">Loading…</p>
       ) : !items.length ? (
-        <p className="muted small">No apps in the store yet.</p>
+        <p className="muted">No apps in the store yet.</p>
       ) : (
         items.map((i) => (
-          <div key={i.slug} className="member-trow">
+          <div key={i.slug} className="game-row">
             <span className="grow">
-              <b>{i.title}</b> <span className="muted small">{i.tagline}</span>
+              <div className="bold">{i.title}</div>
+              <div className="muted small">{i.tagline}</div>
               {i.always_on && (
                 <span className="role-chip" title={ALWAYS_ON_TEXT}>
                   Always on
@@ -479,10 +483,10 @@ function StoreApps() {
               )}
             </span>
             {i.installed ? (
-              <span className="role-chip has">Added</span>
+              <span className="muted small">Here</span>
             ) : (
               <button
-                className="btn small primary"
+                className="btn"
                 disabled={busy}
                 onClick={() => {
                   const add = () =>

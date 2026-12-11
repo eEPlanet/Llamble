@@ -16,6 +16,7 @@ import { answerAsk, askButtons, askText, useAsks } from "../gameask";
 import { setGameVoiceWanted, useGameVoice } from "../gamevoice";
 import { leaveVoice, useVoice } from "../voice";
 import { useIsPhone } from "../phone";
+import { useApps } from "../apps";
 import type { LobbySheet } from "../gamehub";
 import { Avatar, Icon, Toggle } from "./common";
 
@@ -169,7 +170,7 @@ export function GamesPage() {
         ))}
       </div>
       {tab === "get" && <GetGames />}
-      {tab === "mine" && <MyLicenses />}
+      {tab === "mine" && <MyLicenses only="game" />}
       {tab === "here" && manager && (
         <div className="row gap center-v game-updates-bar">
           <span className="muted small grow">Games here check the Llamble Store for updates every hour.</span>
@@ -209,7 +210,7 @@ export function GamesPage() {
           {packages.map((p) => (
             <div key={p.id} className="app-tile game-tile">
               <button className="tile-art" onClick={() => openGameHub(p.id)} aria-label={`Open ${p.store?.title || p.name}`}>
-                {p.store?.cover ? <img src={p.store.cover} alt="" /> : <Icon name="gamepad" size={44} />}
+                {p.store?.cover ? <img className="tile-cover" src={p.store.cover} alt="" /> : <Icon name="gamepad" size={44} />}
                 {p.playing > 0 && <span className="tile-live">{p.playing} playing</span>}
               </button>
               <div>
@@ -3357,8 +3358,12 @@ export function GetGames() {
 
 /** Your games here: the ones from your linked Llamble account (and older license files): lend a
  * seat pack (or part of it) to this Llamble, move seats, reserve seats for people, take it back. */
-export function MyLicenses() {
-  const [list, setList] = useState<any[]>([]);
+export function MyLicenses({ only }: { only?: "app" | "game" } = {}) {
+  const apps = useApps((s) => s.apps);
+  const [all, setList] = useState<any[]>([]);
+  // Home → Apps shows what you own for apps, Home → Games the rest
+  const isApp = (l: any) => apps.some((a) => a.id === l.package || a.id === l.addon_of);
+  const list = only ? all.filter((l) => isApp(l) === (only === "app")) : all;
   const [acct, setAcct] = useState<any>(null);
   const [open, setOpen] = useState<string | null>(null);
   const load = () => {
@@ -3377,7 +3382,7 @@ export function MyLicenses() {
     <div className="game-list">
       {acct && !acct.linked && !acct.kid && (
         <div className="perm-row">
-          <span className="grow muted small">Games you own come from your Llamble account. Link it here to play them and lend your seat packs.</span>
+          <span className="grow muted small">What you own comes from your Llamble account. Link it here to use it and lend your seat packs.</span>
           <button className="btn small" onClick={() => openModal({ kind: "userSettings", tab: "llamble" })}>
             Llamble account
           </button>
