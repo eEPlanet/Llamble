@@ -1718,6 +1718,16 @@ body.pop-body > .pop { height: 100vh; }
 .icon-btn.green { color: var(--green) !important; }
 .call-btn.friends, .call-controls .call-btn.friends:hover:not(:disabled) { background: var(--green); color: #fff; }
 .vu-mark { display: inline-flex; }
+/* voice marks on a space: blue is the people count, green is voice, red is muted, purple is Just friends */
+.vu-mark.on-voice { color: var(--green); }
+/* a small picture gets a small dot, so the initials still show */
+.voice-user .status-dot { width: 6px; height: 6px; min-width: 0; min-height: 0; border-width: 2px; right: -3px; bottom: -3px; }
+.purple { color: #b48cff !important; }
+.space-counts { display: inline-flex; align-items: center; gap: 8px; flex: none; font-size: 12px; font-weight: 700; margin-left: auto; }
+.channel .space-counts ~ .badge.inline, .channel .space-counts ~ .hover-only { margin-left: 4px; }
+.space-counts > span { display: inline-flex; align-items: center; gap: 3px; }
+.space-counts .sc-people { color: #5cc8ff; }
+.space-counts .sc-voice { color: var(--green); }
 .green { color: var(--green); }
 .ctx-volume { display: block; padding: 6px 8px; min-width: 220px; }
 .ctx-volume-head { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 6px; }

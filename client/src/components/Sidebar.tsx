@@ -323,10 +323,9 @@ function ChannelRow({ ch }: { ch: Channel }) {
   const readers = useStore((s) => s.viewers[ch.id]);
   // who's here: in a room, everyone on the call (plus anyone still there chatting after
   // hanging up); in a chat, everyone reading it
-  const onCall = room ? Object.values(voiceStates).filter((v) => v.channel_id === ch.id) : [];
-  const allHere = room
-    ? [...onCall, ...(readers || []).filter((u) => !onCall.some((v) => v.user_id === u)).map((u) => ({ user_id: u }) as any)]
-    : (readers || []).map((u) => ({ user_id: u }) as any);
+  // (any space can carry voice: a game or app space has its own voice too)
+  const onCall = Object.values(voiceStates).filter((v) => v.channel_id === ch.id);
+  const allHere = [...onCall, ...(readers || []).filter((u) => !onCall.some((v) => v.user_id === u)).map((u) => ({ user_id: u }) as any)];
   const isFriend = (u: string) => friends[u]?.state === "friend";
   // in it yourself (the chat is open / you joined the room): everyone, friends first.
   // Otherwise: your friends by name, and a count for everyone else.
@@ -384,6 +383,21 @@ function ChannelRow({ ch }: { ch: Channel }) {
       >
         <span className="channel-icon channel-emoji-icon">{spaceEmoji(ch.kind)}</span>
         <span className="ellipsis">{ch.name}</span>
+        {/* two numbers, never more: everyone here, and how many of them are on voice */}
+        {allHere.length > 0 && (
+          <span className="space-counts">
+            <span className="sc-people" title={allHere.length === 1 ? "1 person here" : `${allHere.length} people here`}>
+              <Icon name="users" size={13} />
+              {allHere.length}
+            </span>
+            {onCall.length > 0 && (
+              <span className="sc-voice" title={`${onCall.length} on voice`}>
+                <Icon name="headset" size={13} />
+                {onCall.length}
+              </span>
+            )}
+          </span>
+        )}
         {ch.kind === "stage" && <StageLiveTag cid={ch.id} />}
         {unread && !active && !mentions && <span className="new-dot" title="New messages" />}
         {ch.access === "private" && <span className="private-tag" title="Private: only the people and roles it's open to">👥</span>}
@@ -407,15 +421,22 @@ function ChannelRow({ ch }: { ch: Channel }) {
         <div className="voice-users">
           {voiceUsers.map((v) => (
             <div key={v.user_id} className="voice-user" onContextMenu={(e) => userMenu(e, v.user_id, ch.guild_id)}>
-              <Avatar user={users[v.user_id]} size={22} speaking={inThis && speaking.includes(v.user_id)} />
+              <Avatar user={users[v.user_id]} size={22} status speaking={inThis && speaking.includes(v.user_id)} />
               <span className="ellipsis">{memberName(ch.guild_id, users[v.user_id])}</span>
+              {/* on voice: a headset when they can talk, headphones (no mic) when muted.
+                  No mark at all means reading or chatting */}
+              {v.channel_id && (
+                <span className="vu-mark on-voice" title={v.muted ? "On voice, muted" : "On voice"}>
+                  <Icon name={v.muted ? "headphones" : "headset"} size={14} />
+                </span>
+              )}
               {v.screen && <span className="live-tag">LIVE</span>}
               {v.video && <Icon name="video" size={14} />}
               {v.muted && <Icon name="micOff" size={14} className="red" />}
               {v.deafened && <Icon name="headsetOff" size={14} className="red" />}
               {v.friends_only && (
                 <span title="Just friends: only their friends hear them" className="vu-mark">
-                  <Icon name="usersHeart" size={14} className="green" />
+                  <Icon name="usersHeart" size={14} className="purple" />
                 </span>
               )}
               {v.user_id !== me && userMuted(v.user_id) && (
