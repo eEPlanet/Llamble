@@ -115,6 +115,7 @@ pub async fn request(state: &Shared, app: &str, uid: &str, door: &str, place: Op
         msg["uploads"] = json!(ups.iter().map(|u| json!({ "id": u.id, "path": u.path.to_string_lossy(), "name": u.name, "mime": u.mime, "size": u.size })).collect::<Vec<_>>());
     }
     super::note_person(state, app, uid).await;
+    super::take_person_seat(state, app, &m, uid).await;
     runtime::touch(app, uid, place);
     let r = runtime::ask(state, app, msg, 30).await;
     if r["ok"].as_bool() == Some(true) {
@@ -224,6 +225,7 @@ fn placed(door: &str) -> bool {
 pub async fn open(State(state): State<Shared>, auth: AuthUser, Path(id): Path<String>, Json(r): Json<DoorReq>) -> ApiResult<Json<Value>> {
     let (v, m) = app_or_404(&state, &id).await?;
     access(&state, &id, &m, &auth.id).await.map_err(|e| AppError::forbidden_msg(e.1))?;
+    super::take_person_seat(&state, &id, &m, &auth.id).await;
     if placed(door_of(&r)) {
         let pid = r.place.as_deref().unwrap_or("");
         if !places::in_place(&state, &id, pid, &auth.id).await {

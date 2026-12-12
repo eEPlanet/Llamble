@@ -82,6 +82,13 @@ CREATE TABLE IF NOT EXISTS app_people (
     last_at INTEGER NOT NULL,
     PRIMARY KEY (app, user_id)
 );
+CREATE TABLE IF NOT EXISTS app_person_seats (
+    app TEXT NOT NULL,             -- an app sold by people ("counts": "people"): who holds a seat
+    user_id TEXT NOT NULL,
+    taken_at INTEGER NOT NULL,
+    last_at INTEGER NOT NULL,
+    PRIMARY KEY (app, user_id)
+);
 CREATE TABLE IF NOT EXISTS app_person_removed (
     app TEXT NOT NULL,
     user_id TEXT NOT NULL,
@@ -333,16 +340,28 @@ pub async fn access(state: &Shared, id: &str, m: &Value, uid: &str) -> Result<()
     if !crate::games::rating_allowed(state, uid, m).await {
         return Err(refuse("forbidden", "This app is above your rating limit."));
     }
-    if !crate::games::is_free(m) && !covered(state, id, uid).await {
-        return Err(refuse("forbidden", "You need your own copy of this app, or a space of it in a server you're in."));
+    if !crate::games::is_free(m) {
+        if counts_people(m) {
+            if !people_covered(state, id, uid).await {
+                return Err(refuse("no_seats", "All the seats for this app are in use here. Someone who owns a people pack can lend more, or you can get your own copy."));
+            }
+        } else if !covered(state, id, uid).await {
+            return Err(refuse("forbidden", "You need your own copy of this app, or a space of it in a server you're in."));
+        }
     }
     Ok(())
 }
 
-/// Paid apps (store contract apps-store.md: `seats_are: "servers"`): using the app privately
-/// needs your own copy; each space of the app added to a server uses one server seat from the
-/// seats members lent here. Without a copy, people use the app through its spaces that hold a
-/// seat (the oldest spaces hold the seats; spaces past the seats lent here wait).
+/// What a paid app's packs count (the store's `seats_are`, from the package's "counts"):
+/// people when it says so, servers otherwise.
+pub fn counts_people(m: &Value) -> bool {
+    m["counts"].as_str() == Some("people")
+}
+
+/// Paid apps that count servers (store contract apps-store.md: `seats_are: "servers"`): using
+/// the app privately needs your own copy; each space of the app added to a server uses one
+/// server seat from the seats members lent here. Without a copy, people use the app through its
+/// spaces that hold a seat (the oldest spaces hold the seats; spaces past the seats lent here wait).
 async fn covered(state: &Shared, id: &str, uid: &str) -> bool {
     if crate::games::licenses::owns(state, id, uid).await {
         return true;
@@ -355,7 +374,67 @@ async fn covered(state: &Shared, id: &str, uid: &str) -> bool {
     false
 }
 
-/// Server seats lent here for a paid app (unlimited: a very large number).
+/// How long someone keeps a person seat without opening the app (LLAMBLE_APP_SEAT_KEEP_MS
+/// changes it for tests): 30 days.
+fn seat_keep_ms() -> i64 {
+    static MS: Lazy<i64> = Lazy::new(|| std::env::var("LLAMBLE_APP_SEAT_KEEP_MS").ok().and_then(|v| v.parse().ok()).filter(|n| *n > 0).unwrap_or(30 * 86_400_000));
+    *MS
+}
+
+/// Who holds a person seat now, out of `rows` (user, taken_at, last_at): seats not opened for
+/// `keep_ms` are free again, and the people who took theirs first hold the `pool` seats.
+fn seat_holders(mut rows: Vec<(String, i64, i64)>, pool: i64, now: i64, keep_ms: i64) -> Vec<String> {
+    rows.retain(|r| now - r.2 < keep_ms);
+    rows.sort_by(|a, b| (a.1, &a.0).cmp(&(b.1, &b.0)));
+    rows.into_iter().take(pool.max(0) as usize).map(|r| r.0).collect()
+}
+
+/// (who holds a seat, seats lent here) for an app that counts people. Seats nobody opened for
+/// 30 days, and those of people who left or now have their own copy, are freed first.
+pub async fn person_seats(state: &Shared, id: &str) -> (Vec<String>, i64) {
+    let now = now_ms();
+    let _ = sqlx::query("DELETE FROM app_person_seats WHERE app = ? AND (last_at <= ? OR user_id NOT IN (SELECT id FROM users WHERE username NOT LIKE 'deleted-%'))")
+        .bind(id)
+        .bind(now - seat_keep_ms())
+        .execute(&state.db)
+        .await;
+    let rows: Vec<(String, i64, i64)> = sqlx::query_as("SELECT user_id, taken_at, last_at FROM app_person_seats WHERE app = ?").bind(id).fetch_all(&state.db).await.unwrap_or_default();
+    let pool = server_seats(state, id).await;
+    (seat_holders(rows, pool, now, seat_keep_ms()), pool)
+}
+
+/// An app that counts people: your own copy, a seat you hold, or a seat that's free (taken when
+/// you really use the app: `take_person_seat`). Being in one of its spaces isn't enough.
+async fn people_covered(state: &Shared, id: &str, uid: &str) -> bool {
+    if crate::games::licenses::owns(state, id, uid).await {
+        return true;
+    }
+    let (holders, pool) = person_seats(state, id).await;
+    holders.iter().any(|h| h == uid) || (holders.len() as i64) < pool
+}
+
+/// Someone used an app that counts people: they take a seat (or keep theirs fresh). People with
+/// their own copy never take one. Called after `access` let them in.
+pub async fn take_person_seat(state: &Shared, id: &str, m: &Value, uid: &str) {
+    if crate::games::is_free(m) || !counts_people(m) {
+        return;
+    }
+    if crate::games::licenses::owns(state, id, uid).await {
+        let _ = sqlx::query("DELETE FROM app_person_seats WHERE app = ? AND user_id = ?").bind(id).bind(uid).execute(&state.db).await;
+        return;
+    }
+    let now = now_ms();
+    let _ = sqlx::query("INSERT INTO app_person_seats (app, user_id, taken_at, last_at) VALUES (?, ?, ?, ?) ON CONFLICT(app, user_id) DO UPDATE SET last_at = excluded.last_at")
+        .bind(id)
+        .bind(uid)
+        .bind(now)
+        .bind(now)
+        .execute(&state.db)
+        .await;
+}
+
+/// Seats lent here for a paid app (unlimited: a very large number): server seats, or people
+/// seats for an app that counts people.
 pub async fn server_seats(state: &Shared, id: &str) -> i64 {
     crate::games::licenses::addon_pool(state, id).await
 }
@@ -366,16 +445,17 @@ pub async fn seated_spaces(state: &Shared, id: &str) -> Vec<String> {
     sqlx::query_scalar("SELECT id FROM channels WHERE kind = 'app' AND app_id = ? ORDER BY created_at, id LIMIT ?").bind(id).bind(n).fetch_all(&state.db).await.unwrap_or_default()
 }
 
-/// May one more space of this app be added to a server here (free apps always).
+/// May one more space of this app be added to a server here (free apps always; an app that
+/// counts people too: its spaces use no seats, the people in them do).
 pub async fn seat_for_new_space(state: &Shared, id: &str, m: &Value) -> Result<(), String> {
-    if crate::games::is_free(m) {
+    if crate::games::is_free(m) || counts_people(m) {
         return Ok(());
     }
     let used: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM channels WHERE kind = 'app' AND app_id = ?").bind(id).fetch_one(&state.db).await.unwrap_or(0);
     if used < server_seats(state, id).await {
         Ok(())
     } else {
-        Err("No server seats left for this app here. Someone who owns a seat pack can lend more seats.".into())
+        Err("No server seats left for this app here. Someone who owns a server pack can lend more.".into())
     }
 }
 
@@ -535,6 +615,7 @@ pub async fn forget(state: &Shared, id: &str) {
         "DELETE FROM app_settings WHERE app = ?",
         "DELETE FROM app_keep WHERE app = ?",
         "DELETE FROM app_people WHERE app = ?",
+        "DELETE FROM app_person_seats WHERE app = ?",
         "DELETE FROM app_person_removed WHERE app = ?",
         "DELETE FROM app_places WHERE app = ?",
         "DELETE FROM app_devices WHERE app = ?",
@@ -855,6 +936,19 @@ pub fn iso(ms: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn person_seats_go_to_who_came_first_and_free_up_when_unused() {
+        let day = 86_400_000;
+        let rows = || vec![("c".to_string(), 30, 40 * day), ("a".to_string(), 10, 40 * day), ("b".to_string(), 20, 5 * day)];
+        // two seats, everyone recent: the first two who took one
+        assert_eq!(seat_holders(rows(), 2, 20 * day, 30 * day), ["a", "b"]);
+        // b hasn't opened it for 30 days: the seat is free again, c holds it
+        assert_eq!(seat_holders(rows(), 2, 36 * day, 30 * day), ["a", "c"]);
+        assert!(seat_holders(rows(), 0, 20 * day, 30 * day).is_empty());
+        assert_eq!(seat_holders(rows(), 1_000_000, 20 * day, 30 * day).len(), 3);
+        assert!(counts_people(&serde_json::json!({ "counts": "people" })) && !counts_people(&serde_json::json!({ "counts": "servers" })) && !counts_people(&serde_json::json!({})));
+    }
 
     fn manifest() -> Value {
         json!({

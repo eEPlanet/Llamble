@@ -307,7 +307,10 @@ async fn signed_in(state: &Shared, app: &str, headers: &HeaderMap, q: &HashMap<S
 /// Is the person still allowed in (checked on every call): a removed account signs out.
 async fn check(state: &Shared, app: &str, m: &Value, uid: &str) -> Result<(), Response> {
     match access(state, app, m, uid).await {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            super::take_person_seat(state, app, m, uid).await;
+            Ok(())
+        }
         Err((code, msg)) if code == "forbidden" && msg == "Unknown person" => Err(signed_out()),
         Err((code, msg)) => Err(refused(StatusCode::OK, &code, &msg)),
     }

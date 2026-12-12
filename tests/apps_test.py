@@ -417,6 +417,29 @@ assert call(DAD, "echo", app=PAID)["error"]["code"] == "forbidden"
 r = requests.post(f"{B}/api/guilds/{gid}/channels", headers=H(MOM), json={"name": "Paid", "kind": "app", "app_id": PAID})
 assert r.status_code == 403 and "server seats" in r.text, r.text
 
+# ---- a paid app that counts people ("counts": "people"): each person using it holds one of the
+# seats lent here (first come; their own copy needs none); its spaces use no seats
+PPL = "test.people"
+mq, fq = app_manifest(PPL, license="paid", counts="people")
+ok(requests.post(B + "/api/games/packages", headers=H(MOM), data=app_package(mq, fq)))
+r = call(DAD, "echo", app=PPL)
+assert r["error"]["code"] == "no_seats" and "people pack" in r["error"]["message"], r
+ok(requests.post(f"{B}/api/guilds/{gid}/channels", headers=H(MOM), json={"name": "Lists", "kind": "app", "app_id": PPL}))
+assert call(DAD, "echo", app=PPL)["error"]["code"] == "no_seats", "being in its space isn't a seat"
+fake_store.products["people"] = {"title": "People", "package": PPL, "version": "1.0.0", "free": False, "min_seats": 1, "seats": 1, "bytes": b""}
+fake_store.own("mom@example.com", "people", "PL1", seats=2, kind="seats")
+fake_store.next_account["email"] = "mom@example.com"
+assert "Linked" in requests.get(ok(requests.post(B + "/api/games/account/link", headers=H(MOM), json={"server": B}))["url"]).text
+ok(requests.post(B + "/api/games/licenses/PL1", headers=H(MOM), json={"action": "offer", "seats": 2}))
+ok(requests.post(B + "/api/games/licenses/PL1", headers=H(MOM), json={"action": "accept"}))
+can = lambda t: next(x for x in ok(requests.get(B + "/api/apps", headers=H(t)))["apps"] if x["id"] == PPL)
+assert can(SAM)["can_use"] and can(DAD)["can_use"], "seats are free: looking at the library takes none"
+assert call(DAD, "echo", app=PPL)["ok"] and call(GMA, "echo", app=PPL)["ok"], "two seats, two people"
+r = call(SAM, "echo", app=PPL)
+assert r["error"]["code"] == "no_seats", ("the third person waits", r)
+assert not can(SAM)["can_use"] and "in use" in can(SAM)["why"], can(SAM)
+assert call(DAD, "echo", app=PPL)["ok"] and call(GMA, "echo", app=PPL)["ok"], "who has a seat keeps it"
+
 # ---- removing an app: shut down, its spaces go, its data kept 30 days (Restore)
 data = env["data"]
 assert requests.delete(f"{B}/api/apps/{APP}", headers=H(DAD)).status_code == 403
