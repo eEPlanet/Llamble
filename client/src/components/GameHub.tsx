@@ -10,11 +10,12 @@ import { openModal, toast } from "../ui";
 import {
   enterSpace, loadPlaces, newLobby, type GameOption, type LobbyAccess, type LobbyChannel, type Places, type Reach,
   askToJoin, call, canPlay, checkGameUpdates, closeGame, okGameRating, updateGame, gameName, hostLobby, hubPackage, joinLobby, leaveLobby, lobbiesFrom, lobbyFilters, loadGames, myCall, openGame, openGameHub, openLauncher, passesFilters, pkg, RATINGS, ratingName, setLobbyFilters, reportGameArea, setFrameWindow, setGameFullscreen,
-  showFrame, shownHubs, startFromSheet, startLobby, useGames, type GameInfo, type GamePackage, type GameStatus, type JoinRule, type Lobby, type LobbyListing, type LobbyMember, type LobbyOrigin, type Tournament,
+  showFrame, shownHubs, startFromSheet, backToLlamble, setGamePanel, useFullNote, startLobby, useGames, type GameInfo, type GamePackage, type GameStatus, type JoinRule, type Lobby, type LobbyListing, type LobbyMember, type LobbyOrigin, type Tournament,
 } from "../gamehub";
 import { answerAsk, askButtons, askText, useAsks } from "../gameask";
 import { setGameVoiceWanted, useGameVoice } from "../gamevoice";
-import { leaveVoice, useVoice } from "../voice";
+import { leaveVoice, toggleDeafen, toggleMute, useVoice } from "../voice";
+import { hotkeyLabel } from "../overlay";
 import { useIsPhone } from "../phone";
 import { useApps } from "../apps";
 import type { LobbySheet } from "../gamehub";
@@ -2296,11 +2297,14 @@ export function GameFrame() {
     if (!native) setFrameWindow(ref.current?.contentWindow ?? null);
   }, [frame?.url, native]);
   const watchEl = useGames((s) => s.watchEl);
+  const panel = useGames((s) => s.panel);
+  const note = useFullNote((s) => s.text);
   if (!frame) return null;
   const p = pkg(frame.package);
   const inline = !!frame.inline && !!watchEl;
   const shown = frame.inline ? inline : frame.shown;
   const n = frame.native;
+  const full = !!frame.full && !inline;
   const body = (
     <div className={"game-frame" + (inline ? " inline" : "") + (shown ? "" : " hidden") + (frame.full ? " full" : "")}>
       <div className="game-frame-bar">
@@ -2324,14 +2328,89 @@ export function GameFrame() {
         </button>
       </div>
       {n ? (
-        <NativeArea shown={shown} preparing={n.status === "preparing"} done={n.done} total={n.total} />
+        // a native game's window sits over this area: it steps aside while the panel is open
+        <NativeArea shown={shown && !(full && panel)} preparing={n.status === "preparing"} done={n.done} total={n.total} />
       ) : (
         <iframe ref={ref} key={frame.url} src={frame.url} sandbox="allow-scripts" allow="autoplay; fullscreen; gamepad" title="Game" />
       )}
+      {full && !panel && <FullEdge />}
+      {full && note && (
+        <div className="full-note" role="status">
+          {note}
+        </div>
+      )}
+      {full && panel && <GamePanel name={p ? gameName(p.id, frame.game) : "Game"} />}
     </div>
   );
   // watching from the lobby page: the game draws right there, like a shared screen
   return inline ? createPortal(body, watchEl!) : body;
+}
+
+/** Full screen: a thin strip along the top edge. Reaching it shows a "Llamble" tab that opens
+ *  the panel (the mouse can always find its way back, like a browser's full screen). */
+function FullEdge() {
+  const [tab, setTab] = useState(false);
+  useEffect(() => {
+    if (!tab) return;
+    const t = setTimeout(() => setTab(false), 3000);
+    return () => clearTimeout(t);
+  }, [tab]);
+  return (
+    <div className="full-edge" onMouseEnter={() => setTab(true)} onTouchStart={() => setTab(true)}>
+      {tab && (
+        <button className="full-edge-tab" onClick={() => setGamePanel(true)} onMouseEnter={() => setTab(true)}>
+          <Icon name="chevron" size={14} /> Llamble
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** The Llamble panel over a full-screen game: back to the game, to Llamble or the lobby, out of
+ *  full screen, voice, or close the game. Its key (desktop app) works from inside the game. */
+function GamePanel({ name }: { name: string }) {
+  const muted = useVoice((v) => v.muted);
+  const deafened = useVoice((v) => v.deafened);
+  const first = useRef<HTMLButtonElement>(null);
+  useEffect(() => first.current?.focus(), []);
+  const key = window.llambleNative?.fullscreen ? hotkeyLabel("llamble") : "";
+  return (
+    <div className="game-panel-back" onMouseDown={(e) => e.target === e.currentTarget && setGamePanel(false)}>
+      <div className="game-panel" role="dialog" aria-label="Llamble">
+        <div className="game-panel-head">
+          <Icon name="gamepad" size={20} />
+          <div className="grow">
+            <div className="bold">{name}</div>
+            <div className="muted small">The game keeps running while this is open.</div>
+          </div>
+        </div>
+        <button ref={first} className="btn primary game-panel-btn" onClick={() => setGamePanel(false)}>
+          Back to the game
+        </button>
+        <button className="btn secondary game-panel-btn" onClick={() => backToLlamble(false)}>
+          <Icon name="home" size={18} /> Go to Llamble
+        </button>
+        <button className="btn secondary game-panel-btn" onClick={() => backToLlamble(true)}>
+          <Icon name="users" size={18} /> Lobby
+        </button>
+        <button className="btn secondary game-panel-btn" onClick={() => setGameFullscreen(false)}>
+          <Icon name="screen" size={18} /> Leave full screen
+        </button>
+        <div className="game-panel-row">
+            <button className={"btn game-panel-btn " + (muted ? "red" : "secondary")} onClick={() => toggleMute()} aria-pressed={!!muted}>
+              <Icon name={muted ? "micOff" : "mic"} size={18} /> {muted ? "Unmute" : "Mute"}
+            </button>
+            <button className={"btn game-panel-btn " + (deafened ? "red" : "secondary")} onClick={() => toggleDeafen()} aria-pressed={!!deafened}>
+              <Icon name={deafened ? "headsetOff" : "headset"} size={18} /> {deafened ? "Undeafen" : "Deafen"}
+            </button>
+        </div>
+        <button className="btn link game-panel-close" onClick={() => closeGame()}>
+          Close the game
+        </button>
+        <div className="muted small game-panel-foot">{key ? `${key} opens this from inside the game. Esc closes it.` : "Esc closes this."}</div>
+      </div>
+    </div>
+  );
 }
 
 /** Where a native game draws: the app places the game's window over this area and follows it

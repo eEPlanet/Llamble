@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { setShowPlaying, showPlaying, useGames } from "../games";
 import { setStartFullscreen, startFullscreen } from "../gamehub";
+import { hotkeyLabel } from "../overlay";
 import { Toggle } from "./common";
 import { api } from "../api";
 
@@ -43,11 +44,11 @@ export function GamesSettings() {
     n?.custom().then(setCustom);
   }, []);
   // Llamble games with a build for this computer run as programs, in the Llamble window
-  const startFull = window.llambleNative?.nativeGame && (
+  const startFull = window.llambleNative?.fullscreen && (
     <div className="perm-row">
       <div>
         <div className="bold">Start games full screen</div>
-        <div className="muted small">Off: Llamble's games open in the Llamble window. On: they open full screen on their own.</div>
+        <div className="muted small">Off: Llamble's games open in the Llamble window. On: they open full screen. {hotkeyLabel("llamble") ? `${hotkeyLabel("llamble")} brings up Llamble over the game.` : ""}</div>
       </div>
       <Toggle
         on={full}

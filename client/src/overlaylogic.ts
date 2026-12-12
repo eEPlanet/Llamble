@@ -77,14 +77,15 @@ export function editLayout(
 
 // ---------------------------------------------------------------- hotkeys
 
-export type KeyAction = "edit" | "hide" | "mute" | "deafen" | "replay";
-export const KEY_ACTIONS: KeyAction[] = ["edit", "hide", "mute", "deafen", "replay"];
+export type KeyAction = "edit" | "hide" | "mute" | "deafen" | "replay" | "llamble";
+export const KEY_ACTIONS: KeyAction[] = ["edit", "hide", "mute", "deafen", "replay", "llamble"];
 export const KEY_NAMES: Record<KeyAction, string> = {
   edit: "Move widgets (edit the overlay)",
   hide: "Hide or show the overlay",
   mute: "Mute",
   deafen: "Deafen",
   replay: "Save a replay",
+  llamble: "Llamble over a full-screen game",
 };
 /** Electron accelerators. "" means no key. */
 export const DEFAULT_KEYS: Record<KeyAction, string> = {
@@ -93,6 +94,7 @@ export const DEFAULT_KEYS: Record<KeyAction, string> = {
   mute: "CommandOrControl+Shift+M",
   deafen: "CommandOrControl+Shift+D",
   replay: "Alt+F10",
+  llamble: "Shift+F1",
 };
 
 export function withDefaultKeys(k: Partial<Record<KeyAction, string>> | undefined): Record<KeyAction, string> {

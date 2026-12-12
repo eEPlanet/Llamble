@@ -19,6 +19,7 @@ import { onLobbyVoiceOff, onVoiceRooms, onVoiceRoute, setGameVoiceWanted, useGam
 import { selectChannel, useStore } from "./store";
 import { toast } from "./ui";
 import { toggleDeafen, toggleMute, useVoice } from "./voice";
+import { hotkeyLabel } from "./overlay";
 
 /** Tell the game about Llamble's call (in one, mic, Silent) and which game voice room your
  *  voice is in (room, team, hear: who you can hear; state: alive or out of the match; rooms:
@@ -226,6 +227,8 @@ type GS = {
     /** the game asked for full screen (the game area fills the window or the screen) */
     full?: boolean;
   } | null;
+  /** the Llamble panel over a full-screen game (its hotkey, or the tab at the top edge) */
+  panel: boolean;
   /** where an inline (watching) game draws: the lobby page's watch area */
   watchEl: HTMLElement | null;
   /** Llamble's invite picker is open for the lobby */
@@ -241,7 +244,7 @@ type GS = {
 };
 
 export type LobbySheet = null | "settings" | "access" | "keep";
-export const useGames = create<GS>(() => ({ lobbySheet: null, browsing: false, enabled: false, packages: [], lobby: null, lists: {}, seat: null, chat: [], invites: [], frame: null, inviting: false, watchEl: null, standings: null, roomLobbies: 0, starting: null, launcher: null }));
+export const useGames = create<GS>(() => ({ lobbySheet: null, browsing: false, enabled: false, packages: [], lobby: null, lists: {}, seat: null, chat: [], invites: [], frame: null, panel: false, inviting: false, watchEl: null, standings: null, roomLobbies: 0, starting: null, launcher: null }));
 
 /** Age ratings, lowest first. */
 export const RATINGS: [string, string][] = [
@@ -646,43 +649,126 @@ function fromGame(msg: any) {
 // ---- full screen
 
 let lastFull = false;
+/** the desktop apps: the whole Llamble window goes full screen (no click needed behind it) */
+const desk = () => (window.llambleNative?.fullscreen ? window.llambleNative : null);
 
-/** Full screen for the game: the web frame uses the page's full screen; a native game in the
- *  window fills the Llamble window, which goes full screen; a game started full screen in its
- *  own window switches itself. The game is told the outcome: fullscreen {on}. */
+/** Full screen for the game, for real (the screen, not a big window):
+ *  - desktop app, web or native build in the window: the Llamble window goes full screen and
+ *    the game area fills it (its bar goes away);
+ *  - a native game started full screen in its own window switches itself;
+ *  - browsers: the page's full screen on the game area.
+ *  The game is told the outcome: fullscreen {on}. Going full screen shows how to get back. */
 export async function setGameFullscreen(on: boolean) {
   const f = useGames.getState().frame;
   if (!f) return;
-  if (f.native) {
-    if (!f.native.standalone) {
-      await nativeGame()?.fullscreen(on);
-      const cur = useGames.getState().frame;
-      if (cur && cur.package === f.package) useGames.setState({ frame: { ...cur, full: on } });
-    }
+  if (f.native?.standalone) {
     lastFull = on;
     toFrame({ op: "fullscreen", on });
     return;
   }
-  const el = document.querySelector(".game-frame");
+  const d = desk();
+  if (f.native || d) {
+    try {
+      if (d) await d.fullscreen!(on);
+      else await nativeGame()?.fullscreen(on);
+    } catch {
+      on = false;
+    }
+    const cur = useGames.getState().frame;
+    if (cur && cur.package === f.package) useGames.setState({ frame: { ...cur, full: on }, panel: false });
+    if (on && !lastFull) fullNote();
+    lastFull = on;
+    toFrame({ op: "fullscreen", on });
+    return;
+  }
+  const el = document.querySelector(".game-frame:not(.inline)");
   try {
     if (on && !document.fullscreenElement) await el?.requestFullscreen?.();
     else if (!on && document.fullscreenElement) await document.exitFullscreen();
   } catch {
     /* refused (no click behind it): the answer says so */
   }
-  lastFull = !!document.fullscreenElement;
-  toFrame({ op: "fullscreen", on: lastFull });
+  browserFull();
 }
 
-document.addEventListener("fullscreenchange", () => {
+/** The browser's full screen changed (asked, Esc, F11): the frame and the game follow. */
+function browserFull() {
   const f = useGames.getState().frame;
-  if (!f || f.native) return;
+  if (!f || f.native || desk()) return;
   const on = !!document.fullscreenElement;
+  if (!!f.full !== on) useGames.setState({ frame: { ...f, full: on }, panel: false });
+  if (on && !lastFull) fullNote();
   if (on !== lastFull) {
     lastFull = on;
     toFrame({ op: "fullscreen", on });
   }
+}
+document.addEventListener("fullscreenchange", browserFull);
+
+// the Llamble window left full screen by itself (the system, F11): the game area gets its bar back
+desk()?.onFullscreen?.((on) => {
+  const f = useGames.getState().frame;
+  if (on || !f || !f.full || f.native?.standalone) return;
+  useGames.setState({ frame: { ...f, full: false }, panel: false });
+  lastFull = false;
+  toFrame({ op: "fullscreen", on: false });
 });
+
+/** The way back, said as the game goes full screen: in the desktop app on the see-through
+ *  window (over a native game's own window too), in browsers on the game area. */
+export const useFullNote = create<{ text: string }>(() => ({ text: "" }));
+let noteTimer: ReturnType<typeof setTimeout> | undefined;
+function fullNote() {
+  const d = desk();
+  if (d) {
+    const key = hotkeyLabel("llamble");
+    d.fullscreenNote?.(key ? `Full screen. Press ${key} for Llamble.` : "Full screen. Set a Llamble key in Settings → Overlay & replay.");
+    return;
+  }
+  useFullNote.setState({ text: "Full screen. Press Esc to leave it, or move to the top edge for Llamble." });
+  clearTimeout(noteTimer);
+  noteTimer = setTimeout(() => useFullNote.setState({ text: "" }), 5000);
+}
+
+// a game in its own full-screen window: the Llamble key is taken then too (the window isn't full screen)
+let keyWanted = false;
+useGames.subscribe((g) => {
+  const on = !!g.frame?.native?.standalone;
+  if (on !== keyWanted) {
+    keyWanted = on;
+    window.llambleNative?.llambleKeyWanted?.(on);
+  }
+});
+
+/** The Llamble key: the panel over a full-screen game; a game in its own full-screen window
+ *  brings Llamble forward at its lobby instead (the game's window can't hold the panel). */
+export function llambleKey() {
+  const f = useGames.getState().frame;
+  if (!f) return;
+  if (f.native?.standalone) {
+    showFrame(false);
+    openGameHub(f.package);
+    return;
+  }
+  setGamePanel(!useGames.getState().panel);
+}
+
+/** The Llamble panel over a full-screen game: open or close it (its hotkey toggles it). */
+export function setGamePanel(open: boolean) {
+  const f = useGames.getState().frame;
+  if (open && !f) return;
+  useGames.setState({ panel: open });
+}
+
+/** From the panel: Llamble, where you were (the game keeps running; the lobby can bring it back). */
+export async function backToLlamble(toLobby: boolean) {
+  const f = useGames.getState().frame;
+  useGames.setState({ panel: false });
+  if (!f) return;
+  if (f.full) await setGameFullscreen(false);
+  showFrame(false);
+  if (toLobby) openGameHub(f.package);
+}
 
 // ---------------------------------------------------------------- real-time games
 
@@ -766,10 +852,12 @@ onDirect(
   (buf) => binaryHandler.on?.(buf),
 );
 
-// Esc leaves a native game's full screen when Llamble has the keyboard
+// Esc, when Llamble has the keyboard (not the game): closes the panel, else leaves full screen
 window.addEventListener("keydown", (e) => {
-  const f = useGames.getState().frame;
-  if (e.key === "Escape" && f?.native && f.full) setGameFullscreen(false);
+  const g = useGames.getState();
+  if (e.key !== "Escape" || !g.frame?.full) return;
+  if (g.panel) setGamePanel(false);
+  else if (g.frame.native || desk()) setGameFullscreen(false);
 });
 
 // ---- native builds (desktop apps)
@@ -798,15 +886,16 @@ nativeGame()?.on((v) => {
   else if (v.type === "progress") useGames.setState({ frame: { ...f, native: { ...f.native, done: v.done, total: v.total } } });
   else if (v.type === "fullscreen" && !v.on && f.full) {
     // the window left full screen by itself
-    useGames.setState({ frame: { ...f, full: false } });
+    useGames.setState({ frame: { ...f, full: false }, panel: false });
     lastFull = false;
     toFrame({ op: "fullscreen", on: false });
   } else if (v.type === "exit") {
     // like a dropped connection: the lobby and your seat wait (the server's grace period),
     // and opening the game again picks up where it was
     resetBridge(null);
-    useGames.setState({ frame: null });
-    if (f.full) nativeGame()?.fullscreen(false);
+    useGames.setState({ frame: null, panel: false });
+    if (f.full) (desk()?.fullscreen ?? nativeGame()?.fullscreen)?.(false);
+    lastFull = false;
     if (useGames.getState().lobby?.package === f.package) toast("The game closed. Open it again from the lobby to pick up where you were.");
   }
 });
@@ -882,6 +971,8 @@ export async function openGame(packageId: string, game: string, lobby?: string, 
     // desktop app or the Android app's web view
     const url = `${session.server}${r.url}?llamble=${encodeURIComponent(JSON.stringify(ctx))}${r.build ? "&b=" + encodeURIComponent(r.build) : ""}`;
     useGames.setState({ frame: { package: packageId, game, url, shown: true, inline } });
+    // "Start games full screen" (desktop app): web builds too, the whole window
+    if (!inline && desk() && startFullscreen()) setGameFullscreen(true);
   } catch (e: any) {
     toast(e?.message || "The game couldn't open", "error");
   }
@@ -889,18 +980,26 @@ export async function openGame(packageId: string, game: string, lobby?: string, 
 
 export function showFrame(shown: boolean) {
   const f = useGames.getState().frame;
-  if (f) useGames.setState({ frame: { ...f, shown, inline: shown ? false : f.inline } });
+  if (!f) return;
+  // hiding a full-screen game: the window (or page) leaves full screen with it
+  if (!shown && f.full) setGameFullscreen(false);
+  const cur = useGames.getState().frame ?? f;
+  useGames.setState({ frame: { ...cur, shown, inline: shown ? false : cur.inline, full: shown ? cur.full : false }, panel: false });
 }
 
 /** Close the game. The lobby stays (and your seat) until you leave it. */
 export function closeGame() {
   const f = useGames.getState().frame;
-  if (f?.native) {
-    nativeGame()?.stop();
-    if (f.full) nativeGame()?.fullscreen(false);
+  if (f?.native) nativeGame()?.stop();
+  if (f?.full && !f.native?.standalone) {
+    const d = desk();
+    if (d) d.fullscreen!(false);
+    else if (f.native) nativeGame()?.fullscreen(false);
+    else if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   }
+  lastFull = false;
   resetBridge(null);
-  useGames.setState({ frame: null });
+  useGames.setState({ frame: null, panel: false });
 }
 
 // ---------------------------------------------------------------- starting a game

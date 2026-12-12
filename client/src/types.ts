@@ -369,6 +369,10 @@ declare global {
       setAutostart: (on: boolean) => void;
       quit: () => void;
       onHotkey: (cb: (k: string) => void) => () => void;
+      fullscreen?: (on: boolean) => Promise<boolean>;
+      onFullscreen?: (cb: (on: boolean) => void) => () => void;
+      fullscreenNote?: (text: string) => void;
+      llambleKeyWanted?: (on: boolean) => void;
       onInvite: (cb: (code: string) => void) => () => void;
       onUpdateReady: (cb: (version: string) => void) => () => void;
       installUpdate: () => void;

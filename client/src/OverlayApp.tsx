@@ -33,7 +33,7 @@ export function OverlayApp() {
     const f = n.onNote?.((t) => {
       setNote(t);
       clearTimeout(noteTimer);
-      if (t) noteTimer = setTimeout(() => setNote(""), 2500);
+      if (t) noteTimer = setTimeout(() => setNote(""), 5000);
     });
     const key = (e: KeyboardEvent) => e.key === "Escape" && n.edit(false);
     window.addEventListener("keydown", key);

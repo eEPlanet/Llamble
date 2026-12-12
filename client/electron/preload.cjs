@@ -93,6 +93,16 @@ contextBridge.exposeInMainWorld("llambleNative", {
   version: () => ipcRenderer.invoke("app-version"),
   setAutostart: (on) => ipcRenderer.send("set-autostart", on),
   quit: () => ipcRenderer.send("quit"),
+  // the whole window full screen (a web game or app asked): for real, not a big window
+  fullscreen: (on) => ipcRenderer.invoke("window-fullscreen", !!on),
+  onFullscreen: (cb) => {
+    const h = (_e, on) => cb(!!on);
+    ipcRenderer.on("window-fullscreen", h);
+    return () => ipcRenderer.removeListener("window-fullscreen", h);
+  },
+  // the "how to get back" note over everything (native games' windows too)
+  fullscreenNote: (text) => ipcRenderer.send("fullscreen-note", String(text || "")),
+  llambleKeyWanted: (on) => ipcRenderer.send("llamble-key-wanted", !!on),
   onHotkey: (cb) => {
     const h = (_e, k) => cb(k);
     ipcRenderer.on("hotkey", h);

@@ -730,6 +730,14 @@ function createWindow() {
     }
   });
   win.on("focus", () => win.flashFrame(false));
+  // full screen (a game or app asked, or the person pressed the button): the page hears it
+  // either way, and the "Back to Llamble" key is only taken while the window is full screen
+  const fullChanged = (on) => {
+    if (win && !win.isDestroyed()) win.webContents.send("window-fullscreen", on);
+    if (hotkeys) hotkeys.refresh();
+  };
+  win.on("enter-full-screen", () => fullChanged(true));
+  win.on("leave-full-screen", () => fullChanged(false));
 }
 
 function createTray() {
@@ -803,7 +811,13 @@ app.whenReady().then(() => {
     edit: () => setOverlayEdit(!overlayEditing),
     hide: () => setOverlayHidden(!overlayHidden),
     replay: () => replaySave(replayOpts && replayOpts.keep),
-  }, (a) => a !== "replay" || !!replayOpts);
+    // over a full-screen game: bring the Llamble window forward and open its panel there
+    llamble: () => {
+      if (!win || win.isDestroyed()) return;
+      showWindow();
+      win.webContents.send("hotkey", "llamble");
+    },
+  }, (a) => (a !== "replay" || !!replayOpts) && (a !== "llamble" || llambleKeyWanted || !!(win && !win.isDestroyed() && win.isFullScreen())));
   hotkeys.refresh();
 
   const link = process.argv.find((a) => a.startsWith("llamble://"));
@@ -843,6 +857,24 @@ ipcMain.on("unread", (_e, count) => {
   if (tray) tray.setToolTip(count > 0 ? `Llamble — ${count} unread` : "Llamble");
 });
 ipcMain.on("focus", showWindow);
+// the page says a game is open full screen in its own window (the Llamble key is wanted then too)
+let llambleKeyWanted = false;
+ipcMain.on("llamble-key-wanted", (_e, on) => {
+  if (llambleKeyWanted === !!on) return;
+  llambleKeyWanted = !!on;
+  if (hotkeys) hotkeys.refresh();
+});
+// a web game or app going full screen: the whole Llamble window, for real (not a big window).
+// Done here rather than with the page's own full screen so it works without a click behind it
+// (a game asking as it starts) and the same way for web and native games.
+ipcMain.handle("window-fullscreen", (_e, on) => {
+  if (!win || win.isDestroyed()) return false;
+  if (win.isFullScreen() !== !!on) win.setFullScreen(!!on);
+  return !!on;
+});
+// the "you're full screen, here's the way back" note: on the see-through window, so it shows over
+// a native game's own window too (a page note would be under it)
+ipcMain.on("fullscreen-note", (_e, text) => showOverlayNote(String(text || "").slice(0, 200), 5000));
 ipcMain.handle("is-focused", () => !!(win && win.isFocused() && win.isVisible()));
 ipcMain.handle("app-version", () => app.getVersion());
 ipcMain.on("quit", () => { quitting = true; app.quit(); });
@@ -944,6 +976,9 @@ let overlayHideAlarmsToo = false;
 let overlayGameLayer = false;
 let overlayNoteUntil = 0;
 let overlayNoteTimer = null;
+let overlayNoteText = "";
+// a note that shows even while the Llamble window is in front (the full-screen note)
+let overlayNoteForce = false;
 
 function makeOverlay() {
   const d = displays.getPrimaryDisplay();
@@ -974,7 +1009,7 @@ function makeOverlay() {
     // a window made just for "Move widgets" loads after we asked: tell it now
     if (overlayEditing && !overlayGameLayer) overlay.webContents.send("overlay-edit", true);
     overlay.webContents.send("overlay-state", { hidden: overlayHidden, editing: overlayEditing });
-    if (Date.now() < overlayNoteUntil) overlay.webContents.send("overlay-note", "Overlay hidden" + (hotkeys && hotkeys.label("hide") ? ` (${hotkeys.label("hide")})` : ""));
+    if (Date.now() < overlayNoteUntil) overlay.webContents.send("overlay-note", overlayNoteText || "Overlay hidden" + (hotkeys && hotkeys.label("hide") ? ` (${hotkeys.label("hide")})` : ""));
   });
   overlay.on("closed", () => { overlay = null; overlayEditing = false; overlayInteractive = false; });
 }
@@ -984,7 +1019,7 @@ function syncOverlay() {
   const note = Date.now() < overlayNoteUntil;
   const asks = (!!overlayAlarm || !!overlayAsk) && !mainInFront && !(overlayHidden && overlayHideAlarmsToo);
   const widgets = overlayWanted && !overlayHidden && !(overlayHideWhenFocused && mainInFront);
-  const show = (overlayEditing && !overlayGameLayer) || asks || widgets || (note && !mainInFront);
+  const show = (overlayEditing && !overlayGameLayer) || asks || widgets || (note && (!mainInFront || overlayNoteForce));
   if (show && !overlay) makeOverlay();
   if (!overlay) return;
   if (show) {
@@ -993,6 +1028,18 @@ function syncOverlay() {
     if (!overlay.isVisible()) overlay.showInactive();
     overlay.setAlwaysOnTop(true, "screen-saver");
   } else if (overlay.isVisible()) overlay.hide();
+}
+
+/** A short note on the see-through window, over everything (games included), for `ms`. */
+function showOverlayNote(text, ms) {
+  overlayNoteText = text;
+  overlayNoteForce = !!text;
+  overlayNoteUntil = text ? Date.now() + ms : 0;
+  if (text && !overlay) makeOverlay();
+  if (overlay && !overlay.isDestroyed()) overlay.webContents.send("overlay-note", text);
+  clearTimeout(overlayNoteTimer);
+  overlayNoteTimer = setTimeout(() => { overlayNoteForce = false; overlayNoteText = ""; syncOverlay(); }, ms + 100);
+  syncOverlay();
 }
 
 /** Hidden or editing changed: both windows hear it (the main one passes it on to a full-screen game). */
@@ -1010,6 +1057,8 @@ function setOverlayHidden(on) {
   if (overlayHidden && !overlayGameLayer) {
     const key = hotkeys ? hotkeys.label("hide") : "";
     overlayNoteUntil = Date.now() + 2500;
+    overlayNoteText = "";
+    overlayNoteForce = false;
     if (!overlay) makeOverlay();
     if (overlay && !overlay.isDestroyed()) overlay.webContents.send("overlay-note", "Overlay hidden" + (key ? ` (${key})` : ""));
     clearTimeout(overlayNoteTimer);

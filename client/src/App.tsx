@@ -15,6 +15,7 @@ import { Shell } from "./components/Shell";
 import { currentChannelId, homeOf, memberName, mentionsMe, onEvent, selectChannel, totalUnreadBadge, useStore } from "./store";
 import { openModal } from "./ui";
 import { toggleDeafen, toggleMute } from "./voice";
+import { llambleKey } from "./gamehub";
 import { sounds } from "./sounds";
 import { autoEffect, playEffect } from "./effects";
 import { pushOverlayAlert, startOverlayFeed } from "./overlay";
@@ -79,7 +80,12 @@ export default function App() {
     const n = window.llambleNative;
     if (!n) return;
     initReplay();
-    const a = n.onHotkey((k) => (k === "mute" ? toggleMute() : k === "deafen" ? toggleDeafen() : null));
+    const a = n.onHotkey((k) => {
+      if (k === "mute") toggleMute();
+      else if (k === "deafen") toggleDeafen();
+      // over a full-screen game: the Llamble panel (the app already came to the front)
+      else if (k === "llamble") llambleKey();
+    });
     const b = n.onInvite((code) => openModal({ kind: "joinInvite", code }));
     return () => {
       a();

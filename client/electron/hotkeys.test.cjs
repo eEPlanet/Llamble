@@ -27,7 +27,7 @@ test("the defaults are set, and each key does its job", () => {
   const did = [];
   const h = hk.create(sc, { edit: () => did.push("edit"), hide: () => did.push("hide"), mute: () => did.push("mute"), deafen: () => did.push("deafen"), replay: () => did.push("replay") });
   assert.deepStrictEqual(h.refresh(), []);
-  assert.deepStrictEqual([...sc.held.keys()].sort(), ["Alt+F10", "CommandOrControl+Shift+D", "CommandOrControl+Shift+H", "CommandOrControl+Shift+M", "CommandOrControl+Shift+O"]);
+  assert.deepStrictEqual([...sc.held.keys()].sort(), ["Alt+F10", "CommandOrControl+Shift+D", "CommandOrControl+Shift+H", "CommandOrControl+Shift+M", "CommandOrControl+Shift+O", "Shift+F1"]);
   sc.press("CommandOrControl+Shift+H");
   sc.press("Alt+F10");
   assert.deepStrictEqual(did, ["hide", "replay"]);
@@ -71,7 +71,24 @@ test("save a replay only while replay is on; paused while a key is recorded", ()
   h.pause(true);
   assert.strictEqual(sc.held.size, 0);
   h.pause(false);
-  assert.strictEqual(sc.held.size, 5);
+  assert.strictEqual(sc.held.size, 6);
+});
+
+test("the Llamble key is only taken while a game is full screen", () => {
+  const sc = fakeShortcuts();
+  let full = false;
+  let opened = 0;
+  const h = hk.create(sc, { llamble: () => opened++ }, (a) => a !== "llamble" || full);
+  h.refresh();
+  assert.ok(!sc.held.has("Shift+F1"), "free for other programs while nothing is full screen");
+  full = true;
+  h.refresh();
+  sc.press("Shift+F1");
+  assert.strictEqual(opened, 1);
+  assert.strictEqual(h.label("llamble"), "Shift+F1");
+  full = false;
+  h.refresh();
+  assert.ok(!sc.held.has("Shift+F1"));
 });
 
 test("only accelerator-looking strings get through", () => {

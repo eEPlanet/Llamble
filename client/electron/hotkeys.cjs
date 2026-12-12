@@ -1,5 +1,5 @@
 // The Windows app's hotkeys (Settings → Overlay & replay): move widgets, hide the overlay, mute,
-// deafen, save a replay. They work while other apps (games) have the keyboard. The page sends
+// deafen, save a replay, and the Llamble panel over a full-screen game. They work while other apps (games) have the keyboard. The page sends
 // all of them at once whenever one changes; they're set again live, and the page is told which
 // couldn't be set (another program has that key, or two actions share one: the first keeps it).
 // While a key is being recorded in Settings they're all off, so pressing one doesn't set it off.
@@ -7,13 +7,15 @@
 // Plain Node with the shortcut API handed in, so it can be tested with
 // `node --test electron/hotkeys.test.cjs`.
 
-const ACTIONS = ["edit", "hide", "mute", "deafen", "replay"];
+const ACTIONS = ["edit", "hide", "mute", "deafen", "replay", "llamble"];
 const DEFAULTS = {
   edit: "CommandOrControl+Shift+O",
   hide: "CommandOrControl+Shift+H",
   mute: "CommandOrControl+Shift+M",
   deafen: "CommandOrControl+Shift+D",
   replay: "Alt+F10",
+  // back to Llamble from a full-screen game (only taken while the window is full screen)
+  llamble: "Shift+F1",
 };
 
 /** The same key however it's written (Ctrl and CommandOrControl are one key off a Mac). */
