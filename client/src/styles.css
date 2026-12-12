@@ -2002,7 +2002,7 @@ table.standings td { padding: 3px 6px; border-top: 1px solid rgba(255,255,255,.0
 .lobby-summary { margin-top: 4px; }
 .lobby-series { margin-top: 2px; color: var(--accent, #f2792b); }
 .program-state { margin-top: 2px; }
-.lobby-voice-panel { display: flex; flex-direction: column; gap: 4px; padding: 8px 12px; border-radius: 10px; background: rgba(255,255,255,.04); }
+.lobby-voices { display: flex; flex-direction: column; gap: 2px; padding: 8px 12px; border-radius: 10px; background: rgba(255,255,255,.04); }
 .voice-chan { padding: 4px 8px; border-radius: 8px; }
 .voice-chan.here { background: rgba(80,200,120,.14); }
 .voice-chan.new input { flex: 1; min-width: 140px; }
@@ -2247,7 +2247,7 @@ label.perm-row select { width: auto; min-width: 180px; margin-top: 0; flex: 0 0 
 .lobby-side .lobby-access { flex-wrap: wrap; border: 1px solid color-mix(in srgb, var(--brand) 55%, transparent); background: rgba(0,0,0,.18); }
 .lobby-side .lobby-access .lobby-group-head { flex-basis: 100%; }
 .lobby-side .lobby-access .grow { font-weight: 600; }
-.lobby-side .lobby-voice-panel { padding: 0; background: none; }
+.lobby-side .lobby-voices { padding: 0; background: none; }
 .lobby-side .voice-chan { padding: 8px 10px; }
 .lobby-side .voice-bar .btn { background: #da373c; color: #fff; }
 .lobby-side .game-voice { font-size: 13px; }
@@ -2288,3 +2288,22 @@ label.perm-row select { width: auto; min-width: 180px; margin-top: 0; flex: 0 0 
   .lobby-space.phone .lobby-chat { min-height: 50vh; }
   .new-lobby-note .btn { flex: 1; min-height: 46px; }
 }
+
+/* lobby voice as a list of rooms (like a server's voice rooms); one hang up, above your name */
+.lobby-side .voice-head { display: flex; align-items: center; }
+.lobby-side .voice-chan, .lobby-box .voice-chan { display: block; padding: 0; border-radius: 8px; background: none; }
+.voice-chan-main { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 8px; border: 0; border-radius: 8px; background: none; color: var(--muted); font: inherit; text-align: left; cursor: pointer; }
+.voice-chan-main:disabled { cursor: default; opacity: 1; }
+.voice-chan.can .voice-chan-main:hover { background: rgba(255,255,255,.06); color: var(--text); }
+.voice-chan.here .voice-chan-main, .voice-chan.here .voice-chan-main:disabled { color: var(--text-strong); font-weight: 600; background: rgba(255,255,255,.07); }
+.voice-chan-you { color: #3fb950; display: inline-flex; }
+.voice-chan-join { font-size: 12px; opacity: 0; }
+.voice-chan.can .voice-chan-main:hover .voice-chan-join, .lobby-space.phone .voice-chan-join { opacity: 1; }
+.voice-chan-in { padding: 0 8px 4px 32px; }
+.voice-chan-opts { display: flex; align-items: center; gap: 8px; padding: 0 8px 6px 32px; }
+.lobby-side .voice-chan.new, .lobby-box .voice-chan.new { display: flex; padding: 6px 8px; }
+.game-voice.plain { padding: 0 8px; font-size: 13px; }
+.lobby-side .lobby-access { border-color: var(--line, rgba(255,255,255,.1)); }
+.keep-link { align-self: flex-start; }
+.lobby-back { align-self: flex-start; padding-left: 0; }
+.in-lobby-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 14px; border-radius: 12px; background: var(--bg-1); border: 1px solid color-mix(in srgb, var(--brand) 45%, transparent); }

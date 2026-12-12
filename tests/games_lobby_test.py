@@ -374,11 +374,20 @@ assert call(Y, {"op": "voice_channel_join", "id": chid})["code"] == "playing"
 assert call(Y, {"op": "voice_channel_new"})["code"] == "playing"
 assert requests.post(B + "/api/games/voice", headers=H(Y), json={"lobby": LT["id"], "room": "extra"}).status_code == 403
 ok(requests.post(B + "/api/games/voice", headers=H(Z), json={"lobby": LT["id"], "room": "extra"}))
-# everyone hangs up: it's gone (they stay in the lobby)
+# everyone hangs up: they stay in the lobby, and the channel stays while its maker (yuri) is in
+# the lobby, so people can step out to Lobby voice and come back to it
 ew.clear()
 ok(requests.post(B + "/api/games/voice/leave", headers=H(Z), json={"lobby": LT["id"]}))
-L = ew.lobby(lambda l: l["channels"] == [])
+L = ew.lobby(lambda l: [c["id"] for c in l["channels"]] == [chid] and l["channels"][0]["in"] == [])
 assert any(x["user"] == ZID for x in L["members"]), "hanging up keeps you in the lobby"
+assert call(Z, {"op": "voice_channel_join", "id": chid})["ok"]
+ew.lobby(lambda l: l["channels"] and l["channels"][0]["in"] == [ZID])
+assert call(Z, {"op": "voice_channel_join", "id": None})["ok"]
+ew.lobby(lambda l: [c["id"] for c in l["channels"]] == [chid] and l["channels"][0]["in"] == [])
+# its maker leaves the lobby with nobody in it: gone
+ew.clear()
+call(Y, {"op": "leave"})
+ew.lobby(lambda l: l["channels"] == [])
 for t in (W, X, Y, Z): call(t, {"op": "leave"})
 
 # ---- in_game "none": nobody playing talks during a match (the lobby's own voice)

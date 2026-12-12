@@ -213,6 +213,8 @@ type GS = {
   lists: Record<string, LobbyListing[]>;
   /** the lobby sheet that is open (Settings, Who can join, Keep it) */
   lobbySheet: LobbySheet;
+  /** looking at the list of lobbies while still in one (the hub's "Lobbies" row) */
+  browsing: boolean;
   seat: Record<string, any> | null;
   chat: Chat[];
   invites: GameInvite[];
@@ -239,7 +241,7 @@ type GS = {
 };
 
 export type LobbySheet = null | "settings" | "access" | "keep";
-export const useGames = create<GS>(() => ({ lobbySheet: null, enabled: false, packages: [], lobby: null, lists: {}, seat: null, chat: [], invites: [], frame: null, inviting: false, watchEl: null, standings: null, roomLobbies: 0, starting: null, launcher: null }));
+export const useGames = create<GS>(() => ({ lobbySheet: null, browsing: false, enabled: false, packages: [], lobby: null, lists: {}, seat: null, chat: [], invites: [], frame: null, inviting: false, watchEl: null, standings: null, roomLobbies: 0, starting: null, launcher: null }));
 
 /** Age ratings, lowest first. */
 export const RATINGS: [string, string][] = [

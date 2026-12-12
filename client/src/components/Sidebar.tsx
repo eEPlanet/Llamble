@@ -22,7 +22,7 @@ import { useShallow } from "zustand/react/shallow";
 import { BOARD_NAME } from "../names";
 import { logout } from "../App";
 import { gameName, hubPackage, isGameHub, openGameHub, useGames } from "../gamehub";
-import { LobbySide } from "./GameHub";
+import { LobbySide, lobbyTitle } from "./GameHub";
 import { setGameVoiceWanted, useGameVoice } from "../gamevoice";
 import { hotkeyLabel } from "../overlay";
 
@@ -648,20 +648,25 @@ function GameHubSidebar({ scope }: { scope: string }) {
   const id = hubPackage(scope);
   const p = useGames((s) => s.packages.find((x) => x.id === id));
   const lobby = useGames((s) => (s.lobby?.package === id ? s.lobby : null));
+  const browsing = useGames((s) => s.browsing);
   return (
     <>
       <div className="sidebar-header static">{p?.name ?? "Game"}</div>
       <div className="channel-scroll">
+        <div className={"channel" + (!lobby || browsing ? " active" : "")} data-nav="lobbies" onClick={() => useGames.setState({ browsing: true })} title="The open lobbies for this game">
+          <span className="channel-emoji">🎲</span>
+          <span className="ellipsis">All lobbies</span>
+        </div>
         {lobby && p ? (
-          <LobbySide lobby={lobby} p={p} />
-        ) : (
           <>
-            <div className="channel active">
-              <span className="channel-emoji">🎲</span>
-              <span className="ellipsis">Lobbies</span>
+            <div className={"channel" + (browsing ? "" : " active")} data-nav="mine" onClick={() => useGames.setState({ browsing: false })}>
+              <span className="channel-emoji">⭐</span>
+              <span className="ellipsis">{lobbyTitle(lobby)}</span>
             </div>
-            {p && p.playing > 0 && <div className="muted small pad">{p.playing} playing now</div>}
+            <LobbySide lobby={lobby} p={p} />
           </>
+        ) : (
+          p && p.playing > 0 && <div className="muted small pad">{p.playing} playing now</div>
         )}
       </div>
     </>
@@ -836,22 +841,29 @@ function VoicePanel() {
 /** The voice bar while you're in a game lobby's own voice (one voice at a time: never with a
  *  voice room's bar). Disconnect leaves it. */
 function LobbyVoicePanel() {
-  const joined = useGameVoice((g) => (g.joined ? g.route?.lobby ?? null : null));
+  const gv = useGameVoice();
   const lobby = useGames((s) => s.lobby);
-  if (!joined || !lobby || lobby.id !== joined) return null;
+  // shown from the moment you ask for lobby voice (connecting, or it couldn't), so the one
+  // hang up is always here
+  if (!lobby || gv.wanted !== lobby.id) return null;
+  const on = !!gv.joined && gv.route?.lobby === lobby.id;
+  const room = lobby.channels?.find((c) => c.id === lobby.members.find((m) => m.user === lobby.you)?.channel)?.name ?? "Lobby";
   return (
     <div className="voice-panel lobby-voice-panel">
       <div className="voice-panel-top">
         <div className="voice-status" onClick={() => openGameHub(lobby.package)}>
-          <div className="voice-label connected">
-            <Icon name="gamepad" size={14} /> Lobby voice
+          <div className={"voice-label " + (on ? "connected" : "connecting")}>
+            <Icon name="gamepad" size={14} /> {on ? "Lobby voice" : gv.error ? "Not connected" : "Connecting…"}
           </div>
-          <div className="muted small ellipsis">{gameName(lobby.package, lobby.game)}</div>
+          <div className="muted small ellipsis">
+            {room} · {gameName(lobby.package, lobby.game)}
+          </div>
         </div>
-        <button className="icon-btn" title="Disconnect" onClick={() => setGameVoiceWanted(null)}>
+        <button className="icon-btn" title="Hang up (you stay in the lobby)" aria-label="Hang up" onClick={() => setGameVoiceWanted(null)}>
           <Icon name="phoneOff" size={20} />
         </button>
       </div>
+      {gv.error && <div className="voice-error small">{gv.error}</div>}
     </div>
   );
 }

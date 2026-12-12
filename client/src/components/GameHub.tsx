@@ -279,11 +279,17 @@ export function GameHubView({ scope }: { scope: string }) {
   const id = hubPackage(scope);
   const p = useGames((s) => s.packages.find((x) => x.id === id));
   const lobby = useGames((s) => (s.lobby?.package === id ? s.lobby : null));
+  const browsing = useGames((s) => s.browsing);
   useEffect(() => {
     if (!p) loadGames();
   }, [id]);
+  // a lobby you just made or joined (or left) shows itself
+  useEffect(() => {
+    useGames.setState({ browsing: false });
+  }, [lobby?.id]);
   if (!p) return <div className="games-page muted">Loading…</div>;
-  if (lobby)
+  // in a lobby you can still look at the list ("Lobbies"); your lobby stays as it is
+  if (lobby && !browsing)
     return (
       <div className="games-page in-lobby">
         <LobbySpace lobby={lobby} p={p} />
@@ -291,7 +297,7 @@ export function GameHubView({ scope }: { scope: string }) {
     );
   return (
     <div className="games-page">
-      <PickLobby p={p} />
+      <PickLobby p={p} current={lobby} />
     </div>
   );
 }
@@ -302,7 +308,7 @@ const andList = (xs: string[]) => (xs.length <= 2 ? xs.join(" and ") : `${xs.sli
 /** Opening a game: pick a lobby, or start one. Open lobbies (this Llamble, sister Llambles,
  *  the network), your lobbies and invites, and the game's spaces in your servers. Nothing runs
  *  until someone presses Start. */
-function PickLobby({ p }: { p: GamePackage }) {
+function PickLobby({ p, current }: { p: GamePackage; current?: Lobby | null }) {
   const id = p.id;
   const list = useGames((s) => s.lists[id] ?? NO_LOBBIES);
   const roomLobbies = useGames((s) => s.roomLobbies);
@@ -343,15 +349,28 @@ function PickLobby({ p }: { p: GamePackage }) {
   const nFilters = (mine.maxRating !== "ao" ? 1 : 0) + (mine.genre ? 1 : 0) + (mine.mine ? 1 : 0) + (mine.notFull ? 1 : 0) + Object.keys(filters).length;
   return (
     <div className="pick-lobby">
+      {current && (
+        <div className="in-lobby-bar">
+          <span className="grow">
+            <b>You're in {current.host === current.you ? "your lobby" : `${current.members.find((m) => m.user === current.host)?.name ?? "someone"}'s lobby`}</b>
+            <span className="muted"> · {gameName(p.id, current.game)}. Joining another lobby leaves this one.</span>
+          </span>
+          <button className="btn primary" onClick={() => useGames.setState({ browsing: false })}>
+            Back to my lobby
+          </button>
+        </div>
+      )}
       <div className="pick-top">
         {p.store?.cover ? <img className="pick-icon" src={p.store.cover} alt="" /> : <div className="pick-icon"><Icon name="gamepad" size={28} /></div>}
         <div className="grow">
           <h1>{p.store?.title || p.name}</h1>
           <div className="muted">Pick a lobby, or start one. Nothing runs until someone presses Start.</div>
         </div>
-        <button className="btn primary big" disabled={!canPlay(p)} onClick={startNew}>
-          New lobby
-        </button>
+        {!current && (
+          <button className="btn primary big" disabled={!canPlay(p)} onClick={startNew}>
+            New lobby
+          </button>
+        )}
       </div>
       <div className="pick-sub">
         {p.games.length > 1 && (
@@ -695,8 +714,8 @@ function LobbySpace({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
       {host && lobby.access === "invited" && !playing && humans.filter((m) => !m.bot).length === 1 && (
         <div className="new-lobby-note">
           <span className="grow">
-            <b>New lobby: just you so far</b>
-            <span className="muted">Invite people, or open it so others can find it. The game isn't running yet: it starts when you press Start.</span>
+            <b>Closed lobby: it's just you</b>
+            <span className="muted">Only people you invite can get in. Invite someone, or open it so others can find it.</span>
           </span>
           <button className="btn secondary" onClick={() => setSheet("access")}>
             Open it
@@ -725,6 +744,9 @@ function LobbySpace({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
       <div className="lobby-cols">
         {show("lobby") && (
           <div className="lobby-main">
+            <button className="btn link small lobby-back" onClick={() => useGames.setState({ browsing: true })} title="See the open lobbies. You stay in this one.">
+              ‹ All lobbies
+            </button>
             <div className="session-card lobby-head">
               <div className="grow">
                 <div className="bold">
@@ -913,6 +935,13 @@ function LobbySpace({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
 
 /** The lobby's side column (the left column on a computer, the Voice tab on a phone): whose
  *  lobby it is, who can get in, its voice channels, who's here now, and Keep it. */
+/** Whose lobby it is, in a few words (the hub's side row). */
+export function lobbyTitle(lobby: Lobby): string {
+  const k = lobby.origin?.kind ?? "games";
+  if (k === "space" || k === "party" || k === "dm" || k === "voice_room") return lobby.origin?.name || (k === "dm" ? "Your DM's lobby" : "This lobby");
+  return lobby.host === lobby.you ? "Your lobby" : `${lobby.members.find((m) => m.user === lobby.host)?.name ?? "Someone"}'s lobby`;
+}
+
 export function LobbySide({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
   const users = useStore((s) => s.users);
   const host = lobby.host === lobby.you;
@@ -920,15 +949,8 @@ export function LobbySide({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
   const setSheet = (x: LobbySheet) => useGames.setState({ lobbySheet: x });
   const k = lobby.origin?.kind ?? "games";
   const here = lobby.members.filter((m) => !m.bot);
-  const title =
-    k === "space" || k === "party" || k === "dm" || k === "voice_room"
-      ? lobby.origin?.name || (k === "dm" ? "Your DM's lobby" : "This lobby")
-      : host
-        ? "Your lobby"
-        : `${lobby.members.find((m) => m.user === lobby.host)?.name ?? "Someone"}'s lobby`;
   return (
     <div className="lobby-side">
-      <div className="lobby-side-title">{title}</div>
       <LobbyAccessBox lobby={lobby} host={host} send={send} open={(x) => setSheet(x)} />
       <LobbyVoiceChannels lobby={lobby} />
       <GameVoice lobby={lobby} />
@@ -942,8 +964,8 @@ export function LobbySide({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
         ))}
       </div>
       {host && k !== "space" && (
-        <button className="btn secondary wide-btn" onClick={() => setSheet("keep")} title="A place with the same link every time">
-          Keep it…
+        <button className="btn link small keep-link" onClick={() => setSheet("keep")} title="A place with the same link every time">
+          Keep this lobby…
         </button>
       )}
     </div>
@@ -1061,7 +1083,7 @@ function OptionControl({ o, value, set }: { o: GameOption; value: any; set: (v: 
 }
 
 /** The host's settings sheet: a preset at the top, the game's groups (each with a line about
- *  it), then Llamble's own (spectators, voice, after each game). At most five options up front
+ *  it), then the lobby's own (spectators, voice, after each game, tournaments). At most five options up front
  *  in a group; the rest under More settings. Options that only matter after another choice
  *  show once it's made. */
 function SettingsSheet({ lobby, info, send, close }: { lobby: Lobby; info?: GameInfo; send: (m: Record<string, any>) => void; close: () => void }) {
@@ -1069,7 +1091,7 @@ function SettingsSheet({ lobby, info, send, close }: { lobby: Lobby; info?: Game
   const opts = inGame ? [] : (info?.options ?? []);
   const groups = [...(info?.option_groups ?? [])];
   if (opts.some((o) => !o.group || !groups.some((g) => g.id === o.group))) groups.push({ id: "", label: "The game" });
-  const sections: [string, string][] = [...groups.filter((g) => opts.some((o) => (o.group ?? "") === g.id || (!g.id && !groups.some((x) => x.id && x.id === o.group)))).map((g) => [g.id || "_game", g.label] as [string, string]), ["_llamble", "Llamble"]];
+  const sections: [string, string][] = [...groups.filter((g) => opts.some((o) => (o.group ?? "") === g.id || (!g.id && !groups.some((x) => x.id && x.id === o.group)))).map((g) => [g.id || "_game", g.label] as [string, string]), ["_llamble", "Lobby"]];
   const [tab, setTab] = useState<string>(sections[0][0]);
   const [more, setMore] = useState(false);
   const presets = inGame ? [] : (info?.presets ?? []);
@@ -1095,7 +1117,7 @@ function SettingsSheet({ lobby, info, send, close }: { lobby: Lobby; info?: Game
             {preset?.help && <div className="muted small">{preset.help}</div>}
           </div>
         )}
-        {inGame && <p className="muted small">This game's own settings are set in the game's lobby (Open the game). Llamble's are here.</p>}
+        {inGame && <p className="muted small">This game's own settings are set in the game's lobby (Open the game). The lobby's are here.</p>}
         {sections.length > 1 && <Seg value={tab} options={sections} onChange={(v) => (setTab(v), setMore(false))} />}
         {tab === "_llamble" ? (
           <HostSettings lobby={lobby} info={info} send={send} noJoin />
@@ -1328,13 +1350,12 @@ function KeepSheet({ lobby, gameName: gname, close }: { lobby: Lobby; gameName: 
   );
 }
 
-/** The lobby's voice: Lobby, Team channels (during a match), Listen in (not playing), the extra
- *  channels people make ("+ New voice channel", private ones by invite), and where your voice is
- *  now with Hang up (you stay in the lobby with its chat). */
+/** The lobby's voice, as a list of rooms like a server's voice rooms: Lobby, then the extra
+ *  channels people make (+). Tap a room to talk there; tapping another one moves you. The room
+ *  you're in has the green headset. Hanging up is the phone button above your name, as
+ *  everywhere else (you stay in the lobby with its chat). */
 function LobbyVoiceChannels({ lobby }: { lobby: Lobby }) {
   const gv = useGameVoice();
-  const callId = useVoice((s) => s.channelId);
-  const callName = useStore((s) => (callId ? s.channels[callId]?.name || (s.channels[callId]?.kind === "dm" ? "a call" : "a call") : ""));
   const [making, setMaking] = useState(false);
   const [newName, setNewName] = useState("");
   const [priv, setPriv] = useState(false);
@@ -1344,117 +1365,110 @@ function LobbyVoiceChannels({ lobby }: { lobby: Lobby }) {
   const seated = playing && !!me && me.slot !== null && !me.spectator;
   const inLobbyVoice = gv.wanted === lobby.id;
   const mine = chans.find((c) => c.id === me?.channel);
+  const team = seated && lobby.voice?.in_game === "team" && lobby.settings.team_voice !== false;
   const send = (m: Record<string, any>) => call(lobby.package, m);
   const nameOf = (u: string) => lobby.members.find((m) => m.user === u)?.name ?? "someone";
-  const join = async (id: string | null) => {
-    const r = await send({ op: "voice_channel_join", id });
-    if (r.ok && !inLobbyVoice) setGameVoiceWanted(lobby.id);
+  /** talk in this room: the lobby's (null) or an extra channel; from no voice at all it joins */
+  const go = async (id: string | null) => {
+    if ((me?.channel ?? null) !== id) {
+      const r = await send({ op: "voice_channel_join", id });
+      if (!r.ok) return;
+    }
+    if (!inLobbyVoice) setGameVoiceWanted(lobby.id);
   };
-  const where = inLobbyVoice ? (mine ? mine.name : seated && lobby.voice?.in_game === "team" && lobby.settings.team_voice !== false ? "Team" : "Lobby") : callId ? callName || "a call" : null;
+  const row = (key: string, name: React.ReactNode, here: boolean, onGo: (() => void) | null, extra?: React.ReactNode, attrs?: Record<string, string>) => (
+    <div key={key} className={"voice-chan" + (here ? " here" : "") + (onGo && !here ? " can" : "")} {...attrs}>
+      <button className="voice-chan-main" disabled={here || !onGo} onClick={() => onGo?.()} title={here ? "You're talking here" : onGo ? "Talk here" : ""}>
+        <Icon name="speaker" size={16} />
+        <span className="grow ellipsis">{name}</span>
+        {here ? (
+          <span className="voice-chan-you" title="You're talking here">
+            <Icon name="headset" size={15} />
+          </span>
+        ) : onGo ? (
+          <span className="voice-chan-join">Join</span>
+        ) : null}
+      </button>
+      {extra}
+    </div>
+  );
   return (
-    <div className="lobby-voice-panel">
-      <div className="lobby-group-head">Voice</div>
-      <div className={"voice-chan" + (inLobbyVoice && !mine ? " here" : "")}>
-        <span className="grow">
-          Lobby {inLobbyVoice && !mine ? <span className="muted small">you're here</span> : null}
-        </span>
-        {inLobbyVoice && mine && (
-          <button className="btn small secondary" onClick={() => join(null)}>
-            Back to Lobby
+    <div className="lobby-voices">
+      <div className="lobby-group-head voice-head">
+        <span className="grow">Voice</span>
+        {!seated && !making && (
+          <button className="icon-btn small" title="New voice channel" aria-label="New voice channel" onClick={() => setMaking(true)}>
+            <Icon name="plus" size={15} />
           </button>
         )}
       </div>
-      {lobby.voice?.in_game === "team" && lobby.settings.team_voice !== false && (
-        <div className="voice-chan muted">
-          <span className="grow">
-            Team channels <span className="small">(during a match)</span>
-          </span>
-        </div>
-      )}
-      {lobby.settings.spectators !== false && (
-        <div className="voice-chan muted">
-          <span className="grow">
-            Listen in <span className="small">(not playing)</span>
-          </span>
-        </div>
-      )}
-      {chans.map((c) => (
-        <div key={c.id} className={"voice-chan extra" + (c.id === me?.channel ? " here" : "")} data-channel={c.id}>
-          <span className="grow">
-            {c.name}{" "}
-            <span className="muted small">
-              {c.private ? "private · " : ""}
-              {c.in.length}
-              {c.in.length ? `: ${c.in.map(nameOf).join(", ")}` : ""}
-            </span>
-          </span>
-          {c.id !== me?.channel && c.may_join && !seated && (
-            <button className="btn small secondary" onClick={() => join(c.id)}>
-              Join
-            </button>
-          )}
-          {c.id === me?.channel && c.private && (
-            <select
-              className="voice-chan-invite"
-              value=""
-              onChange={(e) => e.target.value && send({ op: "voice_channel_invite", id: c.id, users: [e.target.value] }).then((r) => r.ok && toast("Invited"))}
-            >
-              <option value="">Invite…</option>
-              {lobby.members
-                .filter((m) => !m.bot && m.user !== lobby.you && !c.in.includes(m.user))
-                .map((m) => (
-                  <option key={m.user} value={m.user}>
-                    {m.name}
-                  </option>
-                ))}
-            </select>
-          )}
-          {c.by === lobby.you && (
-            <label className="check-row small">
-              <input type="checkbox" checked={c.private} onChange={(e) => send({ op: "voice_channel_private", id: c.id, on: e.target.checked })} /> Private
-            </label>
-          )}
-        </div>
-      ))}
-      {!seated &&
-        (making ? (
-          <form
-            className="voice-chan new"
-            onSubmit={async (e) => {
-              e.preventDefault();
-              const r = await send({ op: "voice_channel_new", name: newName, private: priv });
-              if (!r.ok) return;
-              setMaking(false);
-              setNewName("");
-              setPriv(false);
-              if (!inLobbyVoice) setGameVoiceWanted(lobby.id);
-            }}
-          >
-            <input autoFocus value={newName} onChange={(e) => setNewName(e.target.value)} placeholder={`${me?.name ?? "My"}'s channel`} maxLength={40} />
-            <label className="check-row small">
-              <input type="checkbox" checked={priv} onChange={(e) => setPriv(e.target.checked)} /> Private
-            </label>
-            <button className="btn small">Make it</button>
-            <button type="button" className="btn small secondary" onClick={() => setMaking(false)}>
-              Cancel
-            </button>
-          </form>
-        ) : (
-          <button className="btn link small" onClick={() => setMaking(true)}>
-            + New voice channel
+      {team
+        ? row("team", "Team voice", inLobbyVoice, inLobbyVoice ? null : () => setGameVoiceWanted(lobby.id))
+        : row("lobby", "Lobby", inLobbyVoice && !mine, seated && inLobbyVoice ? null : () => go(null), undefined, { "data-channel": "lobby" })}
+      {chans.map((c) => {
+        const here = inLobbyVoice && c.id === me?.channel && !team;
+        return row(
+          c.id,
+          <>
+            {c.private ? "🔒 " : ""}
+            {c.name}
+          </>,
+          here,
+          c.may_join && !seated ? () => go(c.id) : null,
+          <>
+            {c.in.length > 0 && <div className="voice-chan-in muted small">{c.in.map(nameOf).join(", ")}</div>}
+            {here && (c.by === lobby.you || c.private) && (
+              <div className="voice-chan-opts">
+                {c.by === lobby.you && (
+                  <label className="check-row small">
+                    <input type="checkbox" checked={c.private} onChange={(e) => send({ op: "voice_channel_private", id: c.id, on: e.target.checked })} /> Private
+                  </label>
+                )}
+                {c.id === me?.channel && c.private && (
+                  <select
+                    className="voice-chan-invite"
+                    value=""
+                    onChange={(e) => e.target.value && send({ op: "voice_channel_invite", id: c.id, users: [e.target.value] }).then((r) => r.ok && toast("Invited"))}
+                  >
+                    <option value="">Invite…</option>
+                    {lobby.members
+                      .filter((m) => !m.bot && m.user !== lobby.you && !c.in.includes(m.user))
+                      .map((m) => (
+                        <option key={m.user} value={m.user}>
+                          {m.name}
+                        </option>
+                      ))}
+                  </select>
+                )}
+              </div>
+            )}
+          </>,
+          { "data-channel": c.id },
+        );
+      })}
+      {making && !seated && (
+        <form
+          className="voice-chan new"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            const r = await send({ op: "voice_channel_new", name: newName, private: priv });
+            if (!r.ok) return;
+            setMaking(false);
+            setNewName("");
+            setPriv(false);
+            if (!inLobbyVoice) setGameVoiceWanted(lobby.id);
+          }}
+        >
+          <input autoFocus value={newName} onChange={(e) => setNewName(e.target.value)} placeholder={`${me?.name ?? "My"}'s channel`} maxLength={40} />
+          <label className="check-row small">
+            <input type="checkbox" checked={priv} onChange={(e) => setPriv(e.target.checked)} /> Private
+          </label>
+          <button className="btn small">Make it</button>
+          <button type="button" className="btn small secondary" onClick={() => setMaking(false)}>
+            Cancel
           </button>
-        ))}
-      {where && (
-        <div className="voice-bar">
-          <span className="grow">
-            Voice: <b>{where}</b>
-          </span>
-          <button className="btn small secondary" onClick={() => (inLobbyVoice ? setGameVoiceWanted(null) : leaveVoice())}>
-            Hang up
-          </button>
-        </div>
+        </form>
       )}
-      <div className="muted small">Hang up and you stay in the lobby with chat.{callId && !inLobbyVoice ? " In a call already? You stay there, with Join lobby voice." : ""}</div>
     </div>
   );
 }
@@ -1688,8 +1702,14 @@ function GameVoice({ lobby }: { lobby: Lobby }) {
   if (!r && !gv.error) return null;
   // in the call server-side, but this device isn't in it (nothing to show or press here)
   if (!inCall && !r?.game_room && !gv.error && !people) return null;
+  // lobby voice itself is the Voice list above (tap a room) and the phone button above your
+  // name; this box is for a call that could move here, team voice, and who is where in a match
+  const otherCall = !inCall && !!r?.game_room && !!callId && gv.wanted !== lobby.id;
+  const out = !inCall && !!r?.game_room && gv.joined && r.state === "dead";
+  const listenPick = isWatcher && lobby.settings.spectators_hear === "teams" && (lobby.teams?.length ?? 0) > 0 && (!(lobby.competitive || lobby.rotation === "tournament") || lobby.listeners?.includes(lobby.you));
+  if (!inCall && !otherCall && !out && !listenPick && !people) return null;
   return (
-    <div className="lobby-note game-voice">
+    <div className={"game-voice" + (inCall || otherCall ? " lobby-note" : " plain")}>
       {inCall && r?.room === "main" && (
         <>
           <span className="grow">
@@ -1720,41 +1740,24 @@ function GameVoice({ lobby }: { lobby: Lobby }) {
           {r.state === "dead" && <span className="muted small"> You're out until the next round.</span>}
         </span>
       )}
-      {!inCall && r?.game_room && (
+      {otherCall && (
         <>
-          <span className="grow">
-            {gv.joined ? (
-              <>
-                <span className="voice-badge">{r.room === "team" ? "Team voice" : "Lobby voice"}</span> {where}
-                {r.hear?.length ? `: ${names(r.hear)}` : ""}
-                {r.state === "dead" && <span className="muted small"> You're out until the next round.</span>}
-              </>
-            ) : callId ? (
-              "You're in another call."
-            ) : (
-              "Talk with the others in this lobby."
-            )}
-          </span>
-          {callId && gv.wanted !== lobby.id ? (
-            <button
-              className="btn small"
-              title="You move now; everyone else in your call is asked first"
-              onClick={async () => {
-                const res = await call(lobby.package, { op: "move_call" });
-                if (!res.ok) return;
-                await leaveVoice();
-                setGameVoiceWanted(lobby.id);
-              }}
-            >
-              Move this call to the lobby
-            </button>
-          ) : (
-            <button className="btn small" onClick={() => setGameVoiceWanted(gv.wanted === lobby.id ? null : lobby.id)}>
-              {gv.wanted === lobby.id ? "Leave voice" : "Join lobby voice"}
-            </button>
-          )}
+          <span className="grow">You're in another call.</span>
+          <button
+            className="btn small"
+            title="You move now; everyone else in your call is asked first"
+            onClick={async () => {
+              const res = await call(lobby.package, { op: "move_call" });
+              if (!res.ok) return;
+              await leaveVoice();
+              setGameVoiceWanted(lobby.id);
+            }}
+          >
+            Move this call to the lobby
+          </button>
         </>
       )}
+      {out && <span className="muted small">You're out until the next round.</span>}
       {isWatcher && lobby.settings.spectators_hear === "teams" && (lobby.teams?.length ?? 0) > 0 && (!(lobby.competitive || lobby.rotation === "tournament") || lobby.listeners?.includes(lobby.you)) && (
         <label className="listen-team">
           Listen to
@@ -1768,7 +1771,6 @@ function GameVoice({ lobby }: { lobby: Lobby }) {
           </select>
         </label>
       )}
-      {gv.error && <span className="muted small">{gv.error}</span>}
       {people && (
         <div className="voice-rooms small">
           {lobby.members

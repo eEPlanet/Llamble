@@ -1079,9 +1079,11 @@ async fn push_only(state: &Shared, l: &mut Lobby) {
     }
     l.addon_view = addon_view(state, l, &m).await;
     l.summary = settings_summary(&m, l);
-    // an extra voice channel nobody's in any more is gone
+    // an extra voice channel stays while someone is in it or its maker is still in the lobby
+    // (so they can step into Lobby voice and come back); after that it's gone
     let used: HashSet<String> = l.members.iter().filter_map(|x| x.channel.clone()).collect();
-    l.channels.retain(|c| used.contains(&c.id));
+    let here: HashSet<String> = l.members.iter().filter(|m| m.human()).map(|x| x.user.clone()).collect();
+    l.channels.retain(|c| used.contains(&c.id) || here.contains(&c.by));
     for mem in l.members.iter().filter(|m| m.human()) {
         send(state, &mem.user, &l.package, json!({ "op": "lobby", "lobby": l.json(&mem.user, max) }));
     }
