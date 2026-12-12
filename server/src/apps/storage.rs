@@ -36,11 +36,13 @@ pub struct AppSettings {
     pub idle_stop_s: Option<i64>,
     /// an always-on app isn't kept running in these hours (it stops when nobody's in it)
     pub quiet_hours: Option<QuietHours>,
+    /// a paid app sold by people: days a seat stays held by someone who stopped opening the app
+    pub seat_keep_days: u32,
 }
 
 impl Default for AppSettings {
     fn default() -> Self {
-        AppSettings { web_lookups: true, lookups_per_hour: 120, upload_mb: 15, requests_per_min: 600, last_erase: 0, idle_stop_s: None, quiet_hours: None }
+        AppSettings { web_lookups: true, lookups_per_hour: 120, upload_mb: 15, requests_per_min: 600, last_erase: 0, idle_stop_s: None, quiet_hours: None, seat_keep_days: 30 }
     }
 }
 
@@ -227,11 +229,21 @@ pub async fn admin_get(State(state): State<Shared>, auth: AuthUser) -> ApiResult
             "always_on": runtime::always_on(&m), "idle": idle_json(&m, &st),
             "kinds": kinds_json(&m, &keep), "kept": kept_time(&state, &id).await.unwrap_or_else(|| "forever".into()),
             "icon": m["icon"].as_str().map(|_| format!("/api/apps/{id}/icon?v={v}")),
+            "people_seats": people_seats_json(&state, &id, &m).await,
         }));
     }
     let rows: Vec<(String, String, i64, i64)> = sqlx::query_as("SELECT id, name, removed_at, delete_after FROM app_removed ORDER BY removed_at DESC").fetch_all(&state.db).await?;
     let removed: Vec<Value> = rows.into_iter().map(|(id, name, at, after)| json!({ "id": id, "name": name, "removed_at": at, "delete_after": after })).collect();
     Ok(Json(json!({ "apps": apps, "removed": removed, "all": all_settings(&state).await, "store": crate::games::store::linked(&state).await.is_some() })))
+}
+
+/// A paid app sold by people: seats held and lent here (lent null: unlimited; null for other apps).
+async fn people_seats_json(state: &Shared, id: &str, m: &Value) -> Value {
+    if crate::games::is_free(m) || !super::counts_people(m) {
+        return Value::Null;
+    }
+    let (holders, lent) = super::person_seats(state, id).await;
+    json!({ "held": holders.len(), "lent": if lent >= crate::games::licenses::UNLIMITED_SEATS { Value::Null } else { json!(lent) } })
 }
 
 #[derive(Deserialize)]
@@ -248,6 +260,8 @@ pub struct AdminPut {
     pub requests_per_min: Option<u32>,
     #[serde(default)]
     pub person_keep_days: Option<i64>,
+    #[serde(default)]
+    pub seat_keep_days: Option<u32>,
     /// "default", "never" (keep running) or a number of seconds
     #[serde(default)]
     pub idle_stop: Option<Value>,
@@ -282,6 +296,13 @@ pub async fn admin_put(State(state): State<Shared>, auth: AuthUser, Json(r): Jso
         }
         if let Some(v) = r.requests_per_min {
             s.requests_per_min = v.clamp(10, 100_000);
+        }
+        if let Some(v) = r.seat_keep_days {
+            if !(1..=365).contains(&v) {
+                return Err(AppError::bad("Keep a seat between 1 and 365 days"));
+            }
+            s.seat_keep_days = v;
+            runtime::log(app, format!("people seats kept {v} days unused, set by {}", auth.id));
         }
         if let Some(v) = &r.idle_stop {
             s.idle_stop_s = match v {

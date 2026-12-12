@@ -374,11 +374,11 @@ async fn covered(state: &Shared, id: &str, uid: &str) -> bool {
     false
 }
 
-/// How long someone keeps a person seat without opening the app (LLAMBLE_APP_SEAT_KEEP_MS
-/// changes it for tests): 30 days.
-fn seat_keep_ms() -> i64 {
-    static MS: Lazy<i64> = Lazy::new(|| std::env::var("LLAMBLE_APP_SEAT_KEEP_MS").ok().and_then(|v| v.parse().ok()).filter(|n| *n > 0).unwrap_or(30 * 86_400_000));
-    *MS
+/// How long someone keeps a person seat without opening the app: the admin's setting in days
+/// (30 unless changed). LLAMBLE_APP_SEAT_DAY_MS shortens a day for tests.
+async fn seat_keep_ms(state: &Shared, id: &str) -> i64 {
+    static DAY: Lazy<i64> = Lazy::new(|| std::env::var("LLAMBLE_APP_SEAT_DAY_MS").ok().and_then(|v| v.parse().ok()).filter(|n| *n > 0).unwrap_or(86_400_000));
+    storage::settings(state, id).await.seat_keep_days.max(1) as i64 * *DAY
 }
 
 /// Who holds a person seat now, out of `rows` (user, taken_at, last_at): seats not opened for
@@ -390,17 +390,18 @@ fn seat_holders(mut rows: Vec<(String, i64, i64)>, pool: i64, now: i64, keep_ms:
 }
 
 /// (who holds a seat, seats lent here) for an app that counts people. Seats nobody opened for
-/// 30 days, and those of people who left or now have their own copy, are freed first.
+/// the admin's days (30 unless changed), and those of people who left or now have their own copy, are freed first.
 pub async fn person_seats(state: &Shared, id: &str) -> (Vec<String>, i64) {
     let now = now_ms();
+    let keep = seat_keep_ms(state, id).await;
     let _ = sqlx::query("DELETE FROM app_person_seats WHERE app = ? AND (last_at <= ? OR user_id NOT IN (SELECT id FROM users WHERE username NOT LIKE 'deleted-%'))")
         .bind(id)
-        .bind(now - seat_keep_ms())
+        .bind(now - keep)
         .execute(&state.db)
         .await;
     let rows: Vec<(String, i64, i64)> = sqlx::query_as("SELECT user_id, taken_at, last_at FROM app_person_seats WHERE app = ?").bind(id).fetch_all(&state.db).await.unwrap_or_default();
     let pool = server_seats(state, id).await;
-    (seat_holders(rows, pool, now, seat_keep_ms()), pool)
+    (seat_holders(rows, pool, now, keep), pool)
 }
 
 /// An app that counts people: your own copy, a seat you hold, or a seat that's free (taken when

@@ -1164,6 +1164,20 @@ function AppAdminDetail({ a, put, busy, run, reload }: { a: any; put: (b: any) =
       <label>
         Calls per person a minute <input type="number" min={10} defaultValue={s.requests_per_min} style={{ width: 90 }} onBlur={(e) => put({ app: a.id, requests_per_min: Number(e.target.value) })} />
       </label>
+      {a.people_seats && (
+        <>
+          <h4>Seats</h4>
+          <p className="muted small">
+            This app is sold by people: each person using it holds one of the seats members lent here, unless they have their own copy.{" "}
+            {a.people_seats.lent == null ? `${a.people_seats.held} people hold a seat (unlimited).` : `${a.people_seats.held} of ${a.people_seats.lent} seats held.`}
+          </p>
+          <label>
+            Free a seat after{" "}
+            <input type="number" min={1} max={365} defaultValue={s.seat_keep_days ?? 30} style={{ width: 70 }} onBlur={(e) => put({ app: a.id, seat_keep_days: Number(e.target.value) })} /> days
+            without opening the app
+          </label>
+        </>
+      )}
       <h4>Storage</h4>
       {!usage ? (
         <p className="muted">Loading…</p>

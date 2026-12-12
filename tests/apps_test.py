@@ -439,6 +439,19 @@ r = call(SAM, "echo", app=PPL)
 assert r["error"]["code"] == "no_seats", ("the third person waits", r)
 assert not can(SAM)["can_use"] and "in use" in can(SAM)["why"], can(SAM)
 assert call(DAD, "echo", app=PPL)["ok"] and call(GMA, "echo", app=PPL)["ok"], "who has a seat keeps it"
+# the admin sets how long an unused seat stays held (a "day" is 1.5 s in this test)
+adm = lambda: next(x for x in ok(requests.get(B + "/api/apps/admin", headers=H(MOM)))["apps"] if x["id"] == PPL)
+assert adm()["settings"]["seat_keep_days"] == 30 and adm()["people_seats"] == {"held": 2, "lent": 2}, adm()
+assert next(x for x in ok(requests.get(B + "/api/apps/admin", headers=H(MOM)))["apps"] if x["id"] == APP)["people_seats"] is None
+assert requests.put(B + "/api/apps/admin", headers=H(MOM), json={"app": PPL, "seat_keep_days": 0}).status_code == 400
+assert requests.put(B + "/api/apps/admin", headers=H(DAD), json={"app": PPL, "seat_keep_days": 1}).status_code == 403
+ok(requests.put(B + "/api/apps/admin", headers=H(MOM), json={"app": PPL, "seat_keep_days": 1}))
+time.sleep(0.9)
+call(DAD, "echo", app=PPL)
+time.sleep(0.9)
+assert call(SAM, "echo", app=PPL)["ok"], "grandma's seat went unused for a day: Sam gets it"
+assert call(DAD, "echo", app=PPL)["ok"] and call(GMA, "echo", app=PPL)["error"]["code"] == "no_seats"
+assert adm()["people_seats"]["held"] == 2
 
 # ---- removing an app: shut down, its spaces go, its data kept 30 days (Restore)
 data = env["data"]
