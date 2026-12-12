@@ -77,4 +77,30 @@ ex.wait(lambda m: m["op"] == "kicked", "closed for xena too")
 ew.ev.clear()
 call(W, {"op": "list_lobbies", "filters": {}})
 assert ew.wait(lambda m: m["op"] == "lobby_list", "list")["lobbies"] == [], "gone"
+# someone on the lobby's voice: people are there, so it never asks (people who don't use voice
+# are covered by the app saying "still here" while they use it, and by the question itself)
+assert call(W, {"op": "host", "game": "plain"})["ok"]
+L = ew.wait(lambda m: m["op"] == "lobby" and m["lobby"], "lobby 2")["lobby"]
+r = requests.post(B + "/api/games/voice/join", headers=H(W), json={"lobby": L["id"]})
+if r.status_code == 200:
+    ew.ev.clear()
+    try:
+        ew.wait(lambda m: m["op"] == "notice" and m.get("code") == "still_here", "nothing", timeout=3.5)
+        asked = True
+    except AssertionError:
+        asked = False
+    assert not asked, "asked while on voice"
+    ok(requests.post(B + "/api/games/voice/leave", headers=H(W), json={"lobby": L["id"]}))
+    ew.wait(lambda m: m["op"] == "notice" and m["code"] == "still_here", "asked once off voice", timeout=6)
+    print("voice counts as being there")
+else:
+    print("no voice server in this run: voice part skipped", r.status_code)
+call(W, {"op": "leave"})
+# the admin's setting: 15 minutes unless changed, 5 to 240, or 0 for never
+assert ok(requests.get(B + "/api/games/admin", headers=H(A)))["lobby_idle_minutes"] == 15
+assert requests.put(B + "/api/games/admin", headers=H(A), json={"lobby_idle_minutes": 2}).status_code == 400
+ok(requests.put(B + "/api/games/admin", headers=H(A), json={"lobby_idle_minutes": 0}))
+assert ok(requests.get(B + "/api/games/admin", headers=H(A)))["lobby_idle_minutes"] == 0
+ok(requests.put(B + "/api/games/admin", headers=H(A), json={"lobby_idle_minutes": 30}))
+assert ok(requests.get(B + "/api/games/admin", headers=H(A)))["lobby_idle_minutes"] == 30
 print("games idle ok")

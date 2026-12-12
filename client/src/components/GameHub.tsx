@@ -2895,6 +2895,24 @@ export function GamesAdmin() {
             </label>
           )}
           {canToggle && (
+            <label className="perm-row">
+              <span className="grow">
+                Close a quiet lobby after
+                <span className="muted small" style={{ display: "block" }}>
+                  A lobby with no game going, where nobody is doing anything or talking in its voice for this long, asks "Still here?" and closes 2 minutes later if nobody answers. Lobbies kept as a space come back when someone opens them.
+                </span>
+              </span>
+              <select className="lobby-idle" value={a.lobby_idle_minutes ?? 15} onChange={(e) => put({ lobby_idle_minutes: Number(e.target.value) })}>
+                {[...new Set([5, 10, 15, 30, 60, 120, a.lobby_idle_minutes ?? 15])].filter((m) => m > 0).sort((x, y) => x - y).map((m) => (
+                  <option key={m} value={m}>
+                    {m} minutes
+                  </option>
+                ))}
+                <option value={0}>Never</option>
+              </select>
+            </label>
+          )}
+          {canToggle && (
             <>
               <label className="perm-row">
                 <span className="grow">

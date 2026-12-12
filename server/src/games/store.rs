@@ -109,7 +109,7 @@ pub async fn admin_get(State(state): State<Shared>, auth: AuthUser) -> ApiResult
         "instance_id": crate::identity::get(&state).await.id,
         "autojoin": s.game_waitlist_autojoin, "managers": managers, "max_rating": s.games_max_rating,
         "hosting": s.games_hosting, "relay_only": s.games_relay_only, "hosting_exceptions": s.games_hosting_exceptions,
-        "updates": s.games_updates, "lobby_reach": s.games_lobby_reach, "warm_minutes": s.games_warm_minutes,
+        "updates": s.games_updates, "lobby_reach": s.games_lobby_reach, "warm_minutes": s.games_warm_minutes, "lobby_idle_minutes": s.games_lobby_idle_minutes,
         "suggestions": suggestions.into_iter().map(|(id, slug, title, by, note, at)| json!({ "id": id, "slug": slug, "title": title, "by": by, "note": note, "at": at })).collect::<Vec<_>>(),
     })))
 }
@@ -138,6 +138,8 @@ pub struct AdminPut {
     pub lobby_reach: Option<Vec<String>>,
     /// a warm lobby stops keeping the game running after this many minutes without a Start
     pub warm_minutes: Option<u32>,
+    /// a quiet lobby asks "Still here?" after this many minutes (0: never closes by itself)
+    pub lobby_idle_minutes: Option<u32>,
 }
 
 pub async fn admin_put(State(state): State<Shared>, auth: AuthUser, Json(r): Json<AdminPut>) -> ApiResult<Json<Value>> {
@@ -151,7 +153,7 @@ pub async fn admin_put(State(state): State<Shared>, auth: AuthUser, Json(r): Jso
         return Err(AppError::forbidden_msg("Only the Master Admin decides who manages games"));
     }
     super::hosting::check_instance(r.hosting.as_deref(), r.hosting_exceptions.as_deref())?;
-    if (r.enabled.is_some() || r.hosting.is_some() || r.relay_only.is_some() || r.hosting_exceptions.is_some() || r.updates.is_some() || r.lobby_reach.is_some() || r.warm_minutes.is_some()) && !(auth.is_master || (auth.is_admin && state.s().games_admins_manage)) {
+    if (r.enabled.is_some() || r.hosting.is_some() || r.relay_only.is_some() || r.hosting_exceptions.is_some() || r.updates.is_some() || r.lobby_reach.is_some() || r.warm_minutes.is_some() || r.lobby_idle_minutes.is_some()) && !(auth.is_master || (auth.is_admin && state.s().games_admins_manage)) {
         return Err(AppError::forbidden_msg("Only the Master Admin (or admins they allow) turns games on or off"));
     }
     let mut s = state.s();
@@ -187,6 +189,12 @@ pub async fn admin_put(State(state): State<Shared>, auth: AuthUser, Json(r): Jso
             return Err(AppError::bad("Pick 1 to 240 minutes"));
         }
         s.games_warm_minutes = w;
+    }
+    if let Some(m) = r.lobby_idle_minutes {
+        if m != 0 && !(5..=240).contains(&m) {
+            return Err(AppError::bad("Pick 5 to 240 minutes, or never"));
+        }
+        s.games_lobby_idle_minutes = m;
     }
     if let Some(e) = r.hosting_exceptions {
         s.games_hosting_exceptions = e.into_iter().map(|x| x.trim().to_string()).collect();

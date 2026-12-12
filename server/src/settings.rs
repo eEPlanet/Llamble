@@ -106,6 +106,14 @@ pub struct ServerSettings {
     /// running after this many minutes with nobody pressing Start
     #[serde(default = "default_warm_minutes")]
     pub games_warm_minutes: u32,
+    /// a lobby with no game going where nobody does anything (and nobody is on its voice) for
+    /// this many minutes asks "Still here?" and then closes; 0: lobbies never close by themselves
+    #[serde(default = "default_lobby_idle_minutes")]
+    pub games_lobby_idle_minutes: u32,
+}
+
+fn default_lobby_idle_minutes() -> u32 {
+    15
 }
 
 fn default_lobby_reach() -> Vec<String> {
@@ -180,6 +188,7 @@ impl ServerSettings {
             games_updates: default_game_updates(),
             games_lobby_reach: default_lobby_reach(),
             games_warm_minutes: default_warm_minutes(),
+            games_lobby_idle_minutes: default_lobby_idle_minutes(),
         }
     }
     pub fn max_upload_bytes(&self) -> u64 {

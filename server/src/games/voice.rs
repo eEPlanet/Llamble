@@ -333,6 +333,11 @@ pub fn leave(_state: &Shared, user: &str, lobby: Option<&str>) {
     }
 }
 
+/// On this lobby's own voice (the idle check: a lobby people are talking in isn't idle).
+pub fn in_lobby_voice(user: &str, lobby: &str) -> bool {
+    IN_LOBBY_VOICE.get(user).map(|l| *l == lobby).unwrap_or(false)
+}
+
 /// In this lobby's voice right now: in its own voice, or in the call it started from.
 fn in_voice(state: &Shared, user: &str, v: &View) -> bool {
     IN_LOBBY_VOICE.get(user).map(|l| *l == v.lobby).unwrap_or(false) || in_call(state, user, &v.origin)

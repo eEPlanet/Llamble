@@ -42,8 +42,16 @@ pub const GRACE_MS: i64 = 60_000;
 /// An idle lobby (no game going, nobody doing anything) asks "Still here?" after 15 minutes
 /// (tests shorten it with LLAMBLE_LOBBY_IDLE_MS), and closes 2 minutes later unless someone
 /// answers (LLAMBLE_LOBBY_STILL_MS).
-fn idle_ms() -> i64 {
-    std::env::var("LLAMBLE_LOBBY_IDLE_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(15 * 60_000)
+/// The admin sets how long (Settings → Games on this Llamble; 15 minutes unless changed).
+/// None: lobbies never close by themselves.
+fn idle_ms(state: &Shared) -> Option<i64> {
+    if let Some(v) = std::env::var("LLAMBLE_LOBBY_IDLE_MS").ok().and_then(|v| v.parse().ok()) {
+        return Some(v);
+    }
+    match state.s().games_lobby_idle_minutes {
+        0 => None,
+        m => Some(m as i64 * 60_000),
+    }
 }
 fn still_here_ms() -> i64 {
     std::env::var("LLAMBLE_LOBBY_STILL_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(2 * 60_000)
@@ -5233,13 +5241,26 @@ async fn tick(state: &Shared) {
     }
     // idle lobbies: no game going and nobody doing anything for a while: "Still here?", then
     // closed if nobody answers
-    let idle = idle_ms();
+    let idle = idle_ms(state);
     let mut closing = vec![];
     for l in g.lobbies.values_mut() {
-        if l.state == "playing" {
+        // a game going, or someone on the lobby's voice (its own, or the call it started in):
+        // people are here, nothing to ask
+        let call = l.origin.call().cloned();
+        let talking = l.members.iter().filter(|x| x.human()).any(|x| super::voice::in_lobby_voice(&x.user, &l.id) || call.as_ref().map(|c| state.hub.voice.get(&x.user).map(|v| &v.channel_id == c).unwrap_or(false)).unwrap_or(false));
+        if l.state == "playing" || talking {
             l.last_active = now;
+            if l.idle_asked.take().is_some() {
+                for x in l.members.iter().filter(|x| x.human()) {
+                    send(state, &x.user, &l.package, json!({ "op": "notice", "code": "still_here_ok", "text": "" }));
+                }
+            }
             continue;
         }
+        let Some(idle) = idle else {
+            l.idle_asked = None;
+            continue;
+        };
         match l.idle_asked {
             None if now - l.last_active > idle => {
                 l.idle_asked = Some(now);

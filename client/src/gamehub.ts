@@ -1070,3 +1070,18 @@ export const hubPackage = (g: string) => g.slice("@game:".length);
 export function shownHubs(s: GS): GamePackage[] {
   return s.packages.filter((p) => (s.lobby?.package === p.id) || ((p.playing > 0 || p.lobbies > 0) && canPlay(p)));
 }
+
+// Using Llamble while you're in a lobby counts as being there (typing in a chat, clicking
+// around, anything): the server is told at most every two minutes, so a lobby whose people are
+// at their screens never asks "Still here?". (Being on its voice counts too: the server knows.)
+let lastHere = 0;
+function stillUsing() {
+  const l = useGames.getState().lobby;
+  if (!l || l.state === "playing" || Date.now() - lastHere < 120_000) return;
+  lastHere = Date.now();
+  call(l.package, { op: "still_here" }).catch(() => {});
+}
+if (typeof window !== "undefined") {
+  window.addEventListener("pointerdown", stillUsing, { capture: true, passive: true });
+  window.addEventListener("keydown", stillUsing, { capture: true, passive: true });
+}
