@@ -211,6 +211,7 @@ pub fn router(state: Shared) -> Router<Shared> {
         .route("/api/admin/demo/reset", post(crate::demo::reset))
         .route("/api/admin/users/{uid}", delete(admin_delete_user))
         .route("/api/admin/users/{uid}/reset-password", post(admin_reset_password))
+        .route("/api/admin/held", get(admin_held))
         .route("/api/admin/users/{uid}/role", post(admin_set_role))
         .route("/api/admin/users/{uid}/kid", post(crate::kids::admin_set_kid))
         .route("/api/admin/transfer-master", post(admin_transfer_master))
@@ -614,6 +615,37 @@ async fn delete_me(State(state): State<Shared>, auth: AuthUser, Json(req): Json<
     crate::api::voice::leave_voice(&state, &uid).await;
     state.hub.kick_user(&uid);
     Ok(Json(json!({ "deleted": true })))
+}
+
+#[derive(Deserialize)]
+struct HeldQ {
+    user_id: Option<String>,
+    before: Option<i64>,
+}
+
+/// Legal hold: deleted posts kept while the instance's hold switch was on. Master Admin only.
+/// Newest first, 200 at a time (page with `before` = the last deleted_at).
+async fn admin_held(State(state): State<Shared>, auth: AuthUser, axum::extract::Query(q): axum::extract::Query<HeldQ>) -> ApiResult<Json<Value>> {
+    if !auth.is_master {
+        return Err(AppError::forbidden());
+    }
+    let rows: Vec<(String, String, Option<String>, String, Option<String>, String, i64, i64)> = sqlx::query_as(
+        "SELECT h.id, h.channel_id, h.guild_id, h.author_id, u.username, h.content, h.created_at, h.deleted_at
+         FROM held_messages h LEFT JOIN users u ON u.id = h.author_id
+         WHERE (?1 IS NULL OR h.author_id = ?1) AND (?2 IS NULL OR h.deleted_at < ?2)
+         ORDER BY h.deleted_at DESC LIMIT 200",
+    )
+    .bind(&q.user_id)
+    .bind(q.before)
+    .fetch_all(&state.db)
+    .await?;
+    let mut out = vec![];
+    for (id, cid, gid, author, username, content, created, deleted) in rows {
+        let files: Vec<String> = sqlx::query_scalar("SELECT file_id FROM held_files WHERE message_id = ?").bind(&id).fetch_all(&state.db).await?;
+        out.push(json!({ "id": id, "channel_id": cid, "guild_id": gid, "author_id": author, "author": username, "content": content, "created_at": created, "deleted_at": deleted, "files": files }));
+    }
+    let s = crate::settings::get(&state).await;
+    Ok(Json(json!({ "on": s.hold_deleted, "days": s.hold_days, "messages": out })))
 }
 
 async fn admin_reset_password(State(state): State<Shared>, auth: AuthUser, Path(uid): Path<String>) -> ApiResult<Json<Value>> {

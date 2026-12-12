@@ -110,10 +110,22 @@ pub struct ServerSettings {
     /// this many minutes asks "Still here?" and then closes; 0: lobbies never close by themselves
     #[serde(default = "default_lobby_idle_minutes")]
     pub games_lobby_idle_minutes: u32,
+    /// legal hold: anything deleted (messages and their uploads, by anyone, for any reason)
+    /// is hidden from everyone but kept for hold_days, readable only by the Master Admin.
+    /// Off by default: deleted means gone.
+    #[serde(default)]
+    pub hold_deleted: bool,
+    /// how long held posts are kept before they are erased for good
+    #[serde(default = "default_hold_days")]
+    pub hold_days: u32,
 }
 
 fn default_lobby_idle_minutes() -> u32 {
     15
+}
+
+fn default_hold_days() -> u32 {
+    90
 }
 
 fn default_lobby_reach() -> Vec<String> {
@@ -189,6 +201,8 @@ impl ServerSettings {
             games_lobby_reach: default_lobby_reach(),
             games_warm_minutes: default_warm_minutes(),
             games_lobby_idle_minutes: default_lobby_idle_minutes(),
+            hold_deleted: false,
+            hold_days: default_hold_days(),
         }
     }
     pub fn max_upload_bytes(&self) -> u64 {
@@ -277,6 +291,7 @@ pub async fn put_settings(State(state): State<Shared>, auth: AuthUser, Json(req)
     }
     let mut s: ServerSettings = serde_json::from_value(cur).map_err(|e| AppError::bad(e.to_string()))?;
     s.max_upload_mb = s.max_upload_mb.clamp(1, 20_000);
+    s.hold_days = s.hold_days.clamp(1, 3650);
     if !["admin", "all"].contains(&s.guild_create.as_str()) {
         return Err(AppError::bad("guild_create must be admin or all"));
     }

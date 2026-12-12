@@ -216,6 +216,39 @@ async fn migrate(pool: &SqlitePool) -> anyhow::Result<()> {
     add_column(pool, "users", "demo", "INTEGER NOT NULL DEFAULT 0").await?;
     // deleted by an admin: erased, and no way back in (recovery code, reset, new password)
     add_column(pool, "users", "erased", "INTEGER NOT NULL DEFAULT 0").await?;
+    // Legal hold (instance setting hold_deleted): while it is on, every message deleted by any
+    // route (delete, ban, account delete, space delete, auto-delete) is copied here first,
+    // with its uploads, and the janitor erases it after hold_days.
+    sqlx::raw_sql(
+        "CREATE TABLE IF NOT EXISTS held_messages (
+            id TEXT PRIMARY KEY,
+            channel_id TEXT NOT NULL,
+            guild_id TEXT,
+            author_id TEXT NOT NULL,
+            content TEXT NOT NULL,
+            reply_to TEXT,
+            embeds TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            edited_at INTEGER,
+            deleted_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_held_author ON held_messages(author_id, deleted_at);
+        CREATE TABLE IF NOT EXISTS held_files (
+            message_id TEXT NOT NULL,
+            file_id TEXT NOT NULL,
+            PRIMARY KEY (message_id, file_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_held_files_file ON held_files(file_id);
+        CREATE TRIGGER IF NOT EXISTS hold_deleted_messages BEFORE DELETE ON messages
+        WHEN COALESCE(json_extract((SELECT value FROM settings WHERE key = 'server'), '$.hold_deleted'), 0) = 1
+        BEGIN
+            INSERT OR REPLACE INTO held_messages (id, channel_id, guild_id, author_id, content, reply_to, embeds, created_at, edited_at, deleted_at)
+            VALUES (old.id, old.channel_id, (SELECT guild_id FROM channels WHERE id = old.channel_id), old.author_id, old.content, old.reply_to, old.embeds, old.created_at, old.edited_at, CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+            INSERT OR IGNORE INTO held_files (message_id, file_id) SELECT message_id, file_id FROM message_attachments WHERE message_id = old.id;
+        END;",
+    )
+    .execute(pool)
+    .await?;
     // accounts deleted before this fix kept their instance role, so a deleted admin could
     // still approve password resets: take it away
     sqlx::query("UPDATE users SET instance_role = 'user', is_admin = 0 WHERE username LIKE 'deleted-%' AND password_hash = '!' AND instance_role != 'user'").execute(pool).await?;

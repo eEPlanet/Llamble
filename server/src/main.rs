@@ -257,7 +257,8 @@ async fn janitor(state: Shared) {
              AND NOT EXISTS (SELECT 1 FROM users u WHERE u.avatar_file_id = f.id)
              AND NOT EXISTS (SELECT 1 FROM guilds g2 WHERE g2.icon_file_id = f.id)
              AND NOT EXISTS (SELECT 1 FROM sounds s WHERE s.file_id = f.id)
-             AND NOT EXISTS (SELECT 1 FROM news n WHERE n.image_file_id = f.id)",
+             AND NOT EXISTS (SELECT 1 FROM news n WHERE n.image_file_id = f.id)
+             AND NOT EXISTS (SELECT 1 FROM held_files h WHERE h.file_id = f.id)",
         )
         .bind(cutoff)
         .fetch_all(&state.db)
@@ -272,6 +273,10 @@ async fn janitor(state: Shared) {
             tracing::info!("janitor: removed {} orphaned uploads", orphans.len());
         }
         let _ = sqlx::query("DELETE FROM invites WHERE expires_at IS NOT NULL AND expires_at < ?").bind(now_ms()).execute(&state.db).await;
+        // legal hold: erase held posts once their time is up
+        let hold_ms = settings::get(&state).await.hold_days as i64 * day;
+        let _ = sqlx::query("DELETE FROM held_messages WHERE deleted_at < ?").bind(now_ms() - hold_ms).execute(&state.db).await;
+        let _ = sqlx::query("DELETE FROM held_files WHERE message_id NOT IN (SELECT id FROM held_messages)").execute(&state.db).await;
         let removed = api::messages::apply_retention(&state).await;
         if removed > 0 {
             tracing::info!("auto-delete: removed {removed} old messages");

@@ -2056,6 +2056,21 @@ function ServerConfig() {
         <Toggle on={f.member_invites !== false} onChange={(v) => set("member_invites", v)} />
       </div>
 
+      <div className="profile-section">Deleted posts</div>
+      <div className="perm-row">
+        <div>
+          <div className="bold">Hold deleted posts</div>
+          <div className="muted small">Off: deleted means gone. On: anything deleted from now on (messages and their uploads, whoever deleted them and why) disappears for everyone but is kept for the time below, readable only by you. Turn it on if the police ask you to preserve something, a lawsuit is coming, or you report illegal content. Then it is erased for good.</div>
+        </div>
+        <Toggle on={!!f.hold_deleted} onChange={(v) => set("hold_deleted", v)} />
+      </div>
+      {f.hold_deleted && (
+        <label>
+          Keep them for (days)
+          <input type="number" min={1} max={3650} value={f.hold_days ?? 90} onChange={(e) => set("hold_days", Number(e.target.value))} />
+        </label>
+      )}
+
       <WatchAdmin f={f} set={set} />
 
       <div className="profile-section">AI bot</div>
