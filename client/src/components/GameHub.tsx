@@ -3410,7 +3410,7 @@ export function MyLicenses({ only }: { only?: "app" | "game" } = {}) {
                     : l.lent_elsewhere
                       ? `Lent to another Llamble${multi(l) ? ": lend the rest here too" : ""}`
                       : "Not lent: lend it here so people can play"}
-              {multi(l) && ` · up to ${l.instances === "unlimited" ? "any number of" : l.instances} Llambles at once`}
+              {multi(l) && (l.instances === "unlimited" ? " · unlimited Llambles at once" : ` · up to ${l.instances} Llambles at once`)}
             </div>
             {Array.isArray(l.reserved) &&
               l.reserved

@@ -47,6 +47,6 @@ export function useSpaceTypes(guildId?: string): [SpaceTypes | null, () => void]
 /** "2 of 5 server seats used", or nothing for a free one. */
 export function seatsText(t: SpaceType): string {
   if (t.free) return "Free";
-  if (t.seats.lent === null) return `${t.seats.used} servers · any number`;
+  if (t.seats.lent === null) return `${t.seats.used} servers · unlimited`;
   return `${t.seats.used} of ${t.seats.lent} server seats used`;
 }
