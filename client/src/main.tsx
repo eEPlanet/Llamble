@@ -53,6 +53,9 @@ import { pendingOpen, requestOpenChannel } from "./openchat";
 import { OverlayApp } from "./OverlayApp";
 
 const isOverlay = location.hash === "#overlay" && !!window.llambleNative?.overlay;
+// the desktop app draws its own title bar (a drag area with the window buttons over it): layers
+// that cover the window start below it there
+if (window.llambleNative) document.documentElement.dataset.desktop = "1";
 /** Last line of defence: show what broke instead of an empty window. */
 class Crash extends React.Component<{ children: React.ReactNode }, { err: Error | null }> {
   state = { err: null as Error | null };

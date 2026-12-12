@@ -228,6 +228,17 @@ with sync_playwright() as p:
     RL = fr.evaluate("window.got.filter(m => m.op === 'lobby').pop().lobby.id")
     assert rcall(M, {"op": "set_access", "access": "open", "reach": ["here"]})["ok"]
     rcall(S, {"op": "join", "id": RL}); rcall(S, {"op": "ready", "on": True})
+    # the desktop app: the game layer starts below the window's title bar (a drag area that won
+    # clicks over the game's bar, so its buttons only took clicks at their bottom edge)
+    pg.evaluate("document.documentElement.dataset.desktop = '1'")
+    tb = pg.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--titlebar').trim()")
+    fb = pg.locator(".game-frame").bounding_box()
+    assert abs(fb["y"] - int(tb.replace("px", ""))) < 1, (fb, tb)
+    lb = pg.locator(".game-frame-bar").get_by_role("button", name="Lobby", exact=True).bounding_box()
+    assert pg.evaluate(f"document.elementFromPoint({lb['x'] + lb['width'] / 2}, {lb['y'] + lb['height'] / 2}).textContent.trim()") == "Lobby"
+    titlebar = pg.locator(".titlebar").bounding_box()
+    assert lb["y"] >= titlebar["y"] + titlebar["height"], (lb, titlebar)
+    pg.evaluate("delete document.documentElement.dataset.desktop")
     pg.locator(".game-frame-bar").get_by_role("button", name="Lobby", exact=True).click()
     boxes = pg.locator(".team-box")
     boxes.first.wait_for()
