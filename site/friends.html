@@ -25,7 +25,7 @@
     <h1>Friends and parties</h1>
     <p class="lead">See who&#x27;s around and what they&#x27;re up to, then talk, call or bring them together.</p>
   </div>
-  <video class="shot" src="clips/friends.mp4" poster="clips/friends.webp" muted loop playsinline preload="none" aria-label="Accepting a friend request and opening their page"></video>
+  <video class="shot" src="clips/friends.mp4" poster="clips/friends.webp" autoplay muted loop playsinline preload="metadata" aria-label="Accepting a friend request and opening their page"></video>
 </div>
 <section>
   <div class="wrap">
@@ -35,7 +35,7 @@
       <div class="card"><h3>💌 Inviting people</h3><ul><li>Invite to Llamble: a one-use link that lasts 7 days</li><li>Invites can make you friends right away</li><li>Admins can turn member invites off</li></ul></div>
       <div class="card"><h3>💬 Talk</h3><ul><li>Direct messages, parties and voicemail in one place</li><li>Message or call from anyone&#x27;s name</li></ul></div>
     </div>
-    <div style="margin-top:32px"><video class="shot" src="clips/dm.mp4" poster="clips/dm.webp" muted loop playsinline preload="none" aria-label="Sending a direct message and getting a reply"></video></div>
+    <div style="margin-top:32px"><video class="shot" src="clips/dm.mp4" poster="clips/dm.webp" autoplay muted loop playsinline preload="metadata" aria-label="Sending a direct message and getting a reply"></video></div>
   </div>
 </section>
 <section>
@@ -61,11 +61,32 @@
 </div>
 <script>
   (() => {
-    const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
     const vids = document.querySelectorAll("video.shot");
-    if (still) return vids.forEach((v) => (v.controls = true));
-    const io = new IntersectionObserver((es) => es.forEach((e) => (e.isIntersecting ? e.target.play().catch(() => {}) : e.target.pause())), { threshold: 0.35 });
-    vids.forEach((v) => io.observe(v));
+    // a browser that won't start a clip by itself (battery saver, data saver, a "no autoplay" setting) gets the same clip as a moving picture, which always plays
+    const asPicture = (v) => {
+      if (!v.isConnected) return;
+      const img = new Image();
+      img.className = "shot";
+      img.alt = v.getAttribute("aria-label") || "";
+      img.src = v.getAttribute("src").replace(/\.mp4$/, "-loop.webp");
+      v.replaceWith(img);
+    };
+    const start = (v) => {
+      if (v.dataset.held) return;
+      const p = v.play();
+      if (p) p.catch((e) => e && e.name === "NotAllowedError" && asPicture(v));
+    };
+    const io = new IntersectionObserver((es) => es.forEach((e) => (e.isIntersecting ? start(e.target) : e.target.pause())), { threshold: 0.25 });
+    vids.forEach((v) => {
+      v.muted = true;
+      v.title = "Click to pause or play";
+      // a click or a tap holds the clip still, and another one plays it again
+      v.addEventListener("click", () => {
+        if (v.paused) { delete v.dataset.held; v.play().catch(() => {}); }
+        else { v.dataset.held = "1"; v.pause(); }
+      });
+      io.observe(v);
+    });
   })();
 </script>
 </body>

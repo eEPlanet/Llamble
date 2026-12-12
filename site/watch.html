@@ -60,11 +60,32 @@
 </div>
 <script>
   (() => {
-    const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
     const vids = document.querySelectorAll("video.shot");
-    if (still) return vids.forEach((v) => (v.controls = true));
-    const io = new IntersectionObserver((es) => es.forEach((e) => (e.isIntersecting ? e.target.play().catch(() => {}) : e.target.pause())), { threshold: 0.35 });
-    vids.forEach((v) => io.observe(v));
+    // a browser that won't start a clip by itself (battery saver, data saver, a "no autoplay" setting) gets the same clip as a moving picture, which always plays
+    const asPicture = (v) => {
+      if (!v.isConnected) return;
+      const img = new Image();
+      img.className = "shot";
+      img.alt = v.getAttribute("aria-label") || "";
+      img.src = v.getAttribute("src").replace(/\.mp4$/, "-loop.webp");
+      v.replaceWith(img);
+    };
+    const start = (v) => {
+      if (v.dataset.held) return;
+      const p = v.play();
+      if (p) p.catch((e) => e && e.name === "NotAllowedError" && asPicture(v));
+    };
+    const io = new IntersectionObserver((es) => es.forEach((e) => (e.isIntersecting ? start(e.target) : e.target.pause())), { threshold: 0.25 });
+    vids.forEach((v) => {
+      v.muted = true;
+      v.title = "Click to pause or play";
+      // a click or a tap holds the clip still, and another one plays it again
+      v.addEventListener("click", () => {
+        if (v.paused) { delete v.dataset.held; v.play().catch(() => {}); }
+        else { v.dataset.held = "1"; v.pause(); }
+      });
+      io.observe(v);
+    });
   })();
 </script>
 </body>

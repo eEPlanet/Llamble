@@ -65,7 +65,7 @@ footer { border-top: 1px solid var(--line); padding: 30px 0 50px; color: var(--m
 footer a { color: var(--muted); }
 
 /* clips and detail pages */
-video.shot { background: #0f131c; aspect-ratio: 1280 / 760; }
+video.shot { background: #0f131c; aspect-ratio: 1280 / 760; cursor: pointer; }
 .more { display: inline-block; margin-top: 6px; font-weight: 700; text-decoration: none; }
 .more:hover { text-decoration: underline; }
 .caption { color: var(--muted); font-size: 13px; margin-top: 8px; }

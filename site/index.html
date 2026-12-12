@@ -43,7 +43,7 @@
     <p class="sub">Clips from the app, using the practice server from the built-in tutorial.</p>
     <div class="tour">
       <div class="row">
-        <video class="shot" src="clips/chat.mp4" poster="clips/chat.webp" muted loop playsinline preload="none" aria-label="Typing a message in a chat; a friend answers and gets a reaction"></video>
+        <video class="shot" src="clips/chat.mp4" poster="clips/chat.webp" autoplay muted loop playsinline preload="metadata" aria-label="Typing a message in a chat; a friend answers and gets a reaction"></video>
         <div class="txt"><h3>Chat that feels like your place</h3><p>Spaces for every kind of talk, grouped the way you want. Replies, reactions, pictures, GIFs, voice messages and search, in servers you run.</p><a class="more" href="chat.html">Learn more →</a></div>
       </div>
       <div class="row flip">
@@ -51,7 +51,7 @@
         <div class="txt"><h3>Everything at a glance</h3><p>Home shows who's in a room right now, your notifications, news and notes from all your servers. One tap to join.</p></div>
       </div>
       <div class="row">
-        <video class="shot" src="clips/voice.mp4" poster="clips/voice.webp" muted loop playsinline preload="none" aria-label="Joining a voice room: the people talking light up"></video>
+        <video class="shot" src="clips/voice.mp4" poster="clips/voice.webp" autoplay muted loop playsinline preload="metadata" aria-label="Joining a voice room: the people talking light up"></video>
         <div class="txt"><h3>Voice and video rooms</h3><p>Drop into a room and talk. Cameras, screen sharing with sound, push-to-talk, noise suppression, and sound quality up to studio level.</p><a class="more" href="voice.html">Learn more →</a></div>
       </div>
       <div class="row flip">
@@ -59,7 +59,7 @@
         <div class="txt"><h3>Watch parties</h3><p>A shared player that stays in sync for everyone, with voice and chat beside it. Queue YouTube, links and streams, movies uploaded to your server, your own Jellyfin library, or a video from your device. Posters and subtitles included.</p><a class="more" href="watch.html">Learn more →</a></div>
       </div>
       <div class="row">
-        <video class="shot" src="clips/friends.mp4" poster="clips/friends.webp" muted loop playsinline preload="none" aria-label="Accepting a friend request and opening their page"></video>
+        <video class="shot" src="clips/friends.mp4" poster="clips/friends.webp" autoplay muted loop playsinline preload="metadata" aria-label="Accepting a friend request and opening their page"></video>
         <div class="txt"><h3>Friends and parties</h3><p>See who's online and what they're doing, jump into their room, call them, or start a party: a small group with its own chat and voice.</p><a class="more" href="friends.html">Learn more →</a></div>
       </div>
       <div class="row flip">
@@ -71,7 +71,7 @@
         <div class="txt"><h3>Choose who gets in</h3><p>Each server picks how people join. Open servers let anyone join. Others let people look around first, or ask to join, or stay invite only. All but invite-only servers show up in the server list.</p><a class="more" href="servers.html">Learn more →</a></div>
       </div>
       <div class="row flip">
-        <video class="shot" src="clips/tutorial.mp4" poster="clips/tutorial.webp" muted loop playsinline preload="none" aria-label="The built-in tutorial: a welcome card, then a guide pointing at each part of the app"></video>
+        <video class="shot" src="clips/tutorial.mp4" poster="clips/tutorial.webp" autoplay muted loop playsinline preload="metadata" aria-label="The built-in tutorial: a welcome card, then a guide pointing at each part of the app"></video>
         <div class="txt"><h3>A tour for everyone new</h3><p>New accounts get a short tour of the real app with a practice server: pretend people, messages and rooms, so nothing reaches anyone. It shows each person what they can do here, staff tools included, and can be replayed any time.</p></div>
       </div>
       <div class="phones">
@@ -196,13 +196,34 @@ volumes:
 </div>
 
 <script>
-  // clips play while they're on screen; people who ask for less motion get controls instead
+  // clips play by themselves, like a GIF, while they're on screen
   (() => {
-    const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
     const vids = document.querySelectorAll("video.shot");
-    if (still) return vids.forEach((v) => (v.controls = true));
-    const io = new IntersectionObserver((es) => es.forEach((e) => (e.isIntersecting ? e.target.play().catch(() => {}) : e.target.pause())), { threshold: 0.35 });
-    vids.forEach((v) => io.observe(v));
+    // a browser that won't start a clip by itself (battery saver, data saver, a "no autoplay" setting) gets the same clip as a moving picture, which always plays
+    const asPicture = (v) => {
+      if (!v.isConnected) return;
+      const img = new Image();
+      img.className = "shot";
+      img.alt = v.getAttribute("aria-label") || "";
+      img.src = v.getAttribute("src").replace(/\.mp4$/, "-loop.webp");
+      v.replaceWith(img);
+    };
+    const start = (v) => {
+      if (v.dataset.held) return;
+      const p = v.play();
+      if (p) p.catch((e) => e && e.name === "NotAllowedError" && asPicture(v));
+    };
+    const io = new IntersectionObserver((es) => es.forEach((e) => (e.isIntersecting ? start(e.target) : e.target.pause())), { threshold: 0.25 });
+    vids.forEach((v) => {
+      v.muted = true;
+      v.title = "Click to pause or play";
+      // a click or a tap holds the clip still, and another one plays it again
+      v.addEventListener("click", () => {
+        if (v.paused) { delete v.dataset.held; v.play().catch(() => {}); }
+        else { v.dataset.held = "1"; v.pause(); }
+      });
+      io.observe(v);
+    });
   })();
   // show the newest version number
   fetch("https://api.github.com/repos/eEPlanet/Llamble/releases/latest")
