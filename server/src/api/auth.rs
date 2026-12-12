@@ -168,7 +168,10 @@ async fn set_password(state: &Shared, uid: &str, pw: &str) -> ApiResult<()> {
         return Err(AppError::bad("password must be at least 8 characters"));
     }
     let hash = hash_password(pw.to_string()).await?;
-    sqlx::query("UPDATE users SET password_hash = ? WHERE id = ?").bind(hash).bind(uid).execute(&state.db).await?;
+    let done = sqlx::query("UPDATE users SET password_hash = ? WHERE id = ? AND erased = 0").bind(hash).bind(uid).execute(&state.db).await?;
+    if done.rows_affected() == 0 {
+        return Err(AppError::forbidden_msg("this account was deleted"));
+    }
     sqlx::query("DELETE FROM sessions WHERE user_id = ?").bind(uid).execute(&state.db).await?;
     state.hub.kick_user(uid);
     Ok(())
@@ -201,7 +204,7 @@ pub async fn recover_with_code(State(state): State<Shared>, crate::state::Client
     if let Some(mins) = state.login_guard.blocked(&ip, &key) {
         return Err(AppError(axum::http::StatusCode::TOO_MANY_REQUESTS, format!("too many tries; try again in {mins} minutes")));
     }
-    let row: Option<(String, Option<String>)> = sqlx::query_as("SELECT id, recovery_hash FROM users WHERE username = ? AND is_bot = 0")
+    let row: Option<(String, Option<String>)> = sqlx::query_as("SELECT id, recovery_hash FROM users WHERE username = ? AND is_bot = 0 AND erased = 0")
         .bind(req.username.trim())
         .fetch_optional(&state.db)
         .await?;
@@ -259,7 +262,7 @@ pub async fn request_reset(State(state): State<Shared>, crate::state::ClientIp(i
     state.login_guard.fail(&ip, "#reset-request"); // counts requests, not just failures
     let secret = random_token(24);
     let id = new_id();
-    let uid: Option<String> = sqlx::query_scalar("SELECT id FROM users WHERE username = ? AND is_bot = 0").bind(req.username.trim()).fetch_optional(&state.db).await?;
+    let uid: Option<String> = sqlx::query_scalar("SELECT id FROM users WHERE username = ? AND is_bot = 0 AND erased = 0").bind(req.username.trim()).fetch_optional(&state.db).await?;
     // same answer whether or not the account exists, so this can't be used to find usernames
     if let Some(uid) = uid {
         sqlx::query("UPDATE reset_requests SET status = 'replaced' WHERE user_id = ? AND status = 'pending'").bind(&uid).execute(&state.db).await?;

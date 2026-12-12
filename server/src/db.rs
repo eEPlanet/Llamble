@@ -214,6 +214,11 @@ async fn migrate(pool: &SqlitePool) -> anyhow::Result<()> {
     add_column(pool, "users", "email", "TEXT").await?;
     // the demo sandbox for app store reviewers (see demo.rs)
     add_column(pool, "users", "demo", "INTEGER NOT NULL DEFAULT 0").await?;
+    // deleted by an admin: erased, and no way back in (recovery code, reset, new password)
+    add_column(pool, "users", "erased", "INTEGER NOT NULL DEFAULT 0").await?;
+    // accounts deleted before this fix kept their instance role, so a deleted admin could
+    // still approve password resets: take it away
+    sqlx::query("UPDATE users SET instance_role = 'user', is_admin = 0 WHERE username LIKE 'deleted-%' AND password_hash = '!' AND instance_role != 'user'").execute(pool).await?;
     sqlx::query("UPDATE users SET instance_role = 'admin' WHERE is_admin = 1 AND instance_role = 'user' AND is_bot = 0").execute(pool).await?;
     let has_master: Option<i64> = sqlx::query_scalar("SELECT 1 FROM users WHERE instance_role = 'master'").fetch_optional(pool).await?;
     if has_master.is_none() {

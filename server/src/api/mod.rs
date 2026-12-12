@@ -547,11 +547,26 @@ async fn admin_delete_user(State(state): State<Shared>, auth: AuthUser, Path(uid
     if owns > 0 {
         return Err(AppError::bad("user owns servers; delete or transfer them first"));
     }
-    // Keep messages (authored by "Deleted User"); remove login + memberships.
-    sqlx::query("DELETE FROM sessions WHERE user_id = ?").bind(&uid).execute(&state.db).await?;
-    sqlx::query("DELETE FROM members WHERE user_id = ?").bind(&uid).execute(&state.db).await?;
-    sqlx::query("UPDATE users SET username = 'deleted-' || id, display_name = 'Deleted User', password_hash = '!', avatar_file_id = NULL, is_admin = 0 WHERE id = ?")
+    // An admin delete erases the account for good: no recovery code, email, reset or admin
+    // role survives, so it can't be signed back into. Messages stay, shown as "Deleted User"
+    // (what to keep, and for how long, is a separate decision).
+    for q in [
+        "DELETE FROM sessions WHERE user_id = ?",
+        "DELETE FROM members WHERE user_id = ?",
+        "DELETE FROM friends WHERE user_id = ?1 OR other_id = ?1",
+        "DELETE FROM dm_members WHERE user_id = ? AND channel_id IN (SELECT id FROM channels WHERE kind = 'party')",
+        "DELETE FROM read_states WHERE user_id = ?",
+        "DELETE FROM gif_favorites WHERE user_id = ?",
+        "DELETE FROM app_devices WHERE user_id = ?",
+        "DELETE FROM game_member_links WHERE user_id = ?",
+        "DELETE FROM guardians WHERE kid_id = ?",
+        "UPDATE reset_requests SET status = 'replaced' WHERE user_id = ? AND status IN ('pending','approved')",
+    ] {
+        let _ = sqlx::query(q).bind(&uid).execute(&state.db).await;
+    }
+    sqlx::query("UPDATE users SET username = 'deleted-' || id, display_name = 'Deleted User', password_hash = '!', recovery_hash = NULL, email = NULL, instance_role = 'user', avatar_file_id = NULL, is_admin = 0, bio = '', banner = '', erased = 1 WHERE id = ?")
         .bind(&uid).execute(&state.db).await?;
+    crate::api::voice::leave_voice(&state, &uid).await;
     state.hub.kick_user(&uid);
     Ok(Json(json!({ "ok": true })))
 }
@@ -592,7 +607,7 @@ async fn delete_me(State(state): State<Shared>, auth: AuthUser, Json(req): Json<
     ] {
         let _ = sqlx::query(q).bind(&uid).execute(&state.db).await;
     }
-    sqlx::query("UPDATE users SET username = 'deleted-' || id, display_name = 'Deleted User', password_hash = '!', avatar_file_id = NULL, is_admin = 0, bio = '', banner = '' WHERE id = ?")
+    sqlx::query("UPDATE users SET username = 'deleted-' || id, display_name = 'Deleted User', password_hash = '!', avatar_file_id = NULL, is_admin = 0, instance_role = 'user', bio = '', banner = '' WHERE id = ?")
         .bind(&uid)
         .execute(&state.db)
         .await?;
@@ -610,7 +625,10 @@ async fn admin_reset_password(State(state): State<Shared>, auth: AuthUser, Path(
     }
     let temp = random_token(9);
     let hash = auth::hash_password(temp.clone()).await?;
-    sqlx::query("UPDATE users SET password_hash = ? WHERE id = ?").bind(hash).bind(&uid).execute(&state.db).await?;
+    let done = sqlx::query("UPDATE users SET password_hash = ? WHERE id = ? AND erased = 0").bind(hash).bind(&uid).execute(&state.db).await?;
+    if done.rows_affected() == 0 {
+        return Err(AppError::forbidden_msg("this account was deleted by an admin and can't be brought back"));
+    }
     sqlx::query("DELETE FROM sessions WHERE user_id = ?").bind(&uid).execute(&state.db).await?;
     state.hub.kick_user(&uid);
     Ok(Json(json!({ "temporary_password": temp })))

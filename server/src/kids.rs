@@ -431,7 +431,10 @@ pub async fn set_kid_password(State(state): State<Shared>, auth: AuthUser, Path(
         return Err(AppError::bad("password must be at least 8 characters"));
     }
     let hash = crate::api::auth::hash_password(req.password).await?;
-    sqlx::query("UPDATE users SET password_hash = ? WHERE id = ?").bind(hash).bind(&kid).execute(&state.db).await?;
+    let done = sqlx::query("UPDATE users SET password_hash = ? WHERE id = ? AND erased = 0").bind(hash).bind(&kid).execute(&state.db).await?;
+    if done.rows_affected() == 0 {
+        return Err(AppError::forbidden_msg("this account was deleted"));
+    }
     Ok(Json(json!({ "ok": true })))
 }
 

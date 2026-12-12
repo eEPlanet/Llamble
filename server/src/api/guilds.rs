@@ -474,6 +474,65 @@ pub async fn delete_channel(State(state): State<Shared>, auth: AuthUser, Path(ci
 
 // ---------- roles ----------
 
+/// Where someone stands in the server's role ladder: None for the owner (above everything),
+/// otherwise the position of their highest role (0 with no roles). Someone can only hand out,
+/// take away, edit or delete roles below their own top role, and only kick or ban people
+/// whose top role is below theirs. Holding Manage Roles is not enough to climb the ladder.
+/// Roles with Administrator sit above every other role wherever they are in the list, so an
+/// admin is never outranked by a role that just happens to be placed higher.
+const ADMIN_TIER: i64 = 1 << 40;
+
+fn role_rank(position: i64, permissions: i64) -> i64 {
+    if permissions & perms::ADMINISTRATOR != 0 { ADMIN_TIER + position } else { position }
+}
+
+async fn rank(state: &Shared, gid: &str, uid: &str) -> ApiResult<Option<i64>> {
+    let owner: String = sqlx::query_scalar("SELECT owner_id FROM guilds WHERE id = ?").bind(gid).fetch_one(&state.db).await?;
+    if owner == uid {
+        return Ok(None);
+    }
+    let roles: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT r.position, r.permissions FROM member_roles mr JOIN roles r ON r.id = mr.role_id WHERE mr.guild_id = ? AND mr.user_id = ?",
+    ).bind(gid).bind(uid).fetch_all(&state.db).await?;
+    Ok(Some(roles.into_iter().map(|(p, perm)| role_rank(p, perm)).max().unwrap_or(0)))
+}
+
+fn below(target: i64, me: Option<i64>) -> bool {
+    me.map_or(true, |m| target < m)
+}
+
+/// The acting member may manage this role: it sits below their top role and gives nothing
+/// they don't hold themselves.
+async fn require_role_below(state: &Shared, gid: &str, me: &str, mine: i64, role: &Role) -> ApiResult<()> {
+    let r = rank(state, gid, me).await?;
+    if r.is_none() {
+        return Ok(());
+    }
+    if !below(role_rank(role.position, role.permissions), r) {
+        return Err(AppError::forbidden_msg("That role is at or above your own highest role"));
+    }
+    if role.permissions & !mine != 0 {
+        return Err(AppError::forbidden_msg("That role has permissions you don't have"));
+    }
+    Ok(())
+}
+
+/// The acting member outranks the person they are acting on (the owner outranks everyone).
+async fn require_outranks(state: &Shared, gid: &str, me: &str, them: &str) -> ApiResult<()> {
+    let mine = rank(state, gid, me).await?;
+    let theirs = rank(state, gid, them).await?;
+    match theirs {
+        None => Err(AppError::forbidden()),
+        Some(t) if below(t, mine) => Ok(()),
+        Some(_) => Err(AppError::forbidden_msg("They have a role at or above your own highest role")),
+    }
+}
+
+async fn load_role(state: &Shared, gid: &str, rid: &str) -> ApiResult<Role> {
+    sqlx::query_as::<_, Role>("SELECT id, guild_id, name, color, permissions, position, hoist, deny FROM roles WHERE id = ? AND guild_id = ?")
+        .bind(rid).bind(gid).fetch_optional(&state.db).await?.ok_or_else(AppError::not_found)
+}
+
 #[derive(Deserialize)]
 pub struct RoleReq {
     pub name: Option<String>,
@@ -490,6 +549,12 @@ pub async fn create_role(State(state): State<Shared>, auth: AuthUser, Path(gid):
     let p = req.permissions.unwrap_or(0) & mine; // can't grant what you don't have
     let pos: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(position)+1, 1) FROM roles WHERE guild_id = ?")
         .bind(&gid).fetch_one(&state.db).await?;
+    // a new role made by someone other than the owner starts just below their own top role
+    let pos = match rank(&state, &gid, &auth.id).await? {
+        Some(r) if r < ADMIN_TIER => pos.min(r - 1).max(1),
+        Some(_) => pos,
+        None => pos,
+    };
     let id = new_id();
     sqlx::query("INSERT INTO roles (id, guild_id, name, color, permissions, position, hoist) VALUES (?,?,?,?,?,?,?)")
         .bind(&id).bind(&gid)
@@ -504,8 +569,10 @@ pub async fn create_role(State(state): State<Shared>, auth: AuthUser, Path(gid):
 
 pub async fn update_role(State(state): State<Shared>, auth: AuthUser, Path((gid, rid)): Path<(String, String)>, Json(req): Json<RoleReq>) -> ApiResult<Json<Role>> {
     let mine = require_guild(&state.db, &gid, &auth.id, perms::MANAGE_ROLES).await?;
-    let role = sqlx::query_as::<_, Role>("SELECT id, guild_id, name, color, permissions, position, hoist, deny FROM roles WHERE id = ? AND guild_id = ?")
-        .bind(&rid).bind(&gid).fetch_one(&state.db).await?;
+    let role = load_role(&state, &gid, &rid).await?;
+    if rid != gid {
+        require_role_below(&state, &gid, &auth.id, mine, &role).await?;
+    }
     if let Some(n) = req.name {
         if rid != gid {
             sqlx::query("UPDATE roles SET name = ? WHERE id = ?").bind(n.chars().take(64).collect::<String>()).bind(&rid).execute(&state.db).await?;
@@ -520,6 +587,9 @@ pub async fn update_role(State(state): State<Shared>, auth: AuthUser, Path((gid,
         sqlx::query("UPDATE roles SET permissions = ? WHERE id = ?").bind(newp).bind(&rid).execute(&state.db).await?;
     }
     if let Some(p) = req.position {
+        if !below(role_rank(p, role.permissions), rank(&state, &gid, &auth.id).await?) {
+            return Err(AppError::forbidden_msg("A role can't be moved to or above your own highest role"));
+        }
         sqlx::query("UPDATE roles SET position = ? WHERE id = ?").bind(p).bind(&rid).execute(&state.db).await?;
     }
     if let Some(h) = req.hoist {
@@ -538,19 +608,26 @@ pub async fn update_role(State(state): State<Shared>, auth: AuthUser, Path((gid,
 }
 
 pub async fn delete_role(State(state): State<Shared>, auth: AuthUser, Path((gid, rid)): Path<(String, String)>) -> ApiResult<Json<Value>> {
-    require_guild(&state.db, &gid, &auth.id, perms::MANAGE_ROLES).await?;
+    let mine = require_guild(&state.db, &gid, &auth.id, perms::MANAGE_ROLES).await?;
     if rid == gid {
         return Err(AppError::bad("cannot delete @everyone"));
     }
+    let role = load_role(&state, &gid, &rid).await?;
+    require_role_below(&state, &gid, &auth.id, mine, &role).await?;
     sqlx::query("DELETE FROM roles WHERE id = ? AND guild_id = ?").bind(&rid).bind(&gid).execute(&state.db).await?;
     state.emit_guild(&gid, "ROLE_DELETE", &json!({ "id": rid, "guild_id": gid })).await;
     Ok(Json(json!({ "ok": true })))
 }
 
 pub async fn add_member_role(State(state): State<Shared>, auth: AuthUser, Path((gid, uid, rid)): Path<(String, String, String)>) -> ApiResult<Json<Member>> {
-    require_guild(&state.db, &gid, &auth.id, perms::MANAGE_ROLES).await?;
+    let mine = require_guild(&state.db, &gid, &auth.id, perms::MANAGE_ROLES).await?;
     if rid == gid {
         return Err(AppError::bad("everyone has @everyone"));
+    }
+    let role = load_role(&state, &gid, &rid).await?;
+    require_role_below(&state, &gid, &auth.id, mine, &role).await?;
+    if uid != auth.id {
+        require_outranks(&state, &gid, &auth.id, &uid).await?;
     }
     sqlx::query("INSERT OR IGNORE INTO member_roles (guild_id, user_id, role_id) SELECT ?, ?, id FROM roles WHERE id = ? AND guild_id = ?")
         .bind(&gid).bind(&uid).bind(&rid).bind(&gid).execute(&state.db).await?;
@@ -560,7 +637,12 @@ pub async fn add_member_role(State(state): State<Shared>, auth: AuthUser, Path((
 }
 
 pub async fn remove_member_role(State(state): State<Shared>, auth: AuthUser, Path((gid, uid, rid)): Path<(String, String, String)>) -> ApiResult<Json<Member>> {
-    require_guild(&state.db, &gid, &auth.id, perms::MANAGE_ROLES).await?;
+    let mine = require_guild(&state.db, &gid, &auth.id, perms::MANAGE_ROLES).await?;
+    let role = load_role(&state, &gid, &rid).await?;
+    require_role_below(&state, &gid, &auth.id, mine, &role).await?;
+    if uid != auth.id {
+        require_outranks(&state, &gid, &auth.id, &uid).await?;
+    }
     sqlx::query("DELETE FROM member_roles WHERE guild_id = ? AND user_id = ? AND role_id = ?")
         .bind(&gid).bind(&uid).bind(&rid).execute(&state.db).await?;
     let m = load_member(&state.db, &gid, &uid).await?;
@@ -610,6 +692,7 @@ pub async fn kick_member(State(state): State<Shared>, auth: AuthUser, Path((gid,
         if uid == owner {
             return Err(AppError::forbidden());
         }
+        require_outranks(&state, &gid, &auth.id, &uid).await?;
         remove_member_inner(&state, &gid, &uid).await?;
         let guild = crate::api::notifications::guild_brief(&state, &gid).await;
         crate::api::notifications::notify(&state, &uid, "server_removed", Some(&gid), json!({ "guild": guild, "banned": false })).await;
@@ -629,6 +712,7 @@ pub async fn ban_member(State(state): State<Shared>, auth: AuthUser, Path((gid, 
     if uid == owner || uid == auth.id {
         return Err(AppError::forbidden());
     }
+    require_outranks(&state, &gid, &auth.id, &uid).await?;
     sqlx::query("INSERT OR REPLACE INTO bans (guild_id, user_id, reason, created_at) VALUES (?,?,?,?)")
         .bind(&gid).bind(&uid).bind(req.reason).bind(now_ms()).execute(&state.db).await?;
     if req.delete_messages.unwrap_or(false) {

@@ -74,10 +74,11 @@ pub async fn require_inviter(state: &Shared, gid: &str, uid: &str) -> ApiResult<
     Ok(())
 }
 
-/// A chat in a server anyone can preview (open / preview, and not locked).
+/// A chat in a server anyone can preview (open / preview, not locked, and not a private
+/// space: those are only ever for their chosen people).
 pub async fn previewable_channel(state: &Shared, ch: &Channel) -> bool {
     let Some(g) = &ch.guild_id else { return false };
-    !ch.locked && ch.kind == "text" && matches!(join_mode(state, g).await.as_str(), "open" | "preview")
+    !ch.locked && ch.access != "private" && ch.kind == "text" && matches!(join_mode(state, g).await.as_str(), "open" | "preview")
 }
 
 async fn is_member(state: &Shared, gid: &str, uid: &str) -> bool {
@@ -198,7 +199,7 @@ pub async fn preview(State(state): State<Shared>, auth: AuthUser, Path(gid): Pat
         .await?;
     let mut out = vec![];
     for c in chans {
-        if c.locked || !["text", "voice", "watch", "category"].contains(&c.kind.as_str()) {
+        if c.locked || c.access == "private" || !["text", "voice", "watch", "category"].contains(&c.kind.as_str()) {
             continue;
         }
         let here = state.hub.voice.iter().filter(|v| v.channel_id == c.id).count();
