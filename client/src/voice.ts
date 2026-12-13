@@ -15,6 +15,7 @@ import { MicProcessor, micContext, phoneOwnsNoise } from "./micfx";
 import { needsBackup, pickCodec, useEncoder, verifyEncoder, type VideoKind } from "./encoder";
 import { onEvent, useStore } from "./store";
 import { isAndroidApp, onAndroid } from "./android";
+import { holdCallAudio, releaseCallAudio, renewCallAudio } from "./callaudio";
 import { startSpeaking, stopSpeaking } from "./speaking";
 import { canPhoneShare, startPhoneCapture, type PhoneCapture } from "./phonescreen";
 
@@ -254,6 +255,7 @@ export async function reapplyMic(before: MicSound, next: MicSound) {
     if (fresh) {
       const pub = r.localParticipant.getTrackPublication(Track.Source.Microphone);
       if (pub?.track) await r.localParticipant.unpublishTrack(pub.track, true);
+      await renewCallAudio(audioCapture());
       if (!st.muted && !st.deafened) await setMic(r, true);
     } else {
       await attachChain(r);
@@ -615,6 +617,7 @@ function scheduleRejoin(channelId: string, restarting = false) {
   if (!rejoinStarted) rejoinStarted = Date.now();
   if (Date.now() - rejoinStarted > 3 * 60_000) {
     wanted = null;
+    releaseCallAudio("voice");
     rejoinStarted = 0;
     vset({ channelId: null, status: "idle", error: "Lost the voice connection to the server. Click the room to rejoin." });
     bump();
@@ -671,6 +674,7 @@ async function connect(channelId: string, rejoining: boolean) {
     // server unreachable (restarting, network blip): keep trying; a real refusal stops
     if (rejoining && (e?.status === undefined || e.status >= 500)) return scheduleRejoin(channelId);
     wanted = null;
+    releaseCallAudio("voice");
     vset({ channelId: null, status: "idle", error: e.message });
     return;
   }
@@ -771,6 +775,10 @@ async function connect(channelId: string, rejoining: boolean) {
     // browsers can refuse to play sound until the page is clicked
     .on(RoomEvent.AudioPlaybackStatusChanged, () => vset({ audioBlocked: !r.canPlaybackAudio }));
 
+  // Android app: open the mic before anyone's voice starts playing, so voices play as call
+  // sound and not media sound (callaudio.ts)
+  if (info.can_speak) await holdCallAudio("voice", audioCapture());
+  if (room !== r) return;
   vset({ step: "Connecting to the voice server" });
   try {
     await r.connect(info.url, info.token, { autoSubscribe: true });
@@ -779,6 +787,7 @@ async function connect(channelId: string, rejoining: boolean) {
     if (room === r) room = null;
     if (rejoining) return scheduleRejoin(channelId);
     wanted = null;
+    releaseCallAudio("voice");
     vset({ channelId: null, status: "idle", error: "Couldn't connect to voice: " + (e?.message || e) });
     api("/api/voice/leave", { method: "POST" }).catch(() => {});
     return;
@@ -832,9 +841,11 @@ export async function leaveVoice(notify = true) {
   rejoinBackoff.reset();
   const r = room;
   room = null;
+  capturedFacing = null;
   audioBox.innerHTML = "";
   stopSpeaking();
   localSpeaking = false;
+  releaseCallAudio("voice");
   vset({ channelId: null, status: "idle", camera: false, screen: false, speaking: [], held: false, peopleMuted: false, screensMuted: false });
   stopPtt();
   if (r) {
@@ -876,11 +887,47 @@ export async function toggleDeafen() {
 export let cameraFacing: "user" | "environment" = "user";
 const isPhone = isAndroidApp || /Android|iPhone|iPad/.test(navigator.userAgent);
 
-/** Switch between the front and back camera (phones). */
+/** The facing the camera track we have was captured with (null: none yet). Turning the camera
+ *  off only mutes it, and turning it on again re-opens the SAME camera, so a different facing
+ *  needs a fresh track. */
+let capturedFacing: "user" | "environment" | null = null;
+
+/** Switch between the front and back camera (phones). Turning the camera off and on again used
+ *  to re-open the camera it already had (the old track's settings win when it un-mutes), so the
+ *  picture jumped and came back the same: now the old camera track is dropped and a new one is
+ *  opened facing the other way. */
 export async function flipCamera() {
   cameraFacing = cameraFacing === "user" ? "environment" : "user";
-  if (vget().camera) await restartCamera();
-  else bump();
+  if (room && vget().camera) {
+    await dropCameraTrack();
+    vset({ camera: false });
+    await toggleCamera();
+  } else bump();
+}
+
+/** Stop and unpublish the camera track (not just mute it). */
+async function dropCameraTrack() {
+  const t = room?.localParticipant.getTrackPublication(Track.Source.Camera)?.track;
+  if (room && t) await room.localParticipant.unpublishTrack(t, true).catch(() => {});
+  capturedFacing = null;
+}
+
+/** Phones name their cameras ("camera2 1, facing back"): pick by name when we can, since some
+ *  phones ignore the facing we ask for. Names show only once the camera has been allowed. */
+async function cameraFor(facing: "user" | "environment"): Promise<string | undefined> {
+  try {
+    const cams = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput" && d.label);
+    const want = facing === "user" ? /front|user|selfie/i : /back|rear|environment|world/i;
+    return cams.find((d) => want.test(d.label))?.deviceId;
+  } catch {
+    return undefined;
+  }
+}
+
+async function cameraOptions() {
+  if (!isPhone || prefs.get("videoInput")) return { deviceId: prefs.get("videoInput") || undefined, resolution: cameraResolution() };
+  const id = await cameraFor(cameraFacing);
+  return id ? { deviceId: { exact: id }, resolution: cameraResolution() } : { facingMode: cameraFacing, resolution: cameraResolution() };
 }
 
 /** Turn the camera off and on again (it stops when Android puts the app in the background). */
@@ -894,12 +941,19 @@ export async function toggleCamera() {
   if (!room) return;
   const on = !vget().camera;
   try {
+    // flipped while the camera was off: the muted track is the old camera
+    if (on && isPhone && capturedFacing && capturedFacing !== cameraFacing) await dropCameraTrack();
     const codec = on ? await pickCodec("camera") : "vp8";
-    await room.localParticipant.setCameraEnabled(
-      on,
-      isPhone && !prefs.get("videoInput") ? { facingMode: cameraFacing, resolution: cameraResolution() } : { deviceId: prefs.get("videoInput") || undefined, resolution: cameraResolution() },
-      { videoSimulcastLayers: cameraLayers(), videoCodec: codec, backupCodec: needsBackup(codec) },
-    );
+    const publish = { videoSimulcastLayers: cameraLayers(), videoCodec: codec, backupCodec: needsBackup(codec) };
+    const opts = await cameraOptions();
+    try {
+      await room.localParticipant.setCameraEnabled(on, opts, publish);
+    } catch (e) {
+      // the camera picked by name went away: ask for the facing instead
+      if (!on || !("deviceId" in opts) || typeof opts.deviceId !== "object") throw e;
+      await room.localParticipant.setCameraEnabled(on, { facingMode: cameraFacing, resolution: cameraResolution() }, publish);
+    }
+    if (on && !capturedFacing) capturedFacing = cameraFacing;
     vset({ camera: on });
     if (on) {
       syncCameraFx();

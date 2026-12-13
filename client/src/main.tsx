@@ -9,8 +9,9 @@ import { androidListener, androidSend, installBack, isAndroidApp, onAndroid } fr
 import { createRoot } from "react-dom/client";
 import App from "./App";
 import "./styles.css";
-import { getRoom, joinVoice, leaveVoice, micSound, setMicSound, setWatching, toggleCamera, useVoice } from "./voice";
+import { flipCamera, getRoom, joinVoice, leaveVoice, micSound, setMicSound, setWatching, toggleCamera, useVoice } from "./voice";
 import { PRESETS } from "./micsound";
+import { useGameVoice } from "./gamevoice";
 import { homeOf, openGuildView, openHome, openLibrary, selectChannel, showMobileNav, useStore } from "./store";
 import { isPhone } from "./phone";
 import { useRecorder } from "./show";
@@ -21,7 +22,7 @@ import { closeMenu, closeModal, openModal, useUI } from "./ui";
 import { pendingOpen, requestOpenChannel } from "./openchat";
 
 // handle for automated tests and troubleshooting from the dev console
-(window as any).llambleDebug = { tour: () => import("./tutorial"), selectChannel, joinVoice, leaveVoice, getRoom, voice: () => useVoice.getState(), useVoice, toggleCamera, setWatching, recorder: () => useRecorder.getState(), localrec, startPhoneCapture, openLibrary, micSound, setMicSound, PRESETS, openHome, openGuildView, requestOpenChannel, pendingOpen,
+(window as any).llambleDebug = { tour: () => import("./tutorial"), selectChannel, joinVoice, leaveVoice, getRoom, voice: () => useVoice.getState(), useVoice, toggleCamera, flipCamera, setWatching, recorder: () => useRecorder.getState(), localrec, startPhoneCapture, openLibrary, micSound, setMicSound, PRESETS, openHome, openGuildView, requestOpenChannel, pendingOpen,
   // tests: the game bridge and the overlay a full-screen game draws itself
   gamehub: () => import("./gamehub"), gameOverlay: () => import("./gameoverlay"), overlay: () => import("./overlay"),
   // tests: the show's music player (file handed over as base64)
@@ -89,19 +90,25 @@ if (!isOverlay && !window.llambleNative && !isAndroidApp && "serviceWorker" in n
 if (isAndroidApp && !isOverlay) {
   // in a call: the app keeps running with the screen off (its "in a call" notification)
   let inCall: string | null = null;
-  const sync = (v: ReturnType<typeof useVoice.getState>) => {
+  const sync = () => {
+    const v = useVoice.getState();
     // only once connected: by then the microphone has been allowed (Android won't start a
     // microphone call before that), and it stays on while reconnecting
-    const on = v.channelId && (v.status === "connected" || (v.status === "reconnecting" && inCall)) ? v.channelId : null;
+    let on = v.channelId && (v.status === "connected" || (v.status === "reconnecting" && inCall)) ? v.channelId : null;
+    // lobby voice is a voice call too: call sound, call volume, kept running with the screen off
+    const lobby = useGameVoice.getState().joined;
+    if (!on && lobby) on = "lobby:" + lobby;
     if (on === inCall) return;
     inCall = on;
     const ch = on ? useStore.getState().channels[on] : null;
     // DM and party calls (and calls we were added to) start on the earpiece like a phone; voice rooms on the speaker
-    const phone = !!on && (!ch || ch.kind === "dm" || ch.kind === "party");
+    const phone = !!on && !on.startsWith("lobby:") && (!ch || ch.kind === "dm" || ch.kind === "party");
     const who = ch?.kind === "dm" ? ch.recipients?.find((r) => r.id !== useStore.getState().me?.id)?.display_name : ch?.name;
-    androidSend("voice", { on: !!on, phone, channel_id: on, title: who ? `In a call · ${who}` : "In a call" });
+    const title = on?.startsWith("lobby:") ? "In lobby voice" : who ? `In a call · ${who}` : "In a call";
+    androidSend("voice", { on: !!on, phone, channel_id: on, title });
   };
   useVoice.subscribe(sync);
+  useGameVoice.subscribe(sync);
   onAndroid((m) => {
     if (m.event === "leave-voice") leaveVoice();
     if (m.event === "resume") checkGateway();
@@ -122,7 +129,8 @@ if (isAndroidApp && !isOverlay) {
         });
     }
     // Android restarted the page mid-call (memory): straight back into the call
-    if (m.event === "rejoin-call" && m.channel_id) rejoinWhenReady(String(m.channel_id));
+    // (lobby voice comes back by itself with the lobby; only voice rooms and calls are rejoined)
+    if (m.event === "rejoin-call" && m.channel_id && !String(m.channel_id).startsWith("lobby:")) rejoinWhenReady(String(m.channel_id));
   });
   // notifications while closed: tell the app's listener who's signed in (each time it opens)
   androidListener(session.server, session.token);

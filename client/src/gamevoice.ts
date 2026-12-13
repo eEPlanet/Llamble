@@ -17,6 +17,7 @@
 import { Room, RoomEvent, Track, type RemoteTrack } from "livekit-client";
 import { create } from "zustand";
 import { api } from "./api";
+import { holdCallAudio, releaseCallAudio } from "./callaudio";
 import { gameVoiceHooks, leaveVoice, onPushToTalk, pttIsOpen, restoreCallMic, useVoice } from "./voice";
 
 export type VoiceRoomGrant = {
@@ -186,6 +187,7 @@ async function apply() {
   }
   useGameVoice.setState({ error: err });
   publish();
+  if (!conns.size) releaseCallAudio("lobby");
   await mic();
 }
 
@@ -215,6 +217,8 @@ async function connect(label: string, info: { url: string; token: string; room: 
       // removed by the server (the room changed): the next route joins the right one
       sync();
     });
+  // Android app: the mic opens before anyone's voice plays, so voices are call sound (callaudio.ts)
+  if (talk) await holdCallAudio("lobby");
   try {
     await r.connect(info.url, info.token, { autoSubscribe: true });
   } catch (e) {

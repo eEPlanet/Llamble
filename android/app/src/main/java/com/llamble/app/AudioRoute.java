@@ -48,6 +48,13 @@ final class AudioRoute {
         @Override
         public void run() {
             if (!active || am == null) return;
+            // a call is call sound: the web view puts the phone back to normal (media) mode when
+            // the last mic closes, e.g. while the mic restarts with new settings. Put it back,
+            // and the route with it, or voices land on the media volume.
+            if (am.getMode() != AudioManager.MODE_IN_COMMUNICATION) {
+                am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+                if (chosen != null) apply(chosen, false);
+            }
             String now = actualKind();
             String want = chosen == null ? null : chosen.split(":")[0];
             if (want != null && now != null && !want.equals(now) && !want.equals("bluetooth") && !retried && System.currentTimeMillis() - pickedAt > 2500 && System.currentTimeMillis() - pickedAt < 8000) {
