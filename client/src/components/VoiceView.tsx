@@ -386,8 +386,8 @@ function VoiceRoom({ channel, chat, onChat }: { channel: Channel; chat: boolean;
           <Icon name={v.deafened ? "headsetOff" : "headset"} size={22} />
         </button>
         <FriendsButton call />
-        <VolumeMixButton kinds={["voices", "streams"]} look="call" />
-        <ScreensButton />
+        {/* also holds "Mute all screens", which was its own button */}
+        <VolumeMixButton kinds={["voices", "streams"]} look="call" screens />
         {channel.kind !== "watch" && channel.kind !== "stage" && <PlayGameButton channelId={channel.id} />}
         <button
           className="call-btn hang"
@@ -398,25 +398,6 @@ function VoiceRoom({ channel, chat, onChat }: { channel: Channel; chat: boolean;
         </button>
       </div>
     </div>
-  );
-}
-
-/** "Mute all screens": shows while someone's screen with sound is shared. */
-function ScreensButton() {
-  useVoice((s) => s.version);
-  const off = useVoice((s) => s.screensMuted);
-  const r = getRoom();
-  const any = !!r && [...r.remoteParticipants.values()].some((p) => !!p.getTrackPublication(Track.Source.ScreenShareAudio));
-  if (!any && !off) return null;
-  return (
-    <button
-      className={"call-btn" + (off ? " off" : "")}
-      onClick={() => setScreensMuted(!off)}
-      title={off ? "All screens are muted: click to hear them again" : "Mute all screens (their sound, just for you)"}
-      aria-label={off ? "Screens muted" : "Mute all screens"}
-    >
-      <Icon name={off ? "screenMute" : "screen"} size={22} />
-    </button>
   );
 }
 

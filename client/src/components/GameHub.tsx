@@ -2,7 +2,6 @@
 // same lobby the game shows inside itself), the game frame, Play a game from a call, the
 // invite picker, and the staff settings.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { VolumeMixButton } from "./VolumeMix";
 import { createPortal } from "react-dom";
 import { api, media, session } from "../api";
 import { can, useStore } from "../store";
@@ -1398,8 +1397,6 @@ function LobbyVoiceChannels({ lobby }: { lobby: Lobby }) {
     <div className="lobby-voices">
       <div className="lobby-group-head voice-head">
         <span className="grow">Voice</span>
-        {/* voices only for now: the game's own sound gets its slider with listen in */}
-        {inLobbyVoice && <VolumeMixButton kinds={["voices"]} look="small" />}
         {!seated && !making && (
           <button className="icon-btn small" title="New voice channel" aria-label="New voice channel" onClick={() => setMaking(true)}>
             <Icon name="plus" size={15} />

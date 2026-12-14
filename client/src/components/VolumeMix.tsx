@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { Icon } from "./common";
-import { mixLevel, setMixLevel, type Mix } from "../voice";
+import { Icon, Toggle } from "./common";
+import { mixLevel, setMixLevel, setScreensMuted, useVoice, type Mix } from "../voice";
 
 // The overall volumes, just for you (remembered on this device): all voices, and all stream
 // sound (shared screens, Watch Parties). They sit on top of each person's own volume and mute.
@@ -8,8 +8,10 @@ import { mixLevel, setMixLevel, type Mix } from "../voice";
 
 const LABEL: Record<Mix, string> = { voices: "Voices", streams: "Stream sound" };
 
-export function MixSliders({ kinds }: { kinds: Mix[] }) {
+/** screens: also the room's "Mute all screens" switch (it used to be its own round button). */
+export function MixSliders({ kinds, screens }: { kinds: Mix[]; screens?: boolean }) {
   const [, redraw] = useState(0);
+  const screensOff = useVoice((s) => s.screensMuted);
   return (
     <div className="voice-mix">
       {kinds.map((k) => {
@@ -33,6 +35,12 @@ export function MixSliders({ kinds }: { kinds: Mix[] }) {
           </div>
         );
       })}
+      {screens && (
+        <div className="voice-mix-row">
+          <span className="grow">Mute all screens</span>
+          <Toggle on={screensOff} onChange={setScreensMuted} />
+        </div>
+      )}
       <div className="voice-mix-note muted small">Each person's own volume and mute still count: right-click (or hold) them.</div>
     </div>
   );
@@ -40,8 +48,9 @@ export function MixSliders({ kinds }: { kinds: Mix[] }) {
 
 /** A Volume button that opens the sliders in a small card next to it.
  *  look: "call" = the round buttons under a voice room, "small" = a header icon (lobby). */
-export function VolumeMixButton({ kinds, look }: { kinds: Mix[]; look: "call" | "small" }) {
+export function VolumeMixButton({ kinds, look, screens }: { kinds: Mix[]; look: "call" | "small"; screens?: boolean }) {
   const [open, setOpen] = useState(false);
+  const screensOff = useVoice((s) => !!screens && s.screensMuted);
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
@@ -52,8 +61,8 @@ export function VolumeMixButton({ kinds, look }: { kinds: Mix[]; look: "call" | 
   return (
     <div className={"mix-pop-wrap " + look} ref={box}>
       <button
-        className={look === "call" ? "call-btn" + (open ? " on" : "") : "icon-btn small" + (open ? " on" : "")}
-        title="Volume: voices and stream sound, just for you"
+        className={look === "call" ? "call-btn" + (open ? " on" : screensOff ? " off" : "") : "icon-btn small" + (open ? " on" : "")}
+        title={screensOff ? "All screens are muted: open Volume to hear them again" : "Volume: voices and stream sound, just for you"}
         aria-label="Volume"
         aria-expanded={open}
         onClick={() => setOpen(!open)}
@@ -63,7 +72,7 @@ export function VolumeMixButton({ kinds, look }: { kinds: Mix[]; look: "call" | 
       {open && (
         <div className="mix-pop" role="dialog" aria-label="Volume">
           <div className="mix-pop-title">Volume for you</div>
-          <MixSliders kinds={kinds} />
+          <MixSliders kinds={kinds} screens={screens} />
         </div>
       )}
     </div>

@@ -1,7 +1,7 @@
 # Shared screens' sound (needs a real LiveKit: LLAMBLE_LIVEKIT_BIN). Alex shares a screen with
 # sound; Ben, in the room:
 # - each screen tile has its own mute and volume (just for Ben, apart from Alex's voice)
-# - "Mute all screens" appears in the room's buttons while a screen with sound is shared
+# - the room's Volume card: "Mute all screens", and the Stream sound slider on top of each screen's volume
 # - the headset (Silent) mutes voices but the screen keeps its sound
 import json, sys, time, requests
 from websocket import create_connection
@@ -79,13 +79,20 @@ with sync_playwright() as p:
     tile.screenshot(path="/tmp/screen-sound-tile.png")
     print("this screen: its own mute and volume, Alex's voice untouched")
 
-    # Mute all screens (in the room's buttons while a screen with sound is shared)
-    Bn.click(".call-controls button[aria-label='Mute all screens']"); Bn.wait_for_timeout(400)
+    # Mute all screens: a switch in the room's Volume card (it used to be its own round button)
+    Bn.click(".call-controls button[aria-label='Volume']"); Bn.wait_for_selector(".mix-pop")
+    mute_all = ".mix-pop .voice-mix-row:has-text('Mute all screens') .toggle"
+    Bn.click(mute_all); Bn.wait_for_timeout(400)
     assert Bn.evaluate(LEVELS, [alex])[:2] == [1, 0]
     Bn.locator(".call-controls").screenshot(path="/tmp/screen-sound-bar.png")
-    Bn.click(".call-controls button[aria-label='Screens muted']"); Bn.wait_for_timeout(400)
+    Bn.click(mute_all); Bn.wait_for_timeout(400)
     assert abs(Bn.evaluate(LEVELS, [alex])[1] - 0.4) < 0.01, "back to its own volume"
-    print("Mute all screens, and back")
+    # Stream sound at 50% on top of this screen's 40%
+    Bn.locator(".mix-pop input[aria-label='Stream sound volume']").fill("0.5"); Bn.wait_for_timeout(400)
+    assert abs(Bn.evaluate(LEVELS, [alex])[1] - 0.2) < 0.01, Bn.evaluate(LEVELS, [alex])
+    Bn.locator(".mix-pop input[aria-label='Stream sound volume']").fill("1"); Bn.wait_for_timeout(300)
+    Bn.click(".call-controls button[aria-label='Volume']")
+    print("Volume card: Mute all screens and back; Stream sound 50% x this screen's 40% = 20%")
 
     # the headset (Silent): voices off, the screen keeps its sound
     Bn.click(".call-controls .call-btn[title^='Silent']"); Bn.wait_for_timeout(500)
@@ -95,10 +102,8 @@ with sync_playwright() as p:
     assert Bn.evaluate(LEVELS, [alex])[3] is False
     print("Silent: voices off, the screen keeps playing")
 
-    # the screen stops: Mute all screens goes away
+    # the screen stops
     A.evaluate("""async () => { const lp = window.llambleDebug.getRoom().localParticipant;
       for (const t of [...lp.trackPublications.values()]) if (t.source === 'screen_share' || t.source === 'screen_share_audio') await lp.unpublishTrack(t.track); }""")
-    Bn.wait_for_selector(".call-controls button[aria-label='Mute all screens']", state="detached", timeout=20000)
-    print("no screen with sound: the button goes away")
     br.close()
 print("OK screen sound")
