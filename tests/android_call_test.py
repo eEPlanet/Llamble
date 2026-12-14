@@ -86,12 +86,19 @@ with sync_playwright() as p:
     phone_id = ph.evaluate("() => window.llambleDebug.getRoom().localParticipant.identity")
     vol = lambda: al.evaluate("id => window.llambleDebug.getRoom().remoteParticipants.get(id)?.getVolume('microphone')", phone_id)
     wait(lambda: al.evaluate("id => !!window.llambleDebug.getRoom().remoteParticipants.get(id)", phone_id), 15, "alex sees the phone")
-    al.click(".voice-panel button[aria-label='Volume']")
-    al.wait_for_selector(".voice-mix input[aria-label='Voices volume']")
-    assert al.locator(".voice-mix input[aria-label='Stream sound volume']").count() == 1
+    # the sliders live in the room (its round buttons), not in the voice bar
+    assert al.locator(".voice-panel .voice-mix").count() == 0
+    al.evaluate("([g, c]) => window.llambleDebug.selectChannel(g, c)", [gid, vc])
+    al.click(".call-controls button[aria-label='Volume']")
+    al.wait_for_selector(".mix-pop input[aria-label='Voices volume']")
+    assert al.locator(".mix-pop input[aria-label='Stream sound volume']").count() == 1
     al.locator(".voice-mix input[aria-label='Voices volume']").fill("0.3")
     wait(lambda: abs((vol() or 0) - 0.3) < 0.01, 5, f"voices at 30%: {vol()}")
-    al.screenshot(path="/tmp/voice-mix.png")
+    al.screenshot(path="/tmp/voice-mix-room.png")
+    ph.evaluate("([g, c]) => window.llambleDebug.selectChannel(g, c)", [gid, vc]); ph.wait_for_timeout(800)
+    ph.click(".call-controls button[aria-label='Volume']"); ph.wait_for_selector(".mix-pop")
+    ph.screenshot(path="/tmp/voice-mix-phone.png")
+    ph.click(".call-controls button[aria-label='Volume']")
     al.evaluate("id => window.llambleDebug.setUserVolume(id, 0.5)", phone_id)
     wait(lambda: abs((vol() or 0) - 0.15) < 0.01, 5, f"his volume 50% x voices 30%: {vol()}")
     al.evaluate("id => window.llambleDebug.setUserMuted(id, true)", phone_id)

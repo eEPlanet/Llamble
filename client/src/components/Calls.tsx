@@ -2,6 +2,7 @@
 // for the person being rung; the dialer-style call screen (who, the timer, mute, where the
 // sound comes out, video, add people, hang up); and a small bar when it's minimized.
 import { useEffect, useRef, useState } from "react";
+import { MixSliders } from "./VolumeMix";
 import { useShallow } from "zustand/react/shallow";
 import { api } from "../api";
 import { startCall, addToCall, acceptCall, cancelCall, declineCall, hangUp, showCallScreen, useCalls } from "../calls";
@@ -132,6 +133,7 @@ function CallScreen() {
   const [adding, setAdding] = useState(false);
   const [saving, setSaving] = useState(false);
   const [routesOpen, setRoutesOpen] = useState(false);
+  const [mixOpen, setMixOpen] = useState(false);
   useEffect(() => {
     const t = setInterval(() => tickNow((n) => n + 1), 1000);
     return () => clearInterval(t);
@@ -268,6 +270,18 @@ function CallScreen() {
               <Icon name="screen" size={26} />
               <span>{v.screen ? "Stop sharing" : "Share"}</span>
             </button>
+          )}
+          <button className={"dial-btn" + (mixOpen ? " on" : "")} onClick={() => setMixOpen(!mixOpen)} disabled={!v.channelId}>
+            <Icon name="speaker" size={26} />
+            <span>Volume</span>
+          </button>
+          {mixOpen && (
+            <div className="dial-sheet-back" onClick={() => setMixOpen(false)}>
+              <div className="dial-sheet" onClick={(e) => e.stopPropagation()}>
+                <div className="dial-sheet-title">Volume for you</div>
+                <MixSliders kinds={["voices", "streams"]} />
+              </div>
+            </div>
           )}
           <button className={"dial-btn" + (adding ? " on" : "")} onClick={() => setAdding(!adding)} disabled={!v.channelId || v.status !== "connected"}>
             <Icon name="userPlus" size={26} />

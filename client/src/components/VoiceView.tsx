@@ -1,4 +1,5 @@
 import { PlayGameButton, RoomLobbies } from "./GameHub";
+import { VolumeMixButton } from "./VolumeMix";
 import { useEffect, useRef, useState } from "react";
 import { FriendsButton } from "./FriendsButton";
 import { Track, type Participant } from "livekit-client";
@@ -385,6 +386,7 @@ function VoiceRoom({ channel, chat, onChat }: { channel: Channel; chat: boolean;
           <Icon name={v.deafened ? "headsetOff" : "headset"} size={22} />
         </button>
         <FriendsButton call />
+        <VolumeMixButton kinds={["voices", "streams"]} look="call" />
         <ScreensButton />
         {channel.kind !== "watch" && channel.kind !== "stage" && <PlayGameButton channelId={channel.id} />}
         <button

@@ -13,7 +13,7 @@ import { useUnreadNotices } from "../notifications";
 import { can, canInvite, channelSort, currentChannelId, homeOf, isMessages, isUnread, memberName, notesForMe, openAppsPage, openGamesPage, openGuildView, openHome, openLibrary, openMessages, openMyProfile, selectChannel, useStore, type MsgTab } from "../store";
 import { P, type Channel } from "../types";
 import { copy, openMenu, openModal, toggleCollapsed, toast, useUI } from "../ui";
-import { canShareScreen, joinVoice, leaveVoice, stopScreenShare, toggleCamera, toggleDeafen, toggleMute, setUserMuted, setUserVolume, userMuted, useVoice, mixLevel, setMixLevel, type Mix } from "../voice";
+import { canShareScreen, joinVoice, leaveVoice, stopScreenShare, toggleCamera, toggleDeafen, toggleMute, setUserMuted, setUserVolume, userMuted, useVoice } from "../voice";
 import { FriendsButton } from "./FriendsButton";
 import { Avatar, BotTag, Icon } from "./common";
 import { markGuildRead } from "./Shell";
@@ -792,7 +792,6 @@ function VoicePanel() {
   const guild = useStore((s) => (channel?.guild_id ? s.guilds[channel.guild_id] : undefined));
   const recipient = useStore((s) => (channel?.kind === "dm" ? channel.recipients?.find((r) => r.id !== s.me?.id) : undefined));
   const ringing = useCalls((c) => !!c.outgoing && c.outgoing.channel_id === v.channelId);
-  const [mixOpen, setMixOpen] = useState(false);
   if (v.status === "idle" && !v.error) return <LobbyVoicePanel />;
   if (v.status === "idle" && v.error) {
     return (
@@ -814,12 +813,10 @@ function VoicePanel() {
           </div>
           <div className="muted small ellipsis">{!channel ? "Added to a call" : channel.kind === "dm" ? `Call with ${recipient?.display_name ?? ""}` : channel.kind === "party" ? `Party · ${channel.name}` : `${channel.name} / ${guild?.name ?? ""}`}</div>
         </div>
-        <MixButton open={mixOpen} onClick={() => setMixOpen(!mixOpen)} />
         <button className="icon-btn" title="Disconnect" onClick={() => leaveVoice()}>
           <Icon name="phoneOff" size={20} />
         </button>
       </div>
-      {mixOpen && <MixSliders kinds={["voices", "streams"]} />}
       {v.error && <div className="voice-error small">{v.error}</div>}
       <ListeningLine channelId={v.channelId} />
       {channel?.kind === "watch" || channel?.kind === "stage" ? null : (
@@ -841,54 +838,11 @@ function VoicePanel() {
   );
 }
 
-const MIX_LABEL: Record<Mix, string> = { voices: "Voices", streams: "Stream sound" };
-
-/** Opens the overall volumes under the voice bar. */
-function MixButton({ open, onClick }: { open: boolean; onClick: () => void }) {
-  return (
-    <button className={"icon-btn" + (open ? " on" : "")} title="Volume: all voices, stream sound" aria-label="Volume" aria-expanded={open} onClick={onClick}>
-      <Icon name="speaker" size={18} />
-    </button>
-  );
-}
-
-/** How loud all voices are, and all stream sound (shared screens, Watch Parties), just for you.
- *  Each person's own volume and mute (right-click them) still count on top. */
-function MixSliders({ kinds }: { kinds: Mix[] }) {
-  const [, redraw] = useState(0);
-  return (
-    <div className="voice-mix">
-      {kinds.map((k) => {
-        const lvl = mixLevel(k);
-        return (
-          <div key={k} className="voice-mix-row">
-            <span className="voice-mix-name small">{MIX_LABEL[k]}</span>
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.05}
-              value={lvl}
-              aria-label={MIX_LABEL[k] + " volume"}
-              onChange={(e) => {
-                setMixLevel(k, Number(e.target.value));
-                redraw((n) => n + 1);
-              }}
-            />
-            <span className="voice-mix-pct small muted">{Math.round(lvl * 100)}%</span>
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
 /** The voice bar while you're in a game lobby's own voice (one voice at a time: never with a
  *  voice room's bar). Disconnect leaves it. */
 function LobbyVoicePanel() {
   const gv = useGameVoice();
   const lobby = useGames((s) => s.lobby);
-  const [mixOpen, setMixOpen] = useState(false);
   // shown from the moment you ask for lobby voice (connecting, or it couldn't), so the one
   // hang up is always here
   if (!lobby || gv.wanted !== lobby.id) return null;
@@ -905,13 +859,10 @@ function LobbyVoicePanel() {
             {room} · {gameName(lobby.package, lobby.game)}
           </div>
         </div>
-        <MixButton open={mixOpen} onClick={() => setMixOpen(!mixOpen)} />
         <button className="icon-btn" title="Hang up (you stay in the lobby)" aria-label="Hang up" onClick={() => setGameVoiceWanted(null)}>
           <Icon name="phoneOff" size={20} />
         </button>
       </div>
-      {/* lobbies have voices only for now; the game's own sound (listen in) gets its slider when it exists */}
-      {mixOpen && <MixSliders kinds={["voices"]} />}
       {gv.error && <div className="voice-error small">{gv.error}</div>}
     </div>
   );
