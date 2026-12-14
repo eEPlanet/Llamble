@@ -9,7 +9,7 @@ import { androidListener, androidSend, installBack, isAndroidApp, onAndroid } fr
 import { createRoot } from "react-dom/client";
 import App from "./App";
 import "./styles.css";
-import { flipCamera, getRoom, joinVoice, leaveVoice, micSound, setMicSound, setWatching, toggleCamera, useVoice } from "./voice";
+import { flipCamera, getRoom, joinVoice, leaveVoice, micSound, setMicSound, setUserMuted, setUserVolume, setWatching, toggleCamera, useVoice } from "./voice";
 import { PRESETS } from "./micsound";
 import { useGameVoice } from "./gamevoice";
 import { homeOf, openGuildView, openHome, openLibrary, selectChannel, showMobileNav, useStore } from "./store";
@@ -22,7 +22,7 @@ import { closeMenu, closeModal, openModal, useUI } from "./ui";
 import { pendingOpen, requestOpenChannel } from "./openchat";
 
 // handle for automated tests and troubleshooting from the dev console
-(window as any).llambleDebug = { tour: () => import("./tutorial"), selectChannel, joinVoice, leaveVoice, getRoom, voice: () => useVoice.getState(), useVoice, toggleCamera, flipCamera, setWatching, recorder: () => useRecorder.getState(), localrec, startPhoneCapture, openLibrary, micSound, setMicSound, PRESETS, openHome, openGuildView, requestOpenChannel, pendingOpen,
+(window as any).llambleDebug = { tour: () => import("./tutorial"), selectChannel, joinVoice, leaveVoice, getRoom, voice: () => useVoice.getState(), useVoice, toggleCamera, flipCamera, setUserVolume, setUserMuted, setWatching, recorder: () => useRecorder.getState(), localrec, startPhoneCapture, openLibrary, micSound, setMicSound, PRESETS, openHome, openGuildView, requestOpenChannel, pendingOpen,
   // tests: the game bridge and the overlay a full-screen game draws itself
   gamehub: () => import("./gamehub"), gameOverlay: () => import("./gameoverlay"), overlay: () => import("./overlay"),
   // tests: the show's music player (file handed over as base64)

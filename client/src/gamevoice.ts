@@ -18,7 +18,7 @@ import { Room, RoomEvent, Track, type RemoteTrack } from "livekit-client";
 import { create } from "zustand";
 import { api } from "./api";
 import { holdCallAudio, releaseCallAudio } from "./callaudio";
-import { gameVoiceHooks, leaveVoice, onPushToTalk, pttIsOpen, restoreCallMic, useVoice } from "./voice";
+import { gameVoiceHooks, leaveVoice, onPushToTalk, onVolumes, pttIsOpen, restoreCallMic, useVoice, voiceVolume } from "./voice";
 
 export type VoiceRoomGrant = {
   /** "lobby" | "team" | "spectators" | "dead" */
@@ -203,6 +203,10 @@ async function connect(label: string, info: { url: string; token: string; room: 
     a.dataset.uid = p.identity;
     a.muted = !!useVoice.getState().deafened;
     el.appendChild(a);
+    // the volume and mute you set on them (and the overall voices level) count here too
+    try {
+      p.setVolume(voiceVolume(p.identity), Track.Source.Microphone);
+    } catch {}
   })
     .on(RoomEvent.TrackUnsubscribed, (track) => track.detach().forEach((a) => a.remove()))
     .on(RoomEvent.ActiveSpeakersChanged, (ps) => {
@@ -255,6 +259,16 @@ function ptt(c: Conn, open: boolean) {
   if (open && t.isMuted) t.unmute().catch(() => {});
   else if (!open && !t.isMuted) t.mute().catch(() => {});
 }
+
+/** Turned someone down, muted them, or moved the voices slider: lobby voice follows. */
+onVolumes(() => {
+  for (const c of conns.values())
+    for (const p of c.room.remoteParticipants.values()) {
+      try {
+        p.setVolume(voiceVolume(p.identity), Track.Source.Microphone);
+      } catch {}
+    }
+});
 
 onPushToTalk((open) => {
   for (const c of conns.values()) if (c.talk) ptt(c, open);

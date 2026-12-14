@@ -82,6 +82,25 @@ with sync_playwright() as p:
     assert ph.evaluate(live_mics) >= 1, "muted, the mic is still held open (call sound)"
     print("call sound: the phone's mic opens before the call connects, and stays open while muted")
 
+    # the overall voices slider sits on top of each person's own volume and mute
+    phone_id = ph.evaluate("() => window.llambleDebug.getRoom().localParticipant.identity")
+    vol = lambda: al.evaluate("id => window.llambleDebug.getRoom().remoteParticipants.get(id)?.getVolume('microphone')", phone_id)
+    wait(lambda: al.evaluate("id => !!window.llambleDebug.getRoom().remoteParticipants.get(id)", phone_id), 15, "alex sees the phone")
+    al.click(".voice-panel button[aria-label='Volume']")
+    al.wait_for_selector(".voice-mix input[aria-label='Voices volume']")
+    assert al.locator(".voice-mix input[aria-label='Stream sound volume']").count() == 1
+    al.locator(".voice-mix input[aria-label='Voices volume']").fill("0.3")
+    wait(lambda: abs((vol() or 0) - 0.3) < 0.01, 5, f"voices at 30%: {vol()}")
+    al.screenshot(path="/tmp/voice-mix.png")
+    al.evaluate("id => window.llambleDebug.setUserVolume(id, 0.5)", phone_id)
+    wait(lambda: abs((vol() or 0) - 0.15) < 0.01, 5, f"his volume 50% x voices 30%: {vol()}")
+    al.evaluate("id => window.llambleDebug.setUserMuted(id, true)", phone_id)
+    wait(lambda: vol() == 0, 5, "muted him")
+    al.evaluate("id => { window.llambleDebug.setUserMuted(id, false); window.llambleDebug.setUserVolume(id, 1) }", phone_id)
+    al.locator(".voice-mix input[aria-label='Voices volume']").fill("1")
+    wait(lambda: abs((vol() or 0) - 1) < 0.01, 5, "back to full")
+    print("volume: the Voices slider (30%) times his own volume (50%) = 15%; muting him silences him")
+
     # camera on: the front camera, picked by its name
     ph.evaluate("() => window.llambleDebug.toggleCamera()")
     wait(lambda: ph.evaluate("() => window.llambleDebug.voice().camera"), 15, "camera on")

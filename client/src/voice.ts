@@ -433,12 +433,34 @@ const notAPerson = (uid: string) => {
   return !u || !!u.is_bot;
 };
 
-/** How loud someone's voice is for me right now: my mute choices first, then their volume. */
-function voiceVolume(uid: string): number {
+/** The overall mix, just for me (remembered on this device): how loud all voices are, and how
+ *  loud all stream sound is (shared screens, Watch Parties), 0..1 each. They sit on top of each
+ *  person's own volume and mute, so a spectator can keep voices low and the stream up. */
+export type Mix = "voices" | "streams";
+export function mixLevel(k: Mix): number {
+  const v = Number(prefs.get("mix." + k, "1"));
+  return Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 1;
+}
+export function setMixLevel(k: Mix, v: number) {
+  prefs.set("mix." + k, String(Math.max(0, Math.min(1, v))));
+  applyVolumes();
+  bump();
+}
+
+/** Volume changes, for other voice (lobby voice, gamevoice.ts) to follow. */
+const volumeWatchers = new Set<() => void>();
+export function onVolumes(f: () => void) {
+  volumeWatchers.add(f);
+  return () => volumeWatchers.delete(f);
+}
+
+/** How loud someone's voice is for me right now: my mute choices first, then their volume, then
+ *  the overall voices level. The same everywhere you hear them (voice rooms, calls, lobbies). */
+export function voiceVolume(uid: string): number {
   const v = vget();
   if (v.peopleMuted || userMuted(uid)) return 0;
   if (v.friendsOnly && !isFriend(uid) && !notAPerson(uid)) return 0;
-  return userVolume(uid);
+  return userVolume(uid) * mixLevel("voices");
 }
 
 /** A shared screen's own sound, just for me: its volume (0..1) and mute, apart from the
@@ -451,7 +473,7 @@ export function screenMuted(uid: string): boolean {
   return prefs.get("smute." + uid, "") === "1";
 }
 function screenLevel(uid: string): number {
-  return vget().screensMuted || screenMuted(uid) ? 0 : screenVolume(uid);
+  return vget().screensMuted || screenMuted(uid) ? 0 : screenVolume(uid) * mixLevel("streams");
 }
 export function setScreenVolume(uid: string, v: number) {
   v = Math.max(0, Math.min(1, v));
@@ -481,6 +503,7 @@ function applyVolumes() {
       p.setVolume(screenLevel(p.identity), Track.Source.ScreenShareAudio);
     } catch {}
   }
+  volumeWatchers.forEach((f) => f());
 }
 
 /** Friends only: everyone but my friends (and the AI or a recorder) gets everything I send except
