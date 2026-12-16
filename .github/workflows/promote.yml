@@ -44,7 +44,7 @@ jobs:
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       R: ${{ github.repository }}
-      IMAGE: ghcr.io/${{ github.repository_owner }}/llamble
+      OWNER: ${{ github.repository_owner }}
     steps:
       - name: Pick the build
         id: pick
@@ -110,6 +110,8 @@ jobs:
           VERSION: ${{ steps.pick.outputs.version }}
         run: |
           set -euo pipefail
+          # image names must be lowercase (the owner is eEPlanet, the image is ghcr.io/eeplanet/llamble)
+          IMAGE="ghcr.io/${OWNER,,}/llamble"
           docker buildx imagetools inspect "$IMAGE:$VERSION" > /dev/null || { echo "::error::No image $IMAGE:$VERSION (builds before the stable channel only have :sha tags)."; exit 1; }
           # copies the tag on the registry; nothing is rebuilt or downloaded
           docker buildx imagetools create -t "$IMAGE:latest" -t "$IMAGE:stable" "$IMAGE:$VERSION"
