@@ -1,0 +1,33 @@
+# Llamble with docker compose: any Linux machine with Docker, Unraid, a Proxmox VM or LXC.
+# Step-by-step guide: docs/INSTALL.md
+#
+#   mkdir -p ~/llamble && cd ~/llamble     # put this file there as docker-compose.yml
+#   docker compose up -d
+#
+# Then open http://THIS-MACHINE-IP:8090 (by its IP address, not a name: Llamble learns the
+# address calls use from it) and create the admin account.
+# Update:  docker compose pull && docker compose up -d     (data and models stay)
+services:
+  llamble:
+    # :latest is the stable release. :edge is every test build, the day it's made (testers only).
+    image: ghcr.io/eeplanet/llamble:latest
+    pull_policy: always
+    restart: unless-stopped
+    ports:
+      - "8090:8080"       # the app and web client on your home network (the left number can change)
+      - "8443:8443"       # remote access (HTTPS), only used if you turn it on (the left number can change)
+      - "7881:7881"       # voice/video over TCP: keep both numbers 7881
+      - "7882:7882/udp"   # voice/video: keep both numbers 7882
+    volumes:
+      - llamble-data:/data
+      # To keep the data in a folder you choose instead (Unraid appdata, a ZFS dataset...),
+      # use the line below in place of the one above, and give the folder to user 568 first:
+      #   sudo mkdir -p /srv/llamble && sudo chown 568:568 /srv/llamble
+      # - /srv/llamble:/data
+    # Optional: let Llamble use the machine's built-in graphics for pictures and voices
+    # (Intel/AMD). Remove the # from the next two lines.
+    # devices:
+    #   - /dev/dri:/dev/dri
+
+volumes:
+  llamble-data:
