@@ -178,6 +178,9 @@ final class Bridge {
                 case "check-update":
                     Updater.check(app, true);
                     break;
+                case "update-prefs":
+                    Updater.prefs(app, str(m, "server"), m.optBoolean("test_builds"));
+                    break;
                 case "save-begin":
                     saveBegin(m.optString("name", "llamble-file"), m.optString("mime", "application/octet-stream"));
                     break;

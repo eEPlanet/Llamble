@@ -38,6 +38,7 @@ import { reasonLabel, unblock } from "../safety";
 import { Recordings } from "./Library";
 import { ACCENTS, DEFAULT_ACCENT, THEMES, applyAccent, resetAccent, applyTheme, currentAccent, currentTheme, customAccent, customBase, setCustomAccent, setCustomBase, themeFromBase } from "../theme";
 import { androidListener, androidSend, isAndroidApp } from "../android";
+import { appUpdates, setTestBuilds, useTestBuilds } from "../testbuilds";
 
 /** Shows the problem instead of a blank window when a settings page crashes. */
 class PageGuard extends React.Component<{ children: React.ReactNode; page: string }, { err: Error | null }> {
@@ -749,6 +750,7 @@ function About() {
       <p>
         <b>Version</b> {__APP_VERSION__}
       </p>
+      <TestBuildsSwitch />
       <p className="muted small">
         Free to use and to run on your own server. The code is public so anyone can check what it does, under the PolyForm Shield
         license: you can't use it to build or sell a rival service.
@@ -774,6 +776,24 @@ function About() {
           </pre>
         </div>
       )}
+    </div>
+  );
+}
+
+/** Windows and Android apps: stable releases, or every test build (src/testbuilds.ts). */
+function TestBuildsSwitch() {
+  const on = useTestBuilds();
+  if (!appUpdates()) return null;
+  return (
+    <div className="perm-row" style={{ margin: "8px 0 16px" }}>
+      <div>
+        <div className="bold">Get test builds</div>
+        <div className="muted small">
+          New versions as soon as they're made, before they're released to everyone. They can have bugs: please report them. Off, the app stays on
+          stable releases, but still moves up to the version your Llamble server runs when that's a test build.
+        </div>
+      </div>
+      <Toggle on={on} onChange={setTestBuilds} />
     </div>
   );
 }

@@ -169,6 +169,8 @@ contextBridge.exposeInMainWorld("llambleNative", {
   },
   installUpdate: () => ipcRenderer.send("install-update"),
   checkUpdate: () => ipcRenderer.send("check-update"),
+  // which version the server runs, and whether this person wants test builds (updatefeed.cjs)
+  updatePrefs: (p) => ipcRenderer.send("update-prefs", { server: String(p?.server || ""), testBuilds: !!p?.testBuilds }),
   onUpdateStatus: (cb) => {
     const h = (_e, s) => cb(s);
     ipcRenderer.on("update-status", h);

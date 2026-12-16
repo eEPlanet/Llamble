@@ -560,6 +560,31 @@ function setupAutoUpdate() {
   }
   autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true;
+  // where to look: stable, every test build, or the exact build the server runs (updatefeed.cjs)
+  const { pickFeed, REPO } = require("./updatefeed.cjs");
+  const [owner, repo] = REPO.split("/");
+  const upd = { server: "", testBuilds: false };
+  let feedKey = "";
+  const useFeed = (f) => {
+    const key = JSON.stringify(f);
+    if (key === feedKey) return;
+    feedKey = key;
+    if (f.provider === "generic") autoUpdater.setFeedURL({ provider: "generic", url: f.url });
+    else autoUpdater.setFeedURL({ provider: "github", owner, repo });
+    autoUpdater.allowPrerelease = f.provider === "github" && f.prerelease;
+  };
+  const checkNow = async () => {
+    const f = pickFeed({ mine: app.getVersion(), server: upd.server, testBuilds: upd.testBuilds });
+    useFeed(f);
+    try {
+      return await autoUpdater.checkForUpdates();
+    } catch (e) {
+      // the server's build isn't on GitHub (yet, or it's someone's own build): fall back to stable
+      if (f.provider !== "generic") throw e;
+      useFeed({ provider: "github", prerelease: false });
+      return await autoUpdater.checkForUpdates();
+    }
+  };
   autoUpdater.on("update-downloaded", (info) => {
     updateReady = info.version || true;
     if (win && !win.isDestroyed()) win.webContents.send("update-ready", info.version);
@@ -577,9 +602,22 @@ function setupAutoUpdate() {
   ipcMain.on("check-update", () => {
     if (updateReady) return send("update-ready", typeof updateReady === "string" ? updateReady : "");
     send("update-status", { state: "checking" });
-    autoUpdater.checkForUpdates().catch((e) => send("update-status", { state: "error", message: e.message }));
+    checkNow().catch((e) => send("update-status", { state: "error", message: e.message }));
   });
-  const check = () => autoUpdater.checkForUpdates().catch(() => {});
+  // the page tells us which version its server runs and whether this person wants test builds
+  ipcMain.on("update-prefs", (_e, p) => {
+    const server = typeof p?.server === "string" ? p.server.slice(0, 32) : "";
+    const testBuilds = !!p?.testBuilds;
+    const changed = server !== upd.server || testBuilds !== upd.testBuilds;
+    upd.server = server;
+    upd.testBuilds = testBuilds;
+    if (changed && !updateReady && started) checkNow().catch(() => {});
+  });
+  let started = false;
+  const check = () => {
+    started = true;
+    checkNow().catch(() => {});
+  };
   setTimeout(check, 10_000);
   setInterval(check, 4 * 60 * 60 * 1000);
   ipcMain.on("install-update", () => {

@@ -7,6 +7,7 @@ import { ForumView } from "./ForumView";
 import { refreshVoicemailCount, UrgentAlert, useVoicemailCount, VoicemailPage } from "./VoiceMessage";
 import { CallScreens, CallStrip } from "./Calls";
 import { useEffect, useState } from "react";
+import { sendUpdatePrefs, useTestBuilds } from "../testbuilds";
 import { api, media as mediaSrc } from "../api";
 import { usePeopleName } from "../store";
 import { openServersSeen } from "./Discover";
@@ -507,6 +508,8 @@ function VersionNotice() {
     return window.llambleNative?.onUpdateStatus?.(setStatus);
   }, []);
   const server = config.version;
+  const testBuilds = useTestBuilds();
+  useEffect(() => sendUpdatePrefs(server || "", testBuilds), [server, testBuilds]);
   if (!mine || !server || server === "0.0.0" || mine === "0.0.0" || hidden === server) return null;
   if (isAndroidApp) {
     // the phone app updates from its own downloads, not the server's: only when one exists

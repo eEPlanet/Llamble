@@ -377,6 +377,8 @@ declare global {
       onUpdateReady: (cb: (version: string) => void) => () => void;
       installUpdate: () => void;
       checkUpdate?: () => void;
+      /** tell the app its server's version and the "Get test builds" choice (older apps don't have it) */
+      updatePrefs?: (p: { server: string; testBuilds: boolean }) => void;
       onUpdateStatus?: (cb: (s: { state: string; percent?: number; message?: string }) => void) => () => void;
       /** push-to-talk that works while other apps have focus (older versions don't have it) */
       ptt?: { start: (vk: number) => Promise<boolean>; stop: () => Promise<void>; on: (cb: (down: boolean) => void) => () => void };

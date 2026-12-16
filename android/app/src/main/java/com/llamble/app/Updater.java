@@ -17,6 +17,13 @@ import java.net.URL;
  */
 final class Updater {
     static final String LATEST = "https://api.github.com/repos/eEPlanet/Llamble/releases/latest";
+    static final String RELEASES = "https://api.github.com/repos/eEPlanet/Llamble/releases?per_page=15";
+    static final String BY_TAG = "https://api.github.com/repos/eEPlanet/Llamble/releases/tags/v";
+    private static final java.util.regex.Pattern VERSION = java.util.regex.Pattern.compile("^\\d{1,4}\\.\\d{1,4}\\.\\d{1,6}$");
+    /** the version the Llamble server runs, as the page says (only ever used as a version number) */
+    private static volatile String serverVersion = "";
+    /** Settings → About → Get test builds (kept here too, so it counts before the page loads) */
+    private static volatile Boolean testBuilds;
     static final String APK = "Llamble.apk";
     private static long lastCheck;
     private static String declined;
@@ -33,7 +40,7 @@ final class Updater {
         busy = true;
         new Thread(() -> {
             try {
-                JSONObject rel = new JSONObject(read(LATEST));
+                JSONObject rel = pick(a, a.version());
                 String latest = rel.optString("tag_name").replaceFirst("^v", "");
                 String url = null;
                 JSONArray assets = rel.optJSONArray("assets");
@@ -75,6 +82,53 @@ final class Updater {
                 busy = false;
             }
         }).start();
+    }
+
+    /** The page tells us what its server runs and whether this person wants test builds. A server
+     *  on a newer test build (the :edge image) brings its people's apps along; see docs/RELEASES.md. */
+    static void prefs(MainActivity a, String server, boolean wantTests) {
+        String sv = server != null && VERSION.matcher(server).matches() ? server : "";
+        boolean changed = !sv.equals(serverVersion) || testBuilds == null || testBuilds != wantTests;
+        serverVersion = sv;
+        testBuilds = wantTests;
+        a.getSharedPreferences("llamble-updates", Context.MODE_PRIVATE).edit().putBoolean("test_builds", wantTests).apply();
+        // look now, not in 20 minutes, when that could change the answer
+        if (changed && (wantTests || (!sv.isEmpty() && compare(sv, a.version()) > 0))) {
+            lastCheck = 0;
+            check(a, false);
+        }
+    }
+
+    /** Which release to offer: every test build, exactly the server's build, or stable. */
+    static JSONObject pick(Context c, String mine) throws Exception {
+        if (testBuilds == null) testBuilds = c.getSharedPreferences("llamble-updates", Context.MODE_PRIVATE).getBoolean("test_builds", false);
+        if (testBuilds) {
+            // newest first; drafts are builds still running
+            JSONArray all = new JSONArray(read(RELEASES));
+            for (int i = 0; i < all.length(); i++) {
+                JSONObject r = all.getJSONObject(i);
+                if (!r.optBoolean("draft") && hasApk(r)) return r;
+            }
+        }
+        JSONObject stable = new JSONObject(read(LATEST));
+        String sv = serverVersion;
+        String st = stable.optString("tag_name").replaceFirst("^v", "");
+        if (!sv.isEmpty() && compare(sv, mine) > 0 && compare(sv, st) > 0) {
+            try {
+                JSONObject r = new JSONObject(read(BY_TAG + sv));
+                if (!r.optBoolean("draft")) return r;
+            } catch (Exception e) {
+                // not on GitHub (still building, or someone's own build): stay on stable
+            }
+        }
+        return stable;
+    }
+
+    private static boolean hasApk(JSONObject r) {
+        JSONArray assets = r.optJSONArray("assets");
+        for (int i = 0; assets != null && i < assets.length(); i++)
+            if (APK.equals(assets.optJSONObject(i).optString("name"))) return true;
+        return false;
     }
 
     /** 0.1.89 vs 0.1.90 */

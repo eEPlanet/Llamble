@@ -156,7 +156,7 @@ Apps: Windows (`Llamble-Setup.exe`) and Android (`Llamble.apk`) are on the [late
 
 Llamble has two channels (details in [RELEASES.md](RELEASES.md)):
 - **`:latest`** (also `:stable`): the stable release. The compose file and the TrueNAS YAML use this. The Windows and Android apps follow the same stable releases.
-- **`:edge`**: every test build, the day it's made. Only for people who agreed to test. Apps stay on stable, so an edge server can be ahead of its apps for a while.
+- **`:edge`**: every test build, the day it's made. Only for people who agreed to test. The Windows and Android apps of everyone on an edge server follow it to the same test build by themselves.
 
 To update:
 - **docker compose** (Linux, Proxmox, Unraid with Compose Manager): in the folder with the compose file,
