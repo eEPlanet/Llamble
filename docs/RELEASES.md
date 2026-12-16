@@ -1,0 +1,46 @@
+# Releases: test builds and stable
+
+Llamble has two channels.
+
+| | Test builds (edge) | Stable |
+|---|---|---|
+| Made by | every push to `main`, automatically (`build.yml`) | a person running **Promote to stable** (`promote.yml`) |
+| Server image | `ghcr.io/eeplanet/llamble:edge` and `:0.2.N` | `ghcr.io/eeplanet/llamble:latest` and `:stable` |
+| GitHub release | `v0.2.N`, marked **Pre-release** | the same `v0.2.N`, now marked **Latest** |
+| Windows app, Android app, Windows server | download by hand from the pre-release | installed apps update to it by themselves |
+| Website and download links | not shown | shown |
+| Who should use it | the people testing that build | everyone |
+
+Promoting never rebuilds anything: the stable release is exactly the files and image that were tested.
+
+## Why it works
+
+Everything that updates people follows GitHub's **releases/latest**, which never points at a pre-release or a draft:
+- the Windows app (electron-updater with the GitHub provider, `allowPrerelease` off because versions are plain `0.2.N`),
+- the Android app (`Updater.java` reads `api.github.com/repos/eEPlanet/Llamble/releases/latest`),
+- llamble.com's version line and download buttons, the README's Download link, and the server's "download the app" link.
+
+Servers follow the `:latest` image tag, which only the promote workflow moves.
+
+## Promote a build
+
+1. Try the test build: run `:edge` on a test server (or pull `:0.2.N`) and install the Windows/Android apps from its pre-release.
+2. GitHub → **Actions** → **Promote to stable** → **Run workflow**. Leave the version empty for the newest test build, or type one like `0.2.90`.
+3. The workflow checks that the build of that commit finished green, that the release has all four downloads (`Llamble-Setup.exe`, `latest.yml`, `Llamble.apk`, `LlambleServer-Setup.exe`) and that it isn't older than today's stable. Then it tags the image `:latest` and `:stable` and makes the release **Latest**.
+4. Windows apps pick it up within 4 hours (or at the next start), Android apps when they come to the front, servers at their next update.
+
+The plan is a weekly promote during the public beta, plus a promote whenever a fix can't wait.
+
+## Undo a bad release
+
+Fix forward when you can: push the fix, let it build, promote it.
+
+If you must go back, run **Promote to stable** with the older version and tick **Allow going back**. Know that:
+- installed apps **won't** go back by themselves (they never downgrade), only new downloads get the older version;
+- servers that already started the bad version may have upgraded their database, and an older server can fail on it. Tell admins to restore a backup or wait for the fix.
+
+## Notes
+
+- `Clean up old releases` (cleanup.yml) keeps the stable release and the newest test build, and deletes the rest.
+- An edge server can be newer than its people's apps. The Windows app then shows "Server is on test build 0.2.N" instead of offering an update, and the web app is always the server's own.
+- Builds made before this setup only have `:sha-…` image tags, so they can't be promoted. The first test build after it can.

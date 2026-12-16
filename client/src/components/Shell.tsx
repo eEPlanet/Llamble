@@ -543,6 +543,14 @@ function VersionNotice() {
         </a>
       );
     }
+    if (status?.state === "none") {
+      // the server is on a test build (the :edge image); apps only get stable releases
+      return (
+        <span className="update-pill subtle" title="Apps update when this version is released to everyone">
+          Server is on test build {server}; your app is on {mine}
+        </span>
+      );
+    }
     if (status?.state === "downloading" || status?.state === "checking") {
       return <span className="update-pill">Updating to {server}… {status.percent ? `${status.percent}%` : ""}</span>;
     }

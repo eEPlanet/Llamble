@@ -58,14 +58,22 @@ llamble/
   android/       The Android app
   server-app/    Llamble Server for Windows (tray app + installer)
   site/          llamble.com (GitHub Pages)
-  deploy/        TrueNAS compose YAML (self-contained)
+  deploy/        TrueNAS YAML and a docker compose file (both self-contained)
   tests/         API and browser tests with stand-ins for outside services
   tools/         helper scripts (screenshots, third-party licenses)
 ```
 
+## Install
+
+- **Any Linux machine with Docker, Unraid or Proxmox:** [docs/INSTALL.md](docs/INSTALL.md) (docker compose, step by step).
+- **TrueNAS SCALE:** below.
+- **Windows PC:** [Llamble Server for Windows](#llamble-server-for-windows).
+
+Updates come in two channels, test builds and stable: [docs/RELEASES.md](docs/RELEASES.md).
+
 ## Deploy on TrueNAS SCALE (Install via YAML)
 
-GitHub Actions builds the server image (`ghcr.io/eeplanet/llamble:latest`, public) and the Windows installer on every push to `main`. TrueNAS pulls the image, so nothing is copied to the NAS and no registry login is needed. The image includes everything: the web client, llama.cpp for the AI bot, and LiveKit for voice/video (Llamble runs and configures it itself, with its own generated keys).
+GitHub Actions builds the server image (`ghcr.io/eeplanet/llamble`, public) and the apps on every push to `main` as a test build; the stable release (`:latest`, which TrueNAS pulls) only moves when a tested build is promoted. TrueNAS pulls the image, so nothing is copied to the NAS and no registry login is needed. The image includes everything: the web client, llama.cpp for the AI bot, and LiveKit for voice/video (Llamble runs and configures it itself, with its own generated keys).
 
 1. **Apps → Discover Apps → ⋮ → Install via YAML.** Name it `llamble` and paste `deploy/truenas-compose.yaml` **as-is**. There's nothing to fill in. Storage (`llamble-data`) is created automatically on your apps pool.
 2. **Run setup:** open `http://NAS_IP:8090` in a browser, or enter that address in the Llamble app. A fresh server shows the setup wizard:
@@ -105,7 +113,7 @@ Every other server setting is in the app for admins: **Settings → Settings & U
 
 **Forgot the admin password?** In TrueNAS open **Apps → llamble → Shell** (the `>_` icon next to the container) and run `llamble-server reset-password` to list accounts, then `llamble-server reset-password <username>` for a temporary password. Other users' passwords can be reset by an admin in **Settings → Instance Admin**.
 
-**Updating the server:** push to `main`, wait for the Actions build, then **Update** the app in TrueNAS (`pull_policy: always`). Models and data survive updates.
+**Updating the server:** once a build is promoted to stable ([docs/RELEASES.md](docs/RELEASES.md)), **Update** the app in TrueNAS (`pull_policy: always`). Models and data survive updates.
 
 ### Access from outside your house (Settings → Remote Access)
 

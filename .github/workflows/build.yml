@@ -1,11 +1,12 @@
-# Builds everything in the cloud so nothing has to be copied to the NAS:
-#  - Server image  -> ghcr.io/<owner>/llamble:latest   (TrueNAS pulls this)
-#  - Windows app   -> published as a GitHub Release on every push to main
-#                     download: https://github.com/eEPlanet/Llamble/releases/latest/download/Llamble-Setup.exe
-#                     installed apps update themselves from these releases
-#  - Android app   -> Llamble.apk on the same release (signed with the key in the
-#                     ANDROID_KEYSTORE_B64 / ANDROID_KEYSTORE_PASSWORD secrets), after it
-#                     opens without crashing in an Android emulator
+# Builds everything in the cloud so nothing has to be copied to the NAS.
+# Every push to main makes a TEST build (the "edge" channel):
+#  - Server image   -> ghcr.io/<owner>/llamble:edge and :0.2.<run>
+#  - Windows app, Android app and Windows server -> a GitHub PRE-release v0.2.<run>
+# Installed apps, the Android app, the website and the download links all follow
+# releases/latest, which skips pre-releases, and servers pull :latest, which this never moves.
+# So nobody gets a test build unless they opted in (the :edge image, or a download from the
+# pre-release). Actions -> "Promote to stable" (promote.yml, docs/RELEASES.md) makes a tested
+# build the latest release and points :latest and :stable at its image.
 name: build
 on:
   push:
@@ -41,7 +42,8 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository_owner }}/llamble
           tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=edge,enable={{is_default_branch}}
+            type=raw,value=0.2.${{ github.run_number }},enable={{is_default_branch}}
             type=ref,event=tag
             type=sha,format=short
       # build and test the image before anyone can pull it
@@ -175,10 +177,10 @@ jobs:
           Write-Host $out
           if ($out -notmatch "(?m)^saved") { throw "no clip saved" }
           python ..\..\..\tests\mp4_check.py $clip --fragmented
-      # every push gets its own version so installed apps auto-update to it
+      # every push gets its own version number; installed apps move to it once it's promoted
       - run: npm version 0.2.${{ github.run_number }} --no-git-tag-version
       # create the release up front (as a draft) so parallel uploads don't race to create it
-      - run: gh release create v0.2.${{ github.run_number }} --draft --title "Llamble 0.2.${{ github.run_number }}" --notes "Automatic build of ${{ github.sha }}" --repo ${{ github.repository }}
+      - run: gh release create v0.2.${{ github.run_number }} --draft --title "Llamble 0.2.${{ github.run_number }}" --notes "Test build of ${{ github.sha }} (not promoted to stable yet)" --repo ${{ github.repository }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       # Electron and electron-builder's tools come from GitHub release downloads, which
@@ -203,8 +205,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
-      # publish it: becomes "latest", so the download link and auto-update pick it up
-      - run: gh release edit v0.2.${{ github.run_number }} --draft=false --latest --repo ${{ github.repository }}
+      # publish it as a PRE-release: testers can download it, but releases/latest (auto-update,
+      # the Android app, the website, the download links) stays on the stable build until the
+      # promote workflow says otherwise
+      - run: gh release edit v0.2.${{ github.run_number }} --draft=false --prerelease --latest=false --repo ${{ github.repository }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - uses: actions/upload-artifact@v4

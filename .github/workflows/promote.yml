@@ -1,0 +1,113 @@
+# Run by hand (Actions → Promote to stable → Run workflow) once a test build has been tried.
+# Makes that build the one everybody gets:
+#  - its GitHub release stops being a pre-release and becomes "latest", so installed Windows
+#    apps, the Android app, the website and every download link move to it
+#  - the server image ghcr.io/<owner>/llamble:<version> is also tagged :latest and :stable, so
+#    servers that pull :latest (the TrueNAS YAML, docker compose) get it on their next update
+# Nothing is rebuilt: what gets promoted is exactly what was tested. See docs/RELEASES.md.
+name: Promote to stable
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to promote, like 0.2.90. Empty = the newest test build."
+        required: false
+        default: ""
+      allow_older:
+        description: "Allow going BACK to an older version than today's stable (only to undo a bad release)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: promote
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      R: ${{ github.repository }}
+      IMAGE: ghcr.io/${{ github.repository_owner }}/llamble
+    steps:
+      - name: Pick the build
+        id: pick
+        env:
+          WANT: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          want="${WANT#v}"
+          if [ -z "$want" ]; then
+            # the newest published pre-release (drafts are builds still running)
+            tag=$(gh api "repos/$R/releases?per_page=30" --jq '[.[] | select(.prerelease and (.draft | not))][0].tag_name // empty')
+            [ -n "$tag" ] || { echo "::error::There is no test build waiting to be promoted."; exit 1; }
+          else
+            [[ "$want" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::'$WANT' isn't a version like 0.2.90"; exit 1; }
+            tag="v$want"
+          fi
+          rel=$(gh api "repos/$R/releases/tags/$tag") || { echo "::error::No release $tag (it may have been cleaned up)."; exit 1; }
+          [ "$(jq -r .draft <<<"$rel")" = false ] || { echo "::error::$tag is still a draft: its build hasn't finished."; exit 1; }
+          # every download has to be there, or people would be sent to a half-finished release
+          names=$(jq -r '.assets[].name' <<<"$rel")
+          missing=""
+          for f in Llamble-Setup.exe latest.yml Llamble.apk LlambleServer-Setup.exe; do
+            grep -qx "$f" <<<"$names" || missing="$missing $f"
+          done
+          [ -z "$missing" ] || { echo "::error::$tag is missing:$missing. Check that its build finished (all jobs green)."; exit 1; }
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          echo "sha=$(gh api "repos/$R/commits/$tag" --jq .sha)" >> "$GITHUB_OUTPUT"
+
+      - name: Check the build passed
+        env:
+          SHA: ${{ steps.pick.outputs.sha }}
+        run: |
+          set -euo pipefail
+          # the build run of that commit must have finished green (the image's voice tests included)
+          c=$(gh api "repos/$R/actions/workflows/build.yml/runs?head_sha=$SHA&per_page=10" --jq '[.workflow_runs[] | select(.event=="push" or .event=="workflow_dispatch")][0].conclusion // "none"')
+          [ "$c" = success ] || { echo "::error::The build of $SHA ended '$c', not success. Fix it and promote a newer build."; exit 1; }
+
+      - name: Don't go backwards by accident
+        if: ${{ !inputs.allow_older }}
+        env:
+          VERSION: ${{ steps.pick.outputs.version }}
+        run: |
+          set -euo pipefail
+          cur=$(gh api "repos/$R/releases/latest" --jq .tag_name 2>/dev/null || true)
+          cur="${cur#v}"
+          [ -n "$cur" ] || exit 0
+          if [ "$(printf '%s\n%s\n' "$cur" "$VERSION" | sort -V | tail -1)" != "$VERSION" ]; then
+            echo "::error::Stable is $cur, newer than $VERSION. Going back can break servers whose data was already upgraded; tick 'Allow going back' only to undo a bad release."
+            exit 1
+          fi
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Point :latest and :stable at that image
+        env:
+          VERSION: ${{ steps.pick.outputs.version }}
+        run: |
+          set -euo pipefail
+          docker buildx imagetools inspect "$IMAGE:$VERSION" > /dev/null || { echo "::error::No image $IMAGE:$VERSION (builds before the stable channel only have :sha tags)."; exit 1; }
+          # copies the tag on the registry; nothing is rebuilt or downloaded
+          docker buildx imagetools create -t "$IMAGE:latest" -t "$IMAGE:stable" "$IMAGE:$VERSION"
+          docker buildx imagetools inspect "$IMAGE:stable"
+
+      - name: Make it the latest release
+        env:
+          TAG: ${{ steps.pick.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release edit "$TAG" --prerelease=false --latest --repo "$R"
+          now=$(gh api "repos/$R/releases/latest" --jq .tag_name)
+          [ "$now" = "$TAG" ] || { echo "::error::releases/latest is $now, expected $TAG"; exit 1; }
+          echo "### Promoted $TAG to stable" >> "$GITHUB_STEP_SUMMARY"
+          echo "Apps update to it within a few hours (Windows checks every 4 hours, Android when it comes to the front). Servers get it on their next pull of :latest." >> "$GITHUB_STEP_SUMMARY"

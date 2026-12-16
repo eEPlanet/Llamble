@@ -1,6 +1,6 @@
 # Run by hand (Actions → Clean up old releases → Run workflow): deletes every release, tag and
-# branch that isn't the current main, and every past build except the current code's,
-# so only the newest code, its release and its build remain.
+# branch that isn't the current main or the current stable release, and every past build except
+# those two's, so only the newest test build and the stable build (with their releases) remain.
 name: Clean up old releases
 on:
   workflow_dispatch:
@@ -19,14 +19,19 @@ jobs:
           R: ${{ github.repository }}
         run: |
           head=$(gh api "repos/$R/commits/main" --jq .sha)
-          for t in $(gh api "repos/$R/tags?per_page=100" --paginate --jq ".[] | select(.commit.sha != \"$head\") | .name"); do
+          # the stable release (what every installed app and server is on) must never go
+          stable_tag=$(gh api "repos/$R/releases/latest" --jq .tag_name 2>/dev/null || true)
+          stable=$head
+          [ -n "$stable_tag" ] && stable=$(gh api "repos/$R/commits/$stable_tag" --jq .sha)
+          echo "keeping main $head and stable $stable_tag ($stable)"
+          for t in $(gh api "repos/$R/tags?per_page=100" --paginate --jq ".[] | select(.commit.sha != \"$head\" and .commit.sha != \"$stable\") | .name"); do
             id=$(gh api "repos/$R/releases/tags/$t" --jq .id 2>/dev/null) && gh api -X DELETE "repos/$R/releases/$id" && echo "deleted release $t"
             gh api -X DELETE "repos/$R/git/refs/tags/$t" && echo "deleted tag $t"
           done
           for b in $(gh api "repos/$R/branches?per_page=100" --jq '.[].name'); do
             [ "$b" != main ] && gh api -X DELETE "repos/$R/git/refs/heads/$b" && echo "deleted branch $b"
           done
-          for id in $(gh api "repos/$R/actions/runs?per_page=100" --paginate --jq ".workflow_runs[] | select(.id != ${{ github.run_id }} and .head_sha != \"$head\") | .id"); do
+          for id in $(gh api "repos/$R/actions/runs?per_page=100" --paginate --jq ".workflow_runs[] | select(.id != ${{ github.run_id }} and .head_sha != \"$head\" and .head_sha != \"$stable\") | .id"); do
             gh api -X DELETE "repos/$R/actions/runs/$id" && echo "deleted build $id"
           done
           true

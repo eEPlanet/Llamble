@@ -565,6 +565,9 @@ function setupAutoUpdate() {
     if (win && !win.isDestroyed()) win.webContents.send("update-ready", info.version);
   });
   const send = (ch, v) => win && !win.isDestroyed() && win.webContents.send(ch, v);
+  // nothing newer for apps: the server can be on a test build (the :edge image) that isn't
+  // released to apps yet; say so instead of "Updating…" forever
+  autoUpdater.on("update-not-available", (info) => send("update-status", { state: "none", version: (info && info.version) || "" }));
   autoUpdater.on("download-progress", (p) => send("update-status", { state: "downloading", percent: Math.round(p.percent || 0) }));
   autoUpdater.on("error", (e) => {
     console.warn("updater:", e && e.message);

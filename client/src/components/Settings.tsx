@@ -2983,6 +2983,9 @@ function ServerUpdate() {
           <li>
             If there's no Update button: <b>Apps → Discover Apps → ⋮ → Manage Container Images → Pull Image</b>, enter <code>ghcr.io/eeplanet/llamble</code> with tag <code>latest</code>, wait for it to finish, then <b>Stop</b> and <b>Start</b> the Llamble app.
           </li>
+          <li>
+            With docker compose (Linux, Unraid, Proxmox): <code>docker compose pull &amp;&amp; docker compose up -d</code> in Llamble's folder. On Unraid's Docker page, <b>Check for Updates</b> and then <b>Apply update</b>.
+          </li>
           <li>Your accounts, chats and settings stay. Everyone reconnects by themselves in a few seconds.</li>
         </ol>
       )}
