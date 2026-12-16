@@ -2,6 +2,8 @@
 
 Llamble has two channels.
 
+**During the beta, every build that passes is promoted to stable by itself**, so pushes reach everyone right away, as before. The last job of `build.yml` does it. To switch to promoting by hand (after the beta), set the repository variable `AUTO_PROMOTE` to `false` (GitHub → Settings → Secrets and variables → Actions → Variables). Everything below about test builds then applies.
+
 | | Test builds (edge) | Stable |
 |---|---|---|
 | Made by | every push to `main`, automatically (`build.yml`) | a person running **Promote to stable** (`promote.yml`) |

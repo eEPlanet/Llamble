@@ -5,8 +5,11 @@
 # Installed apps, the Android app, the website and the download links all follow
 # releases/latest, which skips pre-releases, and servers pull :latest, which this never moves.
 # So nobody gets a test build unless they opted in (the :edge image, or a download from the
-# pre-release). Actions -> "Promote to stable" (promote.yml, docs/RELEASES.md) makes a tested
-# build the latest release and points :latest and :stable at its image.
+# pre-release). Promoting (promote.yml, docs/RELEASES.md) makes a build the latest release and
+# points :latest and :stable at its image.
+# BETA: while the repository variable AUTO_PROMOTE isn't "false", the last job below promotes
+# every build whose jobs all passed, so it reaches everyone right away like before. Set
+# AUTO_PROMOTE=false (Settings -> Secrets and variables -> Actions -> Variables) to promote by hand.
 name: build
 on:
   push:
@@ -394,3 +397,15 @@ jobs:
         with:
           name: LlambleServer-Setup
           path: server-app/Output/LlambleServer-Setup.exe
+
+  # beta: every green build goes to everyone (turn off with the AUTO_PROMOTE=false variable)
+  promote:
+    needs: [server-image, windows-app, android-app, windows-server]
+    if: ${{ github.ref == 'refs/heads/main' && vars.AUTO_PROMOTE != 'false' }}
+    uses: ./.github/workflows/promote.yml
+    with:
+      version: 0.2.${{ github.run_number }}
+      from_build: true
+    permissions:
+      contents: write
+      packages: write

@@ -5,6 +5,8 @@
 #  - the server image ghcr.io/<owner>/llamble:<version> is also tagged :latest and :stable, so
 #    servers that pull :latest (the TrueNAS YAML, docker compose) get it on their next update
 # Nothing is rebuilt: what gets promoted is exactly what was tested. See docs/RELEASES.md.
+# During the beta every green build is promoted by itself (build.yml's last job); set the
+# repository variable AUTO_PROMOTE to false to make promoting a step people take by hand.
 name: Promote to stable
 on:
   workflow_dispatch:
@@ -15,6 +17,16 @@ on:
         default: ""
       allow_older:
         description: "Allow going BACK to an older version than today's stable (only to undo a bad release)"
+        type: boolean
+        default: false
+  # build.yml calls this right after a green build while the beta ships every build (see below)
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
+      from_build:
+        description: "Called from the build itself, after all its jobs passed"
         type: boolean
         default: false
 
@@ -63,6 +75,8 @@ jobs:
           echo "sha=$(gh api "repos/$R/commits/$tag" --jq .sha)" >> "$GITHUB_OUTPUT"
 
       - name: Check the build passed
+        # when the build calls this, its jobs already passed (and its run isn't finished yet)
+        if: ${{ !inputs.from_build }}
         env:
           SHA: ${{ steps.pick.outputs.sha }}
         run: |
