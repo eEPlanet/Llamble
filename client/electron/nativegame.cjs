@@ -138,6 +138,11 @@ function rtLine(f) {
 
 const ED25519_SPKI = Buffer.from("302a300506032b6570032100", "hex");
 
+/** Is `sigHex` a signature by one of the Store keys built into the app (storekey.cjs)? */
+function signedByStore(manifestBytes, sigHex) {
+  return require("./storekey.cjs").trustedKeys().some((k) => verifySignature(manifestBytes, sigHex, k));
+}
+
 /** Is `sigHex` the store's Ed25519 signature (key: 32 bytes, hex or base64) of `manifestBytes`? */
 function verifySignature(manifestBytes, sigHex, key) {
   try {
@@ -285,12 +290,10 @@ async function prepare(o) {
     if (!r.ok) throw new Error(`The server didn't send the game (${r.status})`);
     return Buffer.from(await r.arrayBuffer());
   };
-  const keyRes = await fetchImpl(server + "/api/games/store-key");
-  if (!keyRes.ok) throw new Error("The server didn't send the store's key");
-  const key = (await keyRes.json()).key;
   const manifestBytes = await get(o.base + "llamble-game.json");
   const sig = (await get(o.base + "llamble-game.sig")).toString("utf8");
-  if (!verifySignature(manifestBytes, sig, key)) throw new Error("The game isn't signed by the Llamble Store");
+  // checked with the Store key built into the app, never a key the server sends (storekey.cjs)
+  if (!signedByStore(manifestBytes, sig)) throw new Error("The game isn't signed by the Llamble Store");
   const m = JSON.parse(manifestBytes.toString("utf8"));
   if (m.id !== o.pkg || m.version !== o.version) throw new Error("The server sent a different game");
   const build = buildFiles(m, o.platform);
@@ -357,7 +360,7 @@ async function macExecutable(root) {
 }
 
 module.exports = {
-  platformKey, windowId, sessionArg, launchArgs, LineSplitter, parseBridgeLine, stdinLine, parseRtLine, rtLine, verifySignature,
+  platformKey, windowId, sessionArg, launchArgs, LineSplitter, parseBridgeLine, stdinLine, parseRtLine, rtLine, verifySignature, signedByStore,
   buildFiles, sha256File, verifyFiles, cacheDir, freshFor, dropExtras, prepare, pruneVersions, areaMessage, macExecutable,
 };
 

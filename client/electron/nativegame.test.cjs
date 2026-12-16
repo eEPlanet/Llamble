@@ -140,6 +140,7 @@ function server({ files, manifest, sign, key, tamper = {} }) {
 
 test("prepare: download, check, cache, and never keep what doesn't match", async () => {
   const k = storeKey();
+  process.env.LLAMBLE_TRUST_STORE_KEY = k.hex; // this test's own "Store"
   const m = pkg(FILES, BUILDS);
   const cacheRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ng-"));
   const s = await server({ files: FILES, manifest: m, sign: k.sign, key: k.hex });
@@ -194,6 +195,15 @@ test("prepare: download, check, cache, and never keep what doesn't match", async
     await assert.rejects(ng.prepare({ ...o, server: forged.url, base: forged.base }), /isn't signed/);
   } finally {
     forged.srv.close();
+  }
+  // H1: a server that signs with its own key and says that's the store's key isn't believed
+  const own = storeKey();
+  const liar = await server({ files: FILES, manifest: m, sign: own.sign, key: own.hex });
+  try {
+    await assert.rejects(ng.prepare({ ...o, server: liar.url, base: liar.base }), /isn't signed/);
+    assert.ok(!liar.hits.includes("/api/games/store-key"), "the app doesn't even ask the server for a key");
+  } finally {
+    liar.srv.close();
   }
   // a signed manifest for another version (or package) than the one asked for
   const other = await server({ files: FILES, manifest: { ...m, version: "2.0.0" }, sign: k.sign, key: k.hex });
@@ -284,6 +294,7 @@ test("binary real-time frames share the pipes as LLRT lines", () => {
 
 test("a game update starts a fresh copy: the same version signed again, and no old files left", async () => {
   const k = storeKey();
+  process.env.LLAMBLE_TRUST_STORE_KEY = k.hex;
   const m1 = { ...pkg(FILES, BUILDS), release: "r1" };
   const a = await server({ files: FILES, manifest: m1, sign: k.sign, key: k.hex });
   const cacheRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ng-"));
@@ -319,4 +330,10 @@ test("a game update starts a fresh copy: the same version signed again, and no o
   } finally {
     b.srv.close();
   }
+});
+
+test("the Store key is built into the app", () => {
+  const { STORE_KEYS } = require("./storekey.cjs");
+  assert.ok(STORE_KEYS.length >= 1);
+  for (const k of STORE_KEYS) assert.equal(Buffer.from(k, "base64").length, 32, "a 32-byte Ed25519 public key, base64");
 });

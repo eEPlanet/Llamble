@@ -49,6 +49,7 @@ test("candidates: LAN addresses first, then this PC", () => {
 test("the server build: only its own folder, checked against the signed manifest", async () => {
   const { privateKey, publicKey } = crypto.generateKeyPairSync("ed25519");
   const raw = publicKey.export({ format: "der", type: "spki" }).subarray(12);
+  process.env.LLAMBLE_TRUST_STORE_KEY = raw.toString("hex"); // this test's own "Store"
   const exe = Buffer.from("#!/bin/sh\necho hi\n");
   const pck = Buffer.from("data");
   const sha = (b) => crypto.createHash("sha256").update(b).digest("hex");
