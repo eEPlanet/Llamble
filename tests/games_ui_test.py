@@ -141,6 +141,12 @@ with sync_playwright() as p:
     pg.get_by_text("Who can get into this").wait_for()
     pg.locator(".modal").get_by_role("button", name="Cancel").click()
     assert call(M, {"op": "set_access", "access": "open", "reach": ["here"]})["ok"]
+    # the host fills an open seat with the computer from Llamble's own lobby page (it had no way
+    # to, so Start with just you was a one-player game), then takes it out again
+    pg.locator(".lobby-slot.open").get_by_role("button", name="+ Computer").click()
+    pg.locator(".lobby-slot.bot", has_text="Computer").wait_for()
+    pg.locator(".lobby-slot.bot").get_by_role("button", name="Remove").click()
+    pg.locator(".lobby-slot.open").get_by_role("button", name="+ Computer").wait_for()
     # sam joins and readies; Start from the lobby space
     call(S, {"op": "join", "id": lob["id"]}); call(S, {"op": "ready", "on": True})
     pg.locator(".lobby-slot", has_text="Sam · ready").wait_for()
@@ -297,6 +303,21 @@ with sync_playwright() as p:
     here("[data-channel='lobby']").wait_for()
     pg.screenshot(path="/tmp/shots/lobby-voice-list.png")
     hang.click()
+    # a phone: the lobby page has its own Join voice, then Mute / Silent / Hang up (the bar above
+    # your name is behind the menu there); the computer keeps its one hang up
+    assert not pg.locator(".lobby-voice-bar").count()
+    pg.set_viewport_size({"width": 390, "height": 844})
+    bar = pg.locator(".lobby-voice-bar")
+    bar.get_by_role("button", name="Join voice").wait_for()
+    pg.screenshot(path="/tmp/shots/lobby-phone-join-voice.png", full_page=True)
+    bar.get_by_role("button", name="Join voice").click()
+    pg.locator(".lobby-voice-bar.in").get_by_role("button", name="Hang up").wait_for()
+    pg.locator(".lobby-voice-bar.in").get_by_role("button", name="Silent").wait_for()
+    pg.screenshot(path="/tmp/shots/lobby-phone-on-voice.png", full_page=True)
+    pg.locator(".lobby-voice-bar.in").get_by_role("button", name="Hang up").click()
+    bar.get_by_role("button", name="Join voice").wait_for()
+    pg.set_viewport_size({"width": 1280, "height": 860})
+    pg.locator(".lobby-voices").wait_for()
     # the list of lobbies stays reachable from a lobby, and so does the way back
     pg.locator(".sidebar .channel[data-nav='lobbies']").click()
     pg.locator(".pick-lobby .in-lobby-bar").wait_for()

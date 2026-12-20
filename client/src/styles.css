@@ -2315,6 +2315,26 @@ label.perm-row select { width: auto; min-width: 180px; margin-top: 0; flex: 0 0 
   .new-lobby-note .btn { flex: 1; min-height: 46px; }
 }
 
+/* the lobby page's own voice controls (Join voice, or Mute / Silent / Hang up) and seats */
+.lobby-voice-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 12px; border-radius: 12px; background: rgba(255,255,255,.04); }
+.lobby-voice-bar .join-voice { display: inline-flex; align-items: center; gap: 8px; min-height: 48px; padding: 10px 22px; font-size: 16px; }
+.lobby-voice-bar.in .call-btn { width: 52px; height: 52px; flex: none; }
+.lobby-voice-where { min-width: 90px; text-align: left; background: none; border: 0; color: inherit; padding: 4px 0; cursor: pointer; }
+.lobby-voice-where .voice-room-name { font-size: 16px; font-weight: 600; }
+.lobby-voice-bar .pick-room { min-height: 48px; }
+.lobby-voice-where .voice-label { font-weight: 600; }
+.lobby-voice-where .voice-label.connected { color: var(--green, #23a55a); }
+.lobby-slot .add-bot { min-height: 36px; padding: 6px 14px; font-weight: 600; }
+.lobby-slot.bot { flex-wrap: nowrap; }
+.lobby-slot .bot-level { width: auto; flex: none; min-height: 36px; padding: 4px 8px; border-radius: 8px; }
+@media (max-width: 760px) {
+  .lobby-voice-bar .join-voice { flex: 1; justify-content: center; }
+  .lobby-voice-bar.in { justify-content: flex-end; }
+  .lobby-seats-phone { padding: 10px 12px; }
+  .lobby-slot { min-height: 48px; }
+  .lobby-slot .add-bot, .lobby-slot .bot-level { min-height: 42px; }
+}
+
 /* lobby voice as a list of rooms (like a server's voice rooms); one hang up, above your name */
 .lobby-side .voice-head { display: flex; align-items: center; }
 .lobby-side .voice-chan, .lobby-box .voice-chan { display: block; padding: 0; border-radius: 8px; background: none; }

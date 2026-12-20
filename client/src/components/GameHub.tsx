@@ -362,6 +362,13 @@ function PickLobby({ p, current }: { p: GamePackage; current?: Lobby | null }) {
     if (ask.length) setAsking(ask);
     else newLobby(p.id, g);
   };
+  // Quick match joins the oldest open lobby here with a free seat; with none it makes you a new
+  // lobby (the same as New lobby), so say so instead of it looking like a one-player game
+  const quickMatch = async () => {
+    const any = (places?.open.here ?? []).some((l) => l.game === g && l.state !== "playing" && l.slots_free > 0 && (l.can_join ?? l.privacy === "open"));
+    const r = await call(p.id, { op: "quick_match", game: g });
+    if (r.ok && !any) toast(gi?.bots?.fill ? "No open lobbies right now, so this one is new. Add computer players, or wait for people." : "No open lobbies right now, so this one is new. Others who Quick match land here.");
+  };
   const nFilters = (mine.maxRating !== "ao" ? 1 : 0) + (mine.genre ? 1 : 0) + (mine.mine ? 1 : 0) + (mine.notFull ? 1 : 0) + Object.keys(filters).length;
   return (
     <div className="pick-lobby">
@@ -401,7 +408,7 @@ function PickLobby({ p, current }: { p: GamePackage; current?: Lobby | null }) {
         <span className="grow" />
         {!solo && (
           <>
-            <button className="btn secondary small" disabled={!canPlay(p)} onClick={() => call(p.id, { op: "quick_match", game: g })} title="Join any open lobby with room, or start one">
+            <button className="btn secondary small" disabled={!canPlay(p)} onClick={quickMatch} title="Join someone's open lobby with a free seat. If there's none, you get a new lobby.">
               Quick match
             </button>
             <button className="btn secondary small" onClick={() => openGame(p.id, g)}>
@@ -698,7 +705,6 @@ function LobbySpace({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
   const host = lobby.host === lobby.you;
   const info = p.games.find((x) => x.id === lobby.game);
   const max = lobby.slots_max ?? info?.slots?.max ?? 2;
-  const names = info?.slots?.names ?? [];
   const send = (msg: Record<string, any>) => call(p.id, msg);
   const playing = lobby.state === "playing";
   const t = lobby.tournament ?? null;
@@ -709,8 +715,6 @@ function LobbySpace({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
   const filled = lobby.members.filter((m) => m.slot !== null).length;
   const canStart = host && !playing && !tOn && filled >= (info?.slots?.min ?? 2) && !notReady;
   const inQueue = !!me?.queue;
-  const openSeats = Array.from({ length: max }, (_, i) => i).filter((i) => !lobby.members.some((m) => m.slot === i)).length;
-  const firstOpen = Array.from({ length: max }, (_, i) => i).find((i) => !lobby.members.some((m) => m.slot === i)) ?? max;
   const nextMatch = t && t.next !== null ? t.matches[t.next] : null;
   const waitLabel = (m: (typeof lobby.members)[number]) => {
     if (tOn) {
@@ -725,7 +729,6 @@ function LobbySpace({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
   const inFrame = frame?.package === p.id;
   const openIt = () => (inFrame ? showFrame(true) : openGame(p.id, lobby.game, lobby.id));
   const show = (k: "lobby" | "people" | "chat" | "voice") => !phone || tab === k;
-  const playingCount = lobby.members.filter((m) => m.slot !== null).length;
   return (
     <div className={"lobby-space" + (phone ? " phone" : "")}>
       {seat && seat.state === "waiting" && <div className="lobby-note">All seats are in use. You're number {seat.position} in line.</div>}
@@ -756,7 +759,7 @@ function LobbySpace({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
           {(
             [
               ["lobby", "Lobby"],
-              ["people", `People · ${humans.length}`],
+              ["people", `People · ${lobby.members.filter((m) => !m.bot).length}`],
               ["chat", "Chat"],
               ["voice", "Voice"],
             ] as const
@@ -792,6 +795,12 @@ function LobbySpace({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
               )}
             </div>
             {t && <Bracket t={t} />}
+            {phone && !playing && !lobby.teams && (
+              <div className="lobby-box lobby-seats-phone">
+                <LobbySeats lobby={lobby} info={info} send={send} host={host} />
+              </div>
+            )}
+            {!(phone && !playing && !lobby.teams) && (
             <div className="lobby-feed">
               {playing && (me?.spectator || me?.slot === null) ? (
                 <WatchArea lobby={lobby} p={p} />
@@ -801,6 +810,9 @@ function LobbySpace({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
                 </div>
               )}
             </div>
+            )}
+            {/* a phone has no voice bar beside the page (the computer keeps its one hang up above your name) */}
+            {phone && <LobbyVoiceBar lobby={lobby} pickRoom={() => setTab("voice")} />}
             <div className="lobby-actions">
               <button className="btn green" onClick={openIt}>
                 {inFrame ? "Back to the game" : "Open the game"}
@@ -859,44 +871,7 @@ function LobbySpace({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
                 {lobby.teams ? (
                   <TeamBoxes lobby={lobby} send={send} host={host} playing={playing} levels={info?.bots?.levels} />
                 ) : (
-                  <div className="lobby-group">
-                    <div className="lobby-group-head">
-                      Playing · {playingCount} of {max}
-                    </div>
-                    <div className="lobby-slots">
-                      {Array.from({ length: max }, (_, i) => {
-                        const m = lobby.members.find((x) => x.slot === i);
-                        // open seats past the first one fold into one line, so twelve seats aren't twelve rows
-                        if (!m && i > firstOpen) return null;
-                        return (
-                          <div key={i} className={"lobby-slot" + (m ? "" : " open")}>
-                            {names[i] && <span className="slot-name">{names[i]}</span>}
-                            {m ? (
-                              <span className="grow">
-                                {m.name}
-                                {m.user === lobby.you ? " (you)" : ""}
-                                {m.user === lobby.host ? " · host" : ""}
-                                {!m.bot && !playing && m.user !== lobby.host ? (m.ready ? " · ready" : " · not ready") : ""}
-                                {m.away ? " · away" : ""}
-                              </span>
-                            ) : (
-                              <span className="grow muted">{openSeats > 1 && !names[i] ? `${openSeats} open seats` : "Open"}</span>
-                            )}
-                            {m && host && m.user !== lobby.you && !playing && (
-                              <button className="btn small secondary" onClick={() => send({ op: "kick", user: m.user })}>
-                                {m.bot ? "Remove" : "Kick"}
-                              </button>
-                            )}
-                            {m && !host && m.away && !m.bot && m.user !== lobby.you && (
-                              <button className="btn small secondary" onClick={() => send({ op: "vote_kick", user: m.user })}>
-                                Vote kick
-                              </button>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
+                  <LobbySeats lobby={lobby} info={info} send={send} host={host} />
                 )}
                 <Standings lobby={lobby} />
                 <div className="lobby-group">
@@ -955,6 +930,128 @@ function LobbySpace({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
       {sheet === "settings" && <SettingsSheet lobby={lobby} info={info} send={send} close={() => setSheet(null)} />}
       {sheet === "access" && <WhoCanJoinSheet lobby={lobby} close={() => setSheet(null)} />}
       {sheet === "keep" && <KeepSheet lobby={lobby} gameName={gameName(p.id, lobby.game)} close={() => setSheet(null)} />}
+    </div>
+  );
+}
+
+/** The seats: who plays, the open ones, and for the host "+ Computer" when the game has
+ *  computer players (Bran Dec 20: Llamble's own lobby page had no way to add them, so Start
+ *  with just you was a one-player game). On a phone this sits on the Lobby tab. */
+function LobbySeats({ lobby, info, send, host }: { lobby: Lobby; info?: GameInfo; send: (m: Record<string, any>) => void; host: boolean }) {
+  const max = lobby.slots_max ?? info?.slots?.max ?? 2;
+  const names = info?.slots?.names ?? [];
+  const playing = lobby.state === "playing";
+  const locked = playing || lobby.tournament?.state === "running";
+  const bots = info?.bots?.fill ? info.bots : null;
+  const levels = bots?.levels?.length ? bots.levels : [1];
+  const levelName = (lv: number) => bots?.level_names?.[lv - 1] ?? `Level ${lv}`;
+  // a new computer player starts in the middle (Medium of Easy / Medium / Hard)
+  const midLevel = levels[Math.floor((levels.length - 1) / 2)];
+  const playingCount = lobby.members.filter((m) => m.slot !== null).length;
+  const openSeats = Array.from({ length: max }, (_, i) => i).filter((i) => !lobby.members.some((m) => m.slot === i)).length;
+  const firstOpen = Array.from({ length: max }, (_, i) => i).find((i) => !lobby.members.some((m) => m.slot === i)) ?? max;
+  return (
+    <div className="lobby-group">
+      <div className="lobby-group-head">
+        Playing · {playingCount} of {max}
+      </div>
+      <div className="lobby-slots">
+        {Array.from({ length: max }, (_, i) => {
+          const m = lobby.members.find((x) => x.slot === i);
+          // open seats past the first one fold into one line, so twelve seats aren't twelve rows
+          if (!m && i > firstOpen) return null;
+          return (
+            <div key={i} className={"lobby-slot" + (m ? "" : " open") + (m?.bot ? " bot" : "")} data-slot={i}>
+              {names[i] && <span className="slot-name">{names[i]}</span>}
+              {m ? (
+                <span className="grow">
+                  {m.bot ? "Computer" : m.name}
+                  {m.user === lobby.you ? " (you)" : ""}
+                  {m.user === lobby.host ? " · host" : ""}
+                  {!m.bot && !playing && m.user !== lobby.host ? (m.ready ? " · ready" : " · not ready") : ""}
+                  {m.away ? " · away" : ""}
+                </span>
+              ) : (
+                <span className="grow muted">{openSeats > 1 && !names[i] ? `${openSeats} open seats` : "Open"}</span>
+              )}
+              {m?.bot && host && !locked && levels.length > 1 ? (
+                <select className="bot-level" aria-label="How good" value={m.level ?? midLevel} onChange={(e) => send({ op: "add_bot", slot: i, level: Number(e.target.value) })}>
+                  {levels.map((lv) => (
+                    <option key={lv} value={lv}>
+                      {levelName(lv)}
+                    </option>
+                  ))}
+                </select>
+              ) : m?.bot ? (
+                <span className="muted small">{levelName(m.level ?? midLevel)}</span>
+              ) : null}
+              {!m && host && !locked && bots && (
+                <button className="btn small add-bot" onClick={() => send({ op: "add_bot", slot: i, level: midLevel })}>
+                  + Computer
+                </button>
+              )}
+              {m && host && m.user !== lobby.you && !locked && (
+                <button className="btn small secondary" onClick={() => send({ op: "kick", user: m.user })}>
+                  {m.bot ? "Remove" : "Kick"}
+                </button>
+              )}
+              {m && !host && m.away && !m.bot && m.user !== lobby.you && (
+                <button className="btn small secondary" onClick={() => send({ op: "vote_kick", user: m.user })}>
+                  Vote kick
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/** Lobby voice on the lobby page itself, like a voice room's own page: Join voice when you're
+ *  not on it; Mute, Silent and Hang up when you are. Phones only: there the bar above your name
+ *  is behind the menu, and Bran (Dec 20) found no way to join or leave voice on the lobby page. */
+function LobbyVoiceBar({ lobby, pickRoom }: { lobby: Lobby; pickRoom: () => void }) {
+  const gv = useGameVoice();
+  const v = useVoice();
+  const me = lobby.members.find((m) => m.user === lobby.you);
+  if (!me) return null;
+  const wanted = gv.wanted === lobby.id;
+  const on = wanted && !!gv.joined && gv.route?.lobby === lobby.id;
+  const room = lobby.channels?.find((c) => c.id === me.channel)?.name ?? "Lobby";
+  // a voice room's voice and lobby voice are one at a time; joining here leaves the room
+  const inRoom = v.status !== "idle" && !wanted;
+  if (!wanted) {
+    return (
+      <div className="lobby-voice-bar">
+        <button className="btn green big join-voice" onClick={() => setGameVoiceWanted(lobby.id)}>
+          <Icon name="headset" size={20} /> Join voice
+        </button>
+        {(lobby.channels?.length ?? 0) > 0 && (
+          <button className="btn secondary pick-room" onClick={pickRoom}>
+            Other rooms ›
+          </button>
+        )}
+        {inRoom && <span className="muted small">Leaves the voice room you're in</span>}
+      </div>
+    );
+  }
+  return (
+    <div className="lobby-voice-bar in">
+      {/* which room you're in, like a voice room's page says its name; tap it to switch rooms */}
+      <button className="grow lobby-voice-where" onClick={pickRoom} title="Switch rooms">
+        <div className={"voice-label " + (on ? "connected" : "connecting")}>{on ? "On voice" : gv.error ? "Not connected" : "Connecting…"}</div>
+        <div className="voice-room-name ellipsis">{room} ›</div>
+      </button>
+      <button className={"call-btn" + (v.muted ? " off" : "")} onClick={toggleMute} title={v.muted ? "Mic off: tap to talk" : "Mute your mic"} aria-label={v.muted ? "Unmute" : "Mute"}>
+        <Icon name={v.muted ? "micOff" : "mic"} size={22} />
+      </button>
+      <button className={"call-btn" + (v.deafened ? " off" : "")} onClick={toggleDeafen} title={v.deafened ? "Silent is on: you hear nobody and nobody hears you" : "Silent: mic off and hear nobody"} aria-label="Silent">
+        <Icon name={v.deafened ? "headsetOff" : "headset"} size={22} />
+      </button>
+      <button className="call-btn hang" onClick={() => setGameVoiceWanted(null)} title="Hang up (you stay in the lobby)" aria-label="Hang up">
+        <Icon name="phoneOff" size={22} />
+      </button>
     </div>
   );
 }
