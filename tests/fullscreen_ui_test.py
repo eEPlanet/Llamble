@@ -107,9 +107,9 @@ with sync_playwright() as p:
     assert tile.get_by_role("button", name="Host").count() == 0, "the library launches; it isn't a lobby"
     tile.get_by_role("button", name="Open", exact=True).click()
     pg.get_by_text("No open lobbies right now").wait_for(timeout=8000)
-    pg.get_by_role("button", name="New lobby").click()
+    pg.get_by_role("button", name="Host a lobby").click()
     # the lobby page first (waiting and watching); the game opens with Open the game
-    pg.locator(".lobby-actions").get_by_role("button", name="Open the game").click()
+    pg.get_by_role("button", name="Open the game's own menu").click()
     pg.wait_for_selector(".game-frame iframe")
     fr = next(f for f in pg.frames if "/games/play/" in f.url)
     fr.wait_for_function("window.got && window.got.some(m => m.op === 'lobby')", timeout=6000, polling=200)

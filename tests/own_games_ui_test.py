@@ -1,7 +1,7 @@
 # Your own copies (Bran, Dec 21): a single-player game you own plays from the Llamble Store on
 # your device, never installed on this Llamble. With a linked Llamble account, Home → Games shows
 # it as a tile like any game (marked "Your copy", only to its owner); Open keeps its signed
-# description here (never its files) and shows its page with Play and Host a lobby. Play makes
+# description here (never its files) and shows its page with Launch game and Host a lobby (no Quick match: one player). Launch game makes
 # your private lobby and starts it, the frame loads the game from the store (tests/fake_store.py
 # stands in), the game gets a real start (slot 0, local) and its game_ended ends the match. The
 # game icon shows on the rail, and Lobby from the game shows the lobby page (not "Loading…").
@@ -70,15 +70,14 @@ def run(pg, name, first):
     page = pg.locator(".pick-lobby")
     page.wait_for()
     assert "Little Cat" in page.locator("h1").inner_text()
-    assert page.get_by_role("button", name="Play", exact=True).count() == 1
+    assert page.get_by_role("button", name="Launch game", exact=True).count() == 1
     # its lobby list loads like any game's (not "Couldn't get the lobbies")
     pg.wait_for_timeout(800)
     assert page.locator("text=Couldn't get the lobbies").count() == 0
-    if first:
-        assert page.get_by_role("button", name="Host a lobby").count() == 1
+    assert page.get_by_role("button", name="Host a lobby").count() == 1 and page.get_by_role("button", name="Quick match").count() == 0
     pg.wait_for_timeout(300)
     pg.screenshot(path=os.path.join(OUT, f"own-games-{name}-page.png"))
-    page.get_by_role("button", name="Play", exact=True).click()
+    page.get_by_role("button", name="Launch game", exact=True).click()
     fr = frame_ops(pg)
     st = fr.evaluate("window.__start")
     assert st["slot"] == 0 and st["local"] is True and st["slots"] == ["Wren"] and not str(st["session"]).startswith("own-"), st
@@ -100,7 +99,7 @@ def run(pg, name, first):
 with sync_playwright() as p:
     b = p.chromium.launch()
     run(b.new_context(viewport={"width": 1280, "height": 820}).new_page(), "desktop", True)
-    print("desktop: Open, the game's page, Play: a real lobby and start; Lobby shows its page; the game icon")
+    print("desktop: Open, the game's page, Launch game: a real lobby and start; Lobby shows its page; the game icon")
     # Host a lobby: leave first, then the lobby is made but nothing starts
     ok(requests.post(B + "/api/games/call", headers=H(W), json={"package": "studio.little-cat", "msg": {"op": "leave"}}))
     h = ok(requests.post(B + "/api/games/own/play", headers=H(W), json={"slug": "little-cat", "mode": "host"}))

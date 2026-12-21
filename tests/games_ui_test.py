@@ -115,9 +115,9 @@ with sync_playwright() as p:
     assert tile.get_by_role("button", name="Host").count() == 0, "the library launches; it isn't a lobby"
     tile.get_by_role("button", name="Open", exact=True).click()
     pg.get_by_text("No open lobbies right now").wait_for(timeout=8000)
-    pg.get_by_role("button", name="New lobby").click()
+    pg.get_by_role("button", name="Host a lobby").click()
     # the lobby page first (waiting and watching); the game opens with Open the game
-    pg.locator(".lobby-actions").get_by_role("button", name="Open the game").click()
+    pg.get_by_role("button", name="Open the game's own menu").click()
     pg.wait_for_selector(".game-frame iframe")
     fr = next(f for f in pg.frames if "/games/play/" in f.url)
     fr.wait_for_function("window.got && window.got.some(m => m.op === 'lobby')", timeout=6000, polling=200)
@@ -186,10 +186,10 @@ with sync_playwright() as p:
     # (Start opened the game for everyone playing, so it's in front already)
     pg.locator(".game-frame-bar button[title^='Close']").click()
     assert pg.locator(".game-frame").count() == 0
-    pg.locator(".lobby-actions").get_by_role("button", name="Open the game").wait_for()
+    pg.locator(".lobby-actions").get_by_role("button", name="Back to the game").wait_for()
     # Leave: out of the lobby
     pg.locator(".lobby-actions").get_by_role("button", name="Leave").click()
-    pg.get_by_role("button", name="New lobby").wait_for()
+    pg.get_by_role("button", name="Host a lobby").wait_for()
     # a new lobby is invited people only: sam (the host now) opens it to this Llamble
     assert call(S, {"op": "set_access", "access": "open", "reach": ["here"]})["ok"]
     # the hub's Open lobbies: the lobby (sam playing, kim watching) with its status and an open slot
@@ -224,9 +224,9 @@ with sync_playwright() as p:
     rrow = pg.locator(".game-tile", has_text="Race")
     rrow.wait_for(timeout=8000)
     rrow.get_by_role("button", name="Open", exact=True).click()
-    pg.get_by_role("button", name="New lobby").click()
+    pg.get_by_role("button", name="Host a lobby").click()
     # the lobby page first (waiting and watching); the game opens with Open the game
-    pg.locator(".lobby-actions").get_by_role("button", name="Open the game").click()
+    pg.get_by_role("button", name="Open the game's own menu").click()
     pg.wait_for_selector(".game-frame iframe")
     pg.wait_for_function("[...document.querySelectorAll('.game-frame iframe')].some(f => f.src.includes('/games/play/'))"); pg.wait_for_timeout(500)
     fr = next(f for f in pg.frames if "/games/play/" in f.url and f.url != "about:blank")
@@ -321,7 +321,7 @@ with sync_playwright() as p:
     # the list of lobbies stays reachable from a lobby, and so does the way back
     pg.locator(".sidebar .channel[data-nav='lobbies']").click()
     pg.locator(".pick-lobby .in-lobby-bar").wait_for()
-    assert not pg.locator(".pick-top").get_by_role("button", name="New lobby").count()
+    assert pg.locator(".pick-top").get_by_role("button", name="Launch game").count() == 1
     pg.screenshot(path="/tmp/shots/lobby-browse.png")
     pg.get_by_role("button", name="Back to my lobby").click()
     pg.locator(".lobby-space").wait_for()
@@ -387,7 +387,7 @@ with sync_playwright() as p:
     # the host stops it
     pg.locator(".lobby-actions").get_by_role("button", name="Stop the game").click()
     fr.wait_for_function("window.got.some(m => m.op === 'ended' && m.outcome.reason === 'stopped')", timeout=8000, polling=200)
-    pg.locator(".lobby-actions").get_by_role("button", name="Rematch").wait_for()
+    pg.locator(".lobby-actions").get_by_role("button", name="Play again").wait_for()
     pg.screenshot(path="/tmp/shots/games-race.png")
     for t in (S, M): rcall(t, {"op": "leave"})
 
@@ -442,7 +442,7 @@ with sync_playwright() as p:
     sheet.get_by_role("button", name="Done").click()
     pg.screenshot(path="/tmp/shots/games-room-host.png")
     pg.locator(".lobby-actions").get_by_role("button", name="Leave").click()
-    pg.get_by_role("button", name="New lobby").wait_for()
+    pg.get_by_role("button", name="Host a lobby").wait_for()
     voice_out(S); voice_out(M)
     # a DM call: sam starts a game and brings everyone: maya is asked (a strip) and joins
     dm = ok(requests.post(B + "/api/users/@me/channels", headers=H(S), json={"recipient_id": ok(requests.get(B + "/api/users/@me", headers=H(M)))["id"]}))["id"]
@@ -474,5 +474,27 @@ with sync_playwright() as p:
     assert "Ask them to join" in sheet.inner_text() and "Keep our call" not in sheet.inner_text(), "from the chat: no voice choices"
     sheet.get_by_role("button", name="Cancel").click()
     for t in (S, M): call(t, {"op": "leave"}); voice_out(t)
+    # the game page, every game the same (Bran, Dec 21): Quick match, Host a lobby, Launch game.
+    # Quick match only joins (nothing open: it says so, no lobby made); Launch game puts you
+    # straight in: a private lobby, the computer in the other seat, started.
+    pg.goto(B + "/"); pg.wait_for_timeout(1200)
+    pg.eval_on_selector(".sidebar .channel:has-text('Games')", "e => e.click()")
+    pg.locator(".game-tile", has_text="Tic-tac-toe").get_by_role("button", name="Open", exact=True).click()
+    top = pg.locator(".pick-top")
+    top.wait_for()
+    assert top.locator(".pick-launch .btn").all_inner_texts() == ["Quick match", "Host a lobby", "Launch game"], top.locator(".pick-launch .btn").all_inner_texts()
+    pg.screenshot(path="/tmp/shots/games-launch-buttons.png")
+    top.get_by_role("button", name="Quick match").click()
+    pg.get_by_text("No open lobbies or games to join right now").first.wait_for(timeout=8000)
+    assert not ok(requests.get(B + "/api/games", headers=H(M)))["my_lobby"], "quick match made no lobby"
+    top.get_by_role("button", name="Launch game").click()
+    pg.wait_for_selector(".game-frame iframe", timeout=10000)
+    lob = ok(requests.get(B + "/api/games", headers=H(M)))["my_lobby"]
+    assert lob["state"] == "playing", lob
+    full = ok(requests.get(f"{B}/api/games/lobbies/{lob['id']}", headers=H(M)))
+    assert len(full["members"]) == 2 and any(x.get("bot") for x in full["members"]), full["members"]
+    print("game page: Quick match only joins; Launch game starts it with the computer")
+    pg.screenshot(path="/tmp/shots/games-launched.png")
+    call(M, {"op": "leave"})
 store.shutdown()
 print("games ui ok")

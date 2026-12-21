@@ -9,7 +9,7 @@ import { can, useStore } from "../store";
 import { P, type Channel } from "../types";
 import { openModal, toast } from "../ui";
 import {
-  enterSpace, loadPlaces, newLobby, playSolo, soloGame, loadOwnGames, playOwnSlug, type OwnGame, type GameOption, type LobbyAccess, type LobbyChannel, type Places, type Reach,
+  enterSpace, loadPlaces, newLobby, playSolo, soloGame, launchGame, loadOwnGames, playOwnSlug, type OwnGame, type GameOption, type LobbyAccess, type LobbyChannel, type Places, type Reach,
   askToJoin, call, canPlay, checkGameUpdates, closeGame, okGameRating, updateGame, gameName, hostLobby, hubPackage, joinLobby, leaveLobby, lobbiesFrom, lobbyFilters, loadGames, myCall, openGame, openGameHub, openLauncher, passesFilters, pkg, RATINGS, ratingName, setLobbyFilters, reportGameArea, setFrameWindow, setGameFullscreen,
   showFrame, shownHubs, startFromSheet, backToLlamble, setGamePanel, useFullNote, startLobby, useGames, type GameInfo, type GamePackage, type GameStatus, type JoinRule, type Lobby, type LobbyListing, type LobbyMember, type LobbyOrigin, type Tournament,
 } from "../gamehub";
@@ -398,13 +398,9 @@ function PickLobby({ p, current }: { p: GamePackage; current?: Lobby | null }) {
     if (ask.length) setAsking(ask);
     else newLobby(p.id, g);
   };
-  // Quick match joins the oldest open lobby here with a free seat; with none it makes you a new
-  // lobby (the same as New lobby), so say so instead of it looking like a one-player game
-  const quickMatch = async () => {
-    const any = (places?.open.here ?? []).some((l) => l.game === g && l.state !== "playing" && l.slots_free > 0 && (l.can_join ?? l.privacy === "open"));
-    const r = await call(p.id, { op: "quick_match", game: g });
-    if (r.ok && !any) toast(gi?.bots?.fill ? "No open lobbies right now, so this one is new. Add computer players, or wait for people." : "No open lobbies right now, so this one is new. Others who Quick match land here.");
-  };
+  // Quick match only joins: an open lobby here with a free seat, or a running match that lets
+  // people join in. With none, the server says so (Host a lobby makes one).
+  const quickMatch = () => call(p.id, { op: "quick_match", game: g });
   const nFilters = (mine.maxRating !== "ao" ? 1 : 0) + (mine.genre ? 1 : 0) + (mine.mine ? 1 : 0) + (mine.notFull ? 1 : 0) + Object.keys(filters).length;
   return (
     <div className="pick-lobby">
@@ -423,51 +419,41 @@ function PickLobby({ p, current }: { p: GamePackage; current?: Lobby | null }) {
         {p.store?.cover ? <img className="pick-icon" src={p.store.cover} alt="" /> : <div className="pick-icon"><Icon name="gamepad" size={28} /></div>}
         <div className="grow">
           <h1>{p.store?.title || p.name}</h1>
-          <div className="muted">{solo ? "Play just you, or host a lobby to invite people to chat and watch." : "Pick a lobby, or start one. Nothing runs until someone presses Start."}</div>
-        </div>
-        {solo ? (
-          <div className="row gap">
-            {!current && (
-              <button
-                className="btn secondary big"
-                disabled={!canPlay(p)}
-                onClick={() => (p.own ? playOwnSlug(p.own, g, "host") : startNew())}
-                title="Make a lobby first: invite people to chat, talk and watch, then press Start"
-              >
-                Host a lobby
-              </button>
-            )}
-            <button
-              className="btn primary big"
-              disabled={!canPlay(p)}
-              onClick={() => (p.own && !(current && current.package === p.id) ? playOwnSlug(p.own, g, "play") : playSolo(p.id, g))}
-              title="Just you: it starts now"
-            >
-              Play
-            </button>
+          <div className="muted">
+            {solo
+              ? "Launch game puts you straight in. Host a lobby to invite people to chat and watch."
+              : "Launch game puts you straight in. Host a lobby to pick who plays. Quick match joins one that's open."}
           </div>
-        ) : (
-          !current && (
-            <button className="btn primary big" disabled={!canPlay(p)} onClick={startNew}>
-              New lobby
+        </div>
+        {/* every game the same buttons in the same order (Bran, Dec 21) */}
+        <div className="row gap wrap pick-launch">
+          {!solo && (
+            <button className="btn secondary big" disabled={!canPlay(p)} onClick={quickMatch} title="Join an open lobby with a free seat, or a game already running that lets people join in">
+              Quick match
             </button>
-          )
-        )}
+          )}
+          <button
+            className="btn secondary big"
+            disabled={!canPlay(p)}
+            onClick={() => (p.own ? playOwnSlug(p.own, g, "host") : startNew())}
+            title={solo ? "Make a lobby first: invite people to chat, talk and watch, then press Start" : "Make a lobby and pick who plays, then press Start"}
+          >
+            Host a lobby
+          </button>
+          <button className="btn primary big" disabled={!canPlay(p)} onClick={() => launchGame(p, g)} title="Straight into the game">
+            Launch game
+          </button>
+        </div>
       </div>
       <div className="pick-sub">
         {p.games.length > 1 && (
           <Seg value={g} onChange={setGame} options={p.games.map((x) => [x.id, x.name] as [string, string])} />
         )}
         <span className="grow" />
-        {!solo && (
-          <>
-            <button className="btn secondary small" disabled={!canPlay(p)} onClick={quickMatch} title="Join someone's open lobby with a free seat. If there's none, you get a new lobby.">
-              Quick match
-            </button>
-            <button className="btn secondary small" onClick={() => openGame(p.id, g)}>
-              Open the game
-            </button>
-          </>
+        {!solo && !p.own && (
+          <button className="link-btn small" onClick={() => openGame(p.id, g)} title="The game's own menu, without a lobby here">
+            Open the game's own menu
+          </button>
         )}
       </div>
       <div className="muted small">
@@ -609,7 +595,7 @@ function AskEachTime({ game, options, close, go }: { game: GameInfo; options: Ga
   return (
     <div className="modal-backdrop game-modal" onMouseDown={(e) => e.target === e.currentTarget && close()}>
       <div className="modal ask-each-time">
-        <h2>New {game.name} lobby</h2>
+        <h2>Host a {game.name} lobby</h2>
         {options.map((o) => (
           <OptionControl key={o.key} o={o} value={v[o.key]} set={(x) => setV({ ...v, [o.key]: x })} />
         ))}
@@ -618,7 +604,7 @@ function AskEachTime({ game, options, close, go }: { game: GameInfo; options: Ga
             Cancel
           </button>
           <button className="btn" onClick={() => go(v)}>
-            New lobby
+            Host a lobby
           </button>
         </div>
       </div>
@@ -780,6 +766,7 @@ function LobbySpace({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
     return "watching";
   };
   const inFrame = frame?.package === p.id;
+  const solo = soloGame(info);
   const openIt = () => (inFrame ? showFrame(true) : openGame(p.id, lobby.game, lobby.id));
   const show = (k: "lobby" | "people" | "chat" | "voice") => !phone || tab === k;
   return (
@@ -866,26 +853,40 @@ function LobbySpace({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
             )}
             {/* a phone has no voice bar beside the page (the computer keeps its one hang up above your name) */}
             {phone && <LobbyVoiceBar lobby={lobby} pickRoom={() => setTab("voice")} />}
+            {/* one green button, always first: the next step (Bran, Dec 21) */}
             <div className="lobby-actions">
-              <button className="btn green" onClick={openIt}>
-                {inFrame ? "Back to the game" : "Open the game"}
-              </button>
-              {host && !tOn && (
-                <button className="btn primary" disabled={!canStart} onClick={() => send({ op: lobby.state === "ended" ? "rematch" : "start" })} title={notReady ? "Waiting for everyone to be ready" : ""}>
-                  {lobby.state === "ended" ? "Rematch" : "Start"}
+              {playing ? (
+                <button className="btn primary" onClick={openIt}>
+                  {inFrame || (me?.slot !== null && me?.slot !== undefined) ? "Back to the game" : "Watch the game"}
                 </button>
-              )}
-              {!host && me && me.slot !== null && !playing && !tOn && (
+              ) : host && !tOn ? (
+                <button className="btn primary" disabled={!canStart} onClick={() => send({ op: lobby.state === "ended" ? "rematch" : "start" })} title={notReady ? "Waiting for everyone to be ready" : ""}>
+                  {lobby.state === "ended" ? "Play again" : "Start"}
+                </button>
+              ) : !host && me && me.slot !== null && !tOn ? (
                 <button className="btn primary" onClick={() => send({ op: "ready", on: !me.ready })}>
                   {me.ready ? "Not ready" : "Ready"}
                 </button>
+              ) : null}
+              {!playing && inFrame && (
+                <button className="btn secondary" onClick={openIt}>
+                  Back to the game
+                </button>
               )}
-              {me && me.slot === null && !inQueue && !tOn && (
+              {!playing && !inFrame && lobby.options_in === "game" && (
+                <button className="btn secondary" onClick={openIt}>
+                  Open the game's own menu
+                </button>
+              )}
+              <button className="btn secondary" onClick={() => useGames.setState({ inviting: true })}>
+                Invite
+              </button>
+              {!solo && me && me.slot === null && !inQueue && !tOn && (
                 <button className="btn secondary" onClick={() => send({ op: "queue_join" })}>
                   Join the queue
                 </button>
               )}
-              {me && (inQueue || (me.slot !== null && !playing && !tOn)) && (
+              {!solo && me && (inQueue || (me.slot !== null && !playing && !tOn)) && (
                 <button className="btn secondary" onClick={() => send({ op: "queue_leave" })}>
                   Just watch
                 </button>
@@ -895,9 +896,6 @@ function LobbySpace({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
                   Stop the game
                 </button>
               )}
-              <button className="btn secondary" onClick={() => useGames.setState({ inviting: true })}>
-                Invite
-              </button>
               <span className="grow" />
               <button className="btn secondary" onClick={() => leaveLobby()}>
                 Leave
@@ -905,8 +903,15 @@ function LobbySpace({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
             </div>
             <div className="muted small program-state" data-program={lobby.program ?? "not_running"}>
               {lobby.options_in === "game"
-                ? "This game is set up in its own lobby: Open the game."
-                : "This page is the waiting and watching area. The game's own lobby opens with Open the game."}{" "}
+                ? "This game is set up in its own menu: Open the game's own menu."
+                : solo
+                  ? "Start opens the game. Anyone you invite can chat and watch here."
+                  : "This page is the waiting and watching area."}{" "}
+              {!solo && !playing && !inFrame && lobby.options_in !== "game" && (
+                <button className="link-btn small" onClick={openIt}>
+                  Open the game's own menu
+                </button>
+              )}{" "}
               Status: {programText(lobby)}
             </div>
             {(lobby as any).hosting?.by === "player" && (
@@ -3013,8 +3018,8 @@ export function PlayGameButton({ channelId }: { channelId: string }) {
                     startLobby(p.id, g.id, "call", "open");
                     return;
                   }
-                  const r = await hostLobby(p.id, g.id, channelId);
-                  if (r.ok) openGame(p.id, g.id, useGames.getState().lobby?.id);
+                  // the same as Host a lobby anywhere: the lobby page, then Start
+                  await hostLobby(p.id, g.id, channelId);
                 }}
               >
                 {g.name}

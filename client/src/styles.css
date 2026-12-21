@@ -2355,3 +2355,12 @@ label.perm-row select { width: auto; min-width: 180px; margin-top: 0; flex: 0 0 
 .in-lobby-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 14px; border-radius: 12px; background: var(--bg-1); border: 1px solid color-mix(in srgb, var(--brand) 45%, transparent); }
 .library-sub{font-size:15px;font-weight:700;margin:14px 0 2px}
 .own-games{margin-bottom:18px}
+
+/* the game page's launch buttons: the same three in the same order for every game */
+.pick-launch { justify-content: flex-end; }
+.link-btn { background: none; border: 0; padding: 0; color: var(--link, #8fb6ff); text-decoration: underline; cursor: pointer; font: inherit; }
+.link-btn.small { font-size: 13px; }
+@media (max-width: 700px) {
+  .pick-launch { width: 100%; }
+  .pick-launch .btn { flex: 1 1 0; min-width: 0; padding-left: 8px; padding-right: 8px; }
+}

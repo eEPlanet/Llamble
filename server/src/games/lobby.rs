@@ -3588,7 +3588,8 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
                 let found = g
                     .lobbies
                     .values()
-                    .filter(|l| l.package == package && l.game == game && l.state != "playing" && l.join == "open" && l.reach.iter().any(|r| r == "here") && !l.hidden && l.free_slot(max).is_some())
+                    // an open lobby with a free seat, or a match already running that lets people join in
+                    .filter(|l| l.package == package && l.game == game && (l.state != "playing" || l.late_join()) && l.join == "open" && l.reach.iter().any(|r| r == "here") && !l.hidden && l.free_slot(max).is_some())
                     .min_by_key(|l| l.members.first().map(|x| x.joined).unwrap_or(0))
                     .map(|l| l.id.clone());
                 if let Some(id) = found {
@@ -3598,6 +3599,8 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
                     }
                     return Ok(());
                 }
+                // Quick match only joins what's there (Bran, Dec 21): Host a lobby makes one
+                return Err(err("none_open", "No open lobbies or games to join right now. Host a lobby, or try again."));
             }
             remove_member(state, &mut g, uid, None).await;
             let Some(seat) = acquire(state, &mut g, package, &m, uid, None).await else {

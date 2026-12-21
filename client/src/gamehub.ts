@@ -1137,7 +1137,41 @@ export async function playSolo(packageId: string, game: string) {
   if (!r.ok) openGameHub(packageId);
 }
 
-/** New lobby (from a game's page): just you, invited people only, until you invite people or
+/** Launch game (the game's page, every game the same): straight into the game. One player: your
+ *  private lobby, started. More players: your private lobby with computer players in the seats
+ *  the game needs (where it has them), started. A game that can't start without people shows
+ *  its lobby page and says so. Already in this game's lobby: back to it. */
+export async function launchGame(p: GamePackage, game: string) {
+  const gi = p.games.find((x) => x.id === game);
+  if (soloGame(gi)) return p.own ? playOwnSlug(p.own, game, "play") : playSolo(p.id, game);
+  const l = useGames.getState().lobby;
+  if (l && l.package === p.id) {
+    if (l.state === "playing") return openGame(p.id, l.game, l.id);
+    openGameHub(p.id);
+    return;
+  }
+  if (p.own) await playOwnSlug(p.own, game, "page");
+  const h = await call(p.id, { op: "host", game, access: "invited" });
+  if (!h.ok) return;
+  const need = Math.max(gi?.slots?.min ?? 2, 2);
+  const levels = gi?.bots?.levels?.length ? gi.bots.levels : [1];
+  const mid = levels[Math.floor((levels.length - 1) / 2)];
+  if (gi?.bots?.fill) {
+    for (let i = 1; i < need; i++) {
+      const r = await call(p.id, { op: "add_bot", slot: i, level: mid });
+      if (!r.ok) break;
+    }
+  } else {
+    openGameHub(p.id);
+    toast(`${gi?.name ?? "This game"} needs ${need} players and has no computer players. Invite people, then press Start.`);
+    return;
+  }
+  const r = await call(p.id, { op: "start" });
+  // it couldn't start (the reason was shown): the lobby page says what's missing
+  if (!r.ok) openGameHub(p.id);
+}
+
+/** Host a lobby (from a game's page): just you, invited people only, until you invite people or
  *  open it. Nothing runs until someone presses Start. */
 export async function newLobby(packageId: string, game: string, options?: Record<string, any>) {
   return hostLobby(packageId, game, undefined, { access: "invited", ...(options && Object.keys(options).length ? { options } : {}) });

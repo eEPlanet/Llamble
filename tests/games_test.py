@@ -649,9 +649,8 @@ while not any(e["t"] == "GAME_ASK" for e in ex.ev) and time.time() < end: time.s
 assert next(e["d"] for e in ex.ev if e["t"] == "GAME_ASK")["kind"] == "let_in"
 assert call(X, {"op": "join", "id": L3["id"]})["ok"], "let in: invited"
 call(X, {"op": "leave"})
-ex.ev.clear(); call(X, {"op": "quick_match", "game": "ttt"})
-assert ex.wait(lambda m: m["op"] == "lobby" and m["lobby"]["members"], "x's own lobby")["lobby"]["id"] != L3["id"], "quick match only finds open lobbies"
-call(X, {"op": "leave"})
+# quick match only joins open lobbies, and never makes one (Host a lobby does)
+assert call(X, {"op": "quick_match", "game": "ttt"})["code"] == "none_open", "quick match only finds open lobbies"
 assert lst(X, ex)[L3["id"]]["can_join"], "invited: listed, and may join"
 assert [l["id"] for l in ok(requests.get(B + "/api/games/lobbies", headers=H(X)))["lobbies"]] == [L3["id"]]
 assert lst(W, ew)[L3["id"]], "the host sees their own"
