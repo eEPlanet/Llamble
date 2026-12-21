@@ -1,10 +1,11 @@
 # Your own copies (Bran, Dec 21): a single-player game you own plays from the Llamble Store on
-# your device, never installed on this Llamble. With a linked Llamble account, Home → Games
-# shows "Your games" (only to its owner), Play asks this Llamble for the store's link made for
-# you, the game frame loads it from the store (tests/fake_store.py stands in), the game gets
-# Llamble's start for just you (slot 0, local) with no lobby, and its game_ended is answered
-# with ended. Nothing goes in this Llamble's games. Another member without the game sees no
-# "Your games". Then the same on a phone-sized window, with a picture of each.
+# your device, never installed on this Llamble. With a linked Llamble account, Home → Games shows
+# it as a tile like any game (marked "Your copy", only to its owner); Open keeps its signed
+# description here (never its files) and shows its page with Play and Host a lobby. Play makes
+# your private lobby and starts it, the frame loads the game from the store (tests/fake_store.py
+# stands in), the game gets a real start (slot 0, local) and its game_ended ends the match. The
+# game icon shows on the rail, and Lobby from the game shows the lobby page (not "Loading…").
+# Host a lobby makes the lobby without starting. Then the same on a phone, with pictures.
 import json, os, sys, requests
 from playwright.sync_api import sync_playwright
 import fake_store
@@ -41,47 +42,82 @@ link_account(X, "xena@example.com")
 own = ok(requests.get(B + "/api/games/own", headers=H(W)))
 assert own["linked"] and [i["slug"] for i in own["items"]] == ["little-cat"], own
 assert ok(requests.get(B + "/api/games/own", headers=H(X)))["items"] == []
-r = ok(requests.post(B + "/api/games/own/play", headers=H(W), json={"slug": "little-cat"}))
-assert r["url"].startswith("http://127.0.0.1:8188/own/tkt-") and r["url"].endswith("/client/web/index.html"), r
 assert requests.post(B + "/api/games/own/play", headers=H(X), json={"slug": "little-cat"}).status_code == 400
-print("api: your own games come from the store with your linked account; only yours; Play gets the store's link")
+print("api: your own games come from the store with your linked account; only yours")
 
-def run(pg, name):
+def frame_ops(pg):
+    for _ in range(100):
+        fr = next((f for f in pg.frames if "/own/" in f.url), None)
+        ops = json.loads(fr.title()) if fr and fr.title().startswith("[") else []
+        if "start" in ops and "ended" in ops[ops.index("start"):]:
+            return fr
+        pg.wait_for_timeout(100)
+    raise AssertionError("the game got no start and ended: " + str(fr and fr.title()))
+
+def run(pg, name, first):
     pg.goto(B + "/"); pg.evaluate(f"localStorage.setItem('llamble.token', '{W}')"); pg.goto(B + "/"); pg.wait_for_timeout(1500)
     # (a phone's sidebar is a slide-out: the same row, tapped)
     pg.eval_on_selector(".sidebar .channel:has-text('Games')", "e => e.click()")
-    pg.wait_for_selector(".own-game")
-    assert pg.locator(".library-sub", has_text="Your games").count() == 1
+    tile = pg.locator(".game-tile", has_text="Little Cat")
+    tile.wait_for()
+    # one tile, in the same grid as the games here, with Open like every game
+    assert tile.count() == 1 and pg.locator(".apps-grid .game-tile", has_text="Little Cat").count() == 1
+    assert tile.get_by_role("button", name="Open", exact=True).count() == 1 and tile.get_by_role("button", name="Play", exact=True).count() == 0
+    assert "Your copy" in tile.inner_text()
     pg.wait_for_timeout(300)
     pg.screenshot(path=os.path.join(OUT, f"own-games-{name}.png"))
-    pg.locator(".own-game").get_by_role("button", name="Play", exact=True).click()
-    pg.wait_for_selector("iframe[title=Game]")
-    fr = None
-    for _ in range(100):
-        fr = next((f for f in pg.frames if "/own/" in f.url), None)
-        if fr and fr.title().endswith('"start","ended"]'):
-            break
-        pg.wait_for_timeout(100)
-    # (Llamble's voice state comes first, as for every game)
-    assert fr and fr.title().endswith('"start","ended"]'), (fr and fr.title())
+    tile.get_by_role("button", name="Open", exact=True).click()
+    page = pg.locator(".pick-lobby")
+    page.wait_for()
+    assert "Little Cat" in page.locator("h1").inner_text()
+    assert page.get_by_role("button", name="Play", exact=True).count() == 1
+    # its lobby list loads like any game's (not "Couldn't get the lobbies")
+    pg.wait_for_timeout(800)
+    assert page.locator("text=Couldn't get the lobbies").count() == 0
+    if first:
+        assert page.get_by_role("button", name="Host a lobby").count() == 1
+    pg.wait_for_timeout(300)
+    pg.screenshot(path=os.path.join(OUT, f"own-games-{name}-page.png"))
+    page.get_by_role("button", name="Play", exact=True).click()
+    fr = frame_ops(pg)
     st = fr.evaluate("window.__start")
-    assert st["slot"] == 0 and st["local"] is True and st["own"] is True and st["slots"] == ["Wren"] and st["session"].startswith("own-"), st
+    assert st["slot"] == 0 and st["local"] is True and st["slots"] == ["Wren"] and not str(st["session"]).startswith("own-"), st
     ctx = json.loads(fr.evaluate("window.__ctx"))
-    assert ctx["game"] == "cat" and ctx["own"] == 1, ctx
+    assert ctx["game"] == "cat" and ctx.get("lobby"), ctx
+    lob = ok(requests.get(B + "/api/games", headers=H(W)))["my_lobby"]
+    assert lob and lob["package"] == "studio.little-cat" and lob["id"] == ctx["lobby"], lob
     pg.wait_for_timeout(300)
     pg.screenshot(path=os.path.join(OUT, f"own-games-{name}-playing.png"))
+    # back to Llamble: the lobby page, and the game icon on the rail
+    pg.locator(".game-frame-bar").get_by_role("button", name="Lobby", exact=True).click()
+    pg.wait_for_selector(".games-page.in-lobby")
+    assert pg.locator(".games-page", has_text="Loading…").count() == 0
+    if name == "desktop":
+        assert pg.locator(".game-hub-btn").count() == 1
+    pg.wait_for_timeout(300)
+    pg.screenshot(path=os.path.join(OUT, f"own-games-{name}-lobby.png"))
 
 with sync_playwright() as p:
     b = p.chromium.launch()
-    run(b.new_context(viewport={"width": 1280, "height": 820}).new_page(), "desktop")
-    run(b.new_context(viewport={"width": 412, "height": 900}, is_mobile=True, has_touch=True).new_page(), "phone")
+    run(b.new_context(viewport={"width": 1280, "height": 820}).new_page(), "desktop", True)
+    print("desktop: Open, the game's page, Play: a real lobby and start; Lobby shows its page; the game icon")
+    # Host a lobby: leave first, then the lobby is made but nothing starts
+    ok(requests.post(B + "/api/games/call", headers=H(W), json={"package": "studio.little-cat", "msg": {"op": "leave"}}))
+    h = ok(requests.post(B + "/api/games/own/play", headers=H(W), json={"slug": "little-cat", "mode": "host"}))
+    lob = ok(requests.get(B + "/api/games", headers=H(W)))["my_lobby"]
+    assert lob["id"] == h["lobby"] and lob["state"] != "playing", lob
+    ok(requests.post(B + "/api/games/call", headers=H(W), json={"package": "studio.little-cat", "msg": {"op": "leave"}}))
+    print("host: a lobby to invite people into, not started")
+    run(b.new_context(viewport={"width": 412, "height": 900}, is_mobile=True, has_touch=True).new_page(), "phone", False)
+    print("phone: the same")
     # someone without it: no "Your games"
     pg = b.new_context(viewport={"width": 1280, "height": 820}).new_page()
     pg.goto(B + "/"); pg.evaluate(f"localStorage.setItem('llamble.token', '{X}')"); pg.goto(B + "/"); pg.wait_for_timeout(1500)
     pg.locator(".sidebar .channel", has_text="Games").first.click(); pg.wait_for_timeout(1200)
     assert pg.locator(".own-game").count() == 0
     b.close()
-# nothing was installed on this Llamble
-pk = ok(requests.get(B + "/api/games", headers=H(A)))["packages"]
-assert not any(x["id"] == "studio.little-cat" for x in pk), pk
+# nothing was installed on this Llamble: others don't see it, and no files are here
+for t in (A, X):
+    pk = ok(requests.get(B + "/api/games", headers=H(t)))["packages"]
+    assert not any(x["id"] == "studio.little-cat" for x in pk), pk
 print("PASS own_games_ui")

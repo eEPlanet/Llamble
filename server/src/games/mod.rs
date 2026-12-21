@@ -55,6 +55,17 @@ CREATE TABLE IF NOT EXISTS game_packages (
     installed_by TEXT,
     PRIMARY KEY (id, version)
 );
+-- someone's own copy of a single-player game (played from the store on their device): only its
+-- store-signed manifest is kept here, so their private lobby knows the game. Never its files.
+CREATE TABLE IF NOT EXISTS game_own (
+    user_id TEXT NOT NULL,
+    package TEXT NOT NULL,
+    version TEXT NOT NULL,
+    slug TEXT NOT NULL,
+    manifest TEXT NOT NULL,
+    seen_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, package)
+);
 CREATE TABLE IF NOT EXISTS game_licenses (
     id TEXT PRIMARY KEY,           -- the store's license id
     package_id TEXT NOT NULL,
@@ -130,6 +141,11 @@ pub async fn manifest_of(state: &Shared, id: &str, version: &str) -> Option<Valu
         return Some(m.clone());
     }
     let raw: Option<String> = sqlx::query_scalar("SELECT manifest FROM game_packages WHERE id = ? AND version = ?").bind(id).bind(version).fetch_optional(&state.db).await.ok().flatten();
+    // someone's own copy (not installed here): its signed manifest only
+    let raw = match raw {
+        Some(r) => Some(r),
+        None => sqlx::query_scalar("SELECT manifest FROM game_own WHERE package = ? AND version = ? ORDER BY seen_at DESC LIMIT 1").bind(id).bind(version).fetch_optional(&state.db).await.ok().flatten(),
+    };
     let mut m: Value = serde_json::from_str(&raw?).ok()?;
     // game add-ons bring whole games into their base: they're listed with the base's own,
     // marked with the add-on they come from (a lobby for one turns that add-on on)
@@ -172,6 +188,23 @@ pub async fn build_tag(state: &Shared, id: &str) -> String {
 }
 
 /// The version people start new lobbies with.
+/// The version a person plays: installed here, else their own copy (or, to watch or join someone's
+/// lobby for it, the copy someone here played last).
+pub async fn active_for(state: &Shared, id: &str, uid: &str) -> Option<(String, Value)> {
+    if let Some(x) = active(state, id).await {
+        return Some(x);
+    }
+    let v: Option<String> = sqlx::query_scalar("SELECT version FROM game_own WHERE package = ? ORDER BY (user_id = ?) DESC, seen_at DESC LIMIT 1").bind(id).bind(uid).fetch_optional(&state.db).await.ok().flatten();
+    let v = v?;
+    let m = manifest_of(state, id, &v).await?;
+    Some((v, m))
+}
+
+/// This person's own copy of a package (its store slug), if they played it here.
+pub async fn own_copy(state: &Shared, id: &str, uid: &str) -> Option<String> {
+    sqlx::query_scalar("SELECT slug FROM game_own WHERE package = ? AND user_id = ?").bind(id).bind(uid).fetch_optional(&state.db).await.ok().flatten()
+}
+
 pub async fn active(state: &Shared, id: &str) -> Option<(String, Value)> {
     let v: Option<String> = sqlx::query_scalar("SELECT version FROM game_packages WHERE id = ? AND active = 1 ORDER BY installed_at DESC LIMIT 1").bind(id).fetch_optional(&state.db).await.ok().flatten();
     let v = v?;
@@ -483,7 +516,17 @@ pub async fn list(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json
     if !enabled(&state) {
         return Ok(Json(json!({ "enabled": false, "packages": [], "manager": manager(&state, &auth) })));
     }
-    let rows: Vec<(String, String, String)> = sqlx::query_as("SELECT id, version, publisher FROM game_packages WHERE active = 1 ORDER BY id").fetch_all(&state.db).await?;
+    let mut rows: Vec<(String, String, String)> = sqlx::query_as("SELECT id, version, publisher FROM game_packages WHERE active = 1 ORDER BY id").fetch_all(&state.db).await?;
+    // your own copies you've played here (not installed: only their signed manifest is kept),
+    // for you only: their lobby page, the game icon and Back to Llamble work like any game's
+    let own: Vec<(String, String, String)> = sqlx::query_as("SELECT package, version, slug FROM game_own WHERE user_id = ? ORDER BY package").bind(&auth.id).fetch_all(&state.db).await?;
+    let mut own_slug: std::collections::HashMap<String, String> = Default::default();
+    for (p, v, slug) in own {
+        if !rows.iter().any(|r| r.0 == p) {
+            own_slug.insert(p.clone(), slug);
+            rows.push((p, v, String::new()));
+        }
+    }
     // games above the Master Admin's highest rating (unless an admin OK'd the game's rating) or
     // a kid's guardian's don't show
     let max_rank = rating_rank(&crate::settings::get(&state).await.games_max_rating);
@@ -541,12 +584,16 @@ pub async fn list(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json
         // native builds need the store's signed manifest kept beside the files (installed by
         // an older Llamble: only the web build until it's added again)
         let signed = package_dir(&state, &id, &version).join("llamble-game.sig").exists();
-        let builds: Vec<&str> = client_platforms(&m).into_iter().filter(|p| *p == "web" || signed).collect();
+        let mine = own_slug.get(&id).cloned();
+        // your own copy plays its web build from the store
+        let builds: Vec<&str> = if mine.is_some() { vec!["web"] } else { client_platforms(&m).into_iter().filter(|p| *p == "web" || signed).collect() };
         let addons = addons_of(&state, &id, &m, &auth.id).await;
         out.push(json!({
             "id": id, "version": version, "name": m["name"], "studio": m["studio"], "publisher": publisher,
             "web": client_build(&m, "web").is_some(), "builds": builds, "games": games, "free": is_free(&m),
             "seats": seats, "playing": activity.0, "lobbies": activity.1, "addons": addons,
+            // your own copy (its store slug): not installed here, Play goes through the store
+            "own": mine,
             // the store's details (refreshed without a download), and what changes with each install
             "store": m["store"], "build": build_tag(&state, &id).await,
             // a new version: "available" (ask first), "queued" (installs between matches), "failed"

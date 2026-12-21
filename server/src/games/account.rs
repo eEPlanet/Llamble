@@ -528,10 +528,19 @@ pub async fn own(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json<
 #[derive(Deserialize)]
 pub struct OwnPlay {
     pub slug: String,
+    /// which of its games (default: the first)
+    #[serde(default)]
+    pub game: String,
+    /// "play" (default): your private lobby (made if needed) starts now; "host": your lobby,
+    /// not started (invite people, then Start); "open": just the link (your lobby already runs)
+    #[serde(default)]
+    pub mode: String,
 }
 
-/// A link to play your own copy, made by the store for you only (12 hours). The game's files go
-/// from the store to your device.
+/// Your own copy: the store makes a link for you only (12 hours) and the game's files go from the
+/// store to your device. This Llamble keeps only the game's store-signed manifest (checked with
+/// the store's key), so your lobby here works like any game's: its page, the game icon, Back to
+/// Llamble, inviting people to watch. Nothing of the game is installed here.
 pub async fn own_play(State(state): State<Shared>, auth: AuthUser, Json(r): Json<OwnPlay>) -> ApiResult<Json<Value>> {
     super::require_enabled(&state)?;
     let Some(t) = member_token(&state, &auth.id).await else { return Err(AppError::bad("Link your Llamble account first (My Settings → Llamble account)")) };
@@ -545,5 +554,39 @@ pub async fn own_play(State(state): State<Shared>, auth: AuthUser, Json(r): Json
     let base = base.trim_end_matches('/');
     let rel = |k: &str| v[k].as_str().filter(|u| u.starts_with("/own/")).map(|u| format!("{base}{u}"));
     let (Some(url), Some(root)) = (rel("url"), rel("base")) else { return Err(AppError::bad("The store's answer wasn't readable")) };
-    Ok(Json(json!({ "url": url, "base": root, "version": v["version"], "package": v["package"], "title": v["title"] })))
+    // the signed manifest: checked with the store's key, kept for your lobby
+    use base64::Engine;
+    use ed25519_dalek::{Signature, Verifier};
+    let mb = base64::engine::general_purpose::STANDARD.decode(v["manifest"].as_str().unwrap_or("")).map_err(|_| AppError::bad("The store's answer wasn't readable"))?;
+    let sig = hex::decode(v["sig"].as_str().unwrap_or("")).ok().and_then(|b| Signature::from_slice(&b).ok()).ok_or_else(|| AppError::bad("The game isn't signed by the Llamble Store"))?;
+    let key = store::key(&state).await.ok_or_else(|| AppError::bad("This Llamble isn't linked to the Llamble Store"))?;
+    key.verify(&mb, &sig).map_err(|_| AppError::bad("The game isn't signed by the Llamble Store"))?;
+    let m: Value = serde_json::from_slice(&mb).map_err(|_| AppError::bad("The store's answer wasn't readable"))?;
+    let package = m["id"].as_str().unwrap_or("").to_string();
+    let version = m["version"].as_str().unwrap_or("").to_string();
+    if package.is_empty() || version.is_empty() || v["package"].as_str() != Some(package.as_str()) {
+        return Err(AppError::bad("The store's answer wasn't readable"));
+    }
+    sqlx::query("INSERT OR REPLACE INTO game_own (user_id, package, version, slug, manifest, seen_at) VALUES (?, ?, ?, ?, ?, ?)")
+        .bind(&auth.id).bind(&package).bind(&version).bind(&r.slug).bind(m.to_string()).bind(now_ms())
+        .execute(&state.db).await?;
+    let game = if r.game.is_empty() { m["games"][0]["id"].as_str().unwrap_or("").to_string() } else { r.game.clone() };
+    // your lobby for it: made (private, just you) unless you're in one; Play starts it
+    let mode = if r.mode.is_empty() { "play" } else { r.mode.as_str() };
+    if mode != "open" {
+        let mine = lobby::lobby_of(&auth.id).await;
+        if mine["package"].as_str() != Some(package.as_str()) {
+            lobby::call(&state, &auth, &package, json!({ "op": "host", "game": game, "access": "invited" })).await.map_err(|e| AppError::bad(e.1))?;
+        }
+        if mode == "play" {
+            let st = lobby::lobby_of(&auth.id).await["state"].as_str().unwrap_or("").to_string();
+            if st != "playing" {
+                let op = if st == "ended" { "rematch" } else { "start" };
+                lobby::call(&state, &auth, &package, json!({ "op": op })).await.map_err(|e| AppError::bad(e.1))?;
+            }
+        }
+    }
+    super::announce(&state).await;
+    let l = lobby::lobby_of(&auth.id).await;
+    Ok(Json(json!({ "url": url, "base": root, "version": version, "package": package, "game": game, "title": v["title"], "lobby": l["id"] })))
 }

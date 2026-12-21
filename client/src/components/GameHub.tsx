@@ -9,7 +9,7 @@ import { can, useStore } from "../store";
 import { P, type Channel } from "../types";
 import { openModal, toast } from "../ui";
 import {
-  enterSpace, loadPlaces, newLobby, playSolo, soloGame, loadOwnGames, playOwn, type OwnGame, type GameOption, type LobbyAccess, type LobbyChannel, type Places, type Reach,
+  enterSpace, loadPlaces, newLobby, playSolo, soloGame, loadOwnGames, playOwnSlug, type OwnGame, type GameOption, type LobbyAccess, type LobbyChannel, type Places, type Reach,
   askToJoin, call, canPlay, checkGameUpdates, closeGame, okGameRating, updateGame, gameName, hostLobby, hubPackage, joinLobby, leaveLobby, lobbiesFrom, lobbyFilters, loadGames, myCall, openGame, openGameHub, openLauncher, passesFilters, pkg, RATINGS, ratingName, setLobbyFilters, reportGameArea, setFrameWindow, setGameFullscreen,
   showFrame, shownHubs, startFromSheet, backToLlamble, setGamePanel, useFullNote, startLobby, useGames, type GameInfo, type GamePackage, type GameStatus, type JoinRule, type Lobby, type LobbyListing, type LobbyMember, type LobbyOrigin, type Tournament,
 } from "../gamehub";
@@ -46,6 +46,7 @@ function modesOf(s: Record<string, any>): string[] {
 }
 
 function seatText(p: GamePackage): string {
+  if (p.own) return "Your copy · plays from the Llamble Store, only you see it here";
   if (p.free) return "Free";
   const parts: string[] = [];
   if ((p.seats.total ?? 0) >= 1_000_000) parts.push("unlimited seats");
@@ -173,7 +174,11 @@ export function GamesPage() {
         ))}
       </div>
       {tab === "get" && <GetGames />}
-      {tab === "mine" && <OwnGames />}
+      {tab === "mine" && (
+        <div className="apps-grid own-games">
+          <OwnGames />
+        </div>
+      )}
       {tab === "mine" && <MyLicenses only="game" />}
       {tab === "here" && manager && (
         <div className="row gap center-v game-updates-bar">
@@ -208,7 +213,6 @@ export function GamesPage() {
             </div>
           </div>
         ))}
-      {tab === "here" && <OwnGames />}
       {tab === "here" && packages.length === 0 && !hasOwn && <p className="muted">No games are here yet.{manager ? " Look in Get games." : " Ask an admin to add one."}</p>}
       {tab === "here" && (
         <div className="apps-grid">
@@ -244,22 +248,9 @@ export function GamesPage() {
                 </div>
               )}
               <div className="row gap wrap tile-actions">
-                {soloGame(p.games[0]) && canPlay(p) ? (
-                  <>
-                    <button className="btn primary small" onClick={() => playSolo(p.id, p.games[0].id)}>
-                      Play
-                    </button>
-                    {p.games.length > 1 && (
-                      <button className="btn secondary small" onClick={() => openGameHub(p.id)}>
-                        Open
-                      </button>
-                    )}
-                  </>
-                ) : (
-                  <button className="btn primary small" onClick={() => openGameHub(p.id)}>
-                    Open
-                  </button>
-                )}
+                <button className="btn primary small" onClick={() => openGameHub(p.id)}>
+                  Open
+                </button>
                 {(p.update?.status === "available" || p.update?.status === "failed") && (
                   <button className="btn secondary small" onClick={() => updateGame(p.id)} title={`Version ${p.update.version} from the Llamble Store`}>
                     Update
@@ -285,6 +276,7 @@ export function GamesPage() {
               )}
             </div>
           ))}
+          <OwnGames />
         </div>
       )}
     </div>
@@ -295,48 +287,38 @@ export function GamesPage() {
 
 const useOwnCount = create<{ n: number }>(() => ({ n: 0 }));
 
-/** Your own single-player games: they play from the Llamble Store on this device, never
- *  installed on this Llamble. Only you see them. */
+/** Your own copies this Llamble doesn't know yet: tiles in the same grid, marked "Your copy".
+ *  Open keeps the game's signed description here (never its files) and shows its page, like
+ *  any game. Only you see them. */
 function OwnGames() {
   const [items, setItems] = useState<OwnGame[]>([]);
+  const known = useGames((s) => s.packages);
   useEffect(() => {
     loadOwnGames().then((r) => {
       setItems(r.items);
       useOwnCount.setState({ n: r.items.length });
     });
   }, []);
-  if (!items.length) return null;
+  const rest = items.filter((g) => !known.some((p) => p.own === g.slug || p.id === g.package));
   return (
     <>
-      <h2 className="library-sub">Your games</h2>
-      <p className="muted small">Your own copies. They play on this device straight from the Llamble Store, nothing is put on this Llamble, and only you see them here.</p>
-      <div className="apps-grid own-games">
-        {items.map((g) => (
-          <div key={g.slug} className="app-tile game-tile own-game">
-            <button className="tile-art" onClick={() => playOwn(g)} aria-label={`Play ${g.title}`}>
-              {g.cover ? <img className="tile-cover" src={g.cover} alt="" /> : <Icon name="gamepad" size={44} />}
-            </button>
-            <div>
-              <div className="bold">{g.title}</div>
-              <div className="muted small">Your copy</div>
-            </div>
-            {g.tagline && <p className="small">{g.tagline}</p>}
-            <div className="row gap wrap tile-actions">
-              {g.games.length > 1 ? (
-                g.games.map((x) => (
-                  <button key={x.id} className="btn primary small" onClick={() => playOwn(g, x.id)}>
-                    Play {x.name}
-                  </button>
-                ))
-              ) : (
-                <button className="btn primary small" onClick={() => playOwn(g)}>
-                  Play
-                </button>
-              )}
-            </div>
+      {rest.map((g) => (
+        <div key={g.slug} className="app-tile game-tile own-game">
+          <button className="tile-art" onClick={() => playOwnSlug(g.slug, undefined, "page")} aria-label={`Open ${g.title}`}>
+            {g.cover ? <img className="tile-cover" src={g.cover} alt="" /> : <Icon name="gamepad" size={44} />}
+          </button>
+          <div>
+            <div className="bold">{g.title}</div>
+            <div className="muted small">Your copy</div>
           </div>
-        ))}
-      </div>
+          {g.tagline && <p className="small">{g.tagline}</p>}
+          <div className="row gap wrap tile-actions">
+            <button className="btn primary small" onClick={() => playOwnSlug(g.slug, undefined, "page")}>
+              Open
+            </button>
+          </div>
+        </div>
+      ))}
     </>
   );
 }
@@ -441,12 +423,29 @@ function PickLobby({ p, current }: { p: GamePackage; current?: Lobby | null }) {
         {p.store?.cover ? <img className="pick-icon" src={p.store.cover} alt="" /> : <div className="pick-icon"><Icon name="gamepad" size={28} /></div>}
         <div className="grow">
           <h1>{p.store?.title || p.name}</h1>
-          <div className="muted">Pick a lobby, or start one. Nothing runs until someone presses Start.</div>
+          <div className="muted">{solo ? "Play just you, or host a lobby to invite people to chat and watch." : "Pick a lobby, or start one. Nothing runs until someone presses Start."}</div>
         </div>
         {solo ? (
-          <button className="btn primary big" disabled={!canPlay(p)} onClick={() => playSolo(p.id, g)} title="A game for one player: it opens now">
-            Play
-          </button>
+          <div className="row gap">
+            {!current && (
+              <button
+                className="btn secondary big"
+                disabled={!canPlay(p)}
+                onClick={() => (p.own ? playOwnSlug(p.own, g, "host") : startNew())}
+                title="Make a lobby first: invite people to chat, talk and watch, then press Start"
+              >
+                Host a lobby
+              </button>
+            )}
+            <button
+              className="btn primary big"
+              disabled={!canPlay(p)}
+              onClick={() => (p.own && !(current && current.package === p.id) ? playOwnSlug(p.own, g, "play") : playSolo(p.id, g))}
+              title="Just you: it starts now"
+            >
+              Play
+            </button>
+          </div>
         ) : (
           !current && (
             <button className="btn primary big" disabled={!canPlay(p)} onClick={startNew}>

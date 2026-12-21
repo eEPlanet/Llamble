@@ -1586,6 +1586,10 @@ async fn acquire(state: &Shared, g: &mut Games, package: &str, m: &Value, uid: &
     if is_free(m) {
         return Some("free".into());
     }
+    // their own copy (played from the store on their device, the store checked it's theirs)
+    if super::own_copy(state, package, uid).await.is_some() && super::active(state, package).await.is_none() {
+        return Some(format!("own:{uid}"));
+    }
     if let Some((lid, _)) = personal(state, package, uid).await {
         let mine = format!("personal:{lid}");
         let in_use = g.lobbies.values().flat_map(|l| l.members.iter()).any(|x| x.seat.as_deref() == Some(mine.as_str()));
@@ -2547,6 +2551,10 @@ fn start_msg(l: &Lobby, mem: &Member, max: usize) -> Value {
         "op": "start", "session": l.table, "slot": slot, "here": slot.map(|s| vec![s]).unwrap_or_default(),
         "slots": names, "options": l.options, "addons": l.addons_active,
     });
+    // a game with no server: it runs on the player's device (also when sent again on hello)
+    if l.local {
+        msg["local"] = json!(true);
+    }
     // a series: which round this is (the game keeps everyone in it between rounds)
     if let Some(sr) = &l.series {
         msg["series"] = sr.json();
@@ -3468,7 +3476,7 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
     let uid = auth.id.as_str();
     let mut msg = msg;
     let mut op = msg["op"].as_str().unwrap_or("").to_string();
-    let (version, m) = super::active(state, package).await.ok_or(err("not_installed", "That game isn't installed here"))?;
+    let (version, m) = super::active_for(state, package, uid).await.ok_or(err("not_installed", "That game isn't installed here"))?;
     let mut g = G.lock().await;
     let mine: Option<String> = g.by_user.get(uid).cloned().filter(|id| g.lobbies.get(id).map(|l| l.package == package).unwrap_or(false));
     if op == "enter" {
@@ -4907,7 +4915,7 @@ async fn visited(state: &Shared, channel: &str, uid: &str) {
 /// in your servers (the same place every time: who usually comes, who's here now), and what
 /// you may offer a new lobby (the reaches the admin allows).
 pub async fn places(state: &Shared, auth: &AuthUser, package: &str, adult: bool) -> Value {
-    let Some((_, m)) = super::active(state, package).await else { return Value::Null };
+    let Some((_, m)) = super::active_for(state, package, &auth.id).await else { return Value::Null };
     let g = G.lock().await;
     let mut here = vec![];
     let mut mine = vec![];

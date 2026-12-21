@@ -304,7 +304,12 @@ class H(BaseHTTPRequestHandler):
                 g = next((x for x in own_games.get(m["account"], []) if x["slug"] == body.get("slug")), None)
                 if not g: return self.reply({"error": "You don't own this game"}, 403)
                 t = "tkt-" + hashlib.sha256((m["account"] + g["slug"]).encode()).hexdigest()[:16]
-                return self.reply({"url": f"/own/{t}/client/web/index.html", "base": f"/own/{t}/", "entry": "client/web/index.html", "version": g["version"], "package": g["package"], "title": g["title"]})
+                # the signed manifest, as in the package (own.rs): the Llamble keeps it for your lobby
+                mf = {"id": g["package"], "name": g["title"], "version": g["version"], "studio": "Studio", "client": "client/web/index.html",
+                      "games": g["games"], "format": "llgame/1", "signed_by": "store"}
+                mb = json.dumps(mf).encode()
+                return self.reply({"url": f"/own/{t}/client/web/index.html", "base": f"/own/{t}/", "entry": "client/web/index.html", "version": g["version"], "package": g["package"], "title": g["title"],
+                                   "slug": g["slug"], "manifest": base64.b64encode(mb).decode(), "sig": KEY.sign(mb).hex()})
             if u.path in ("/api/member/lend", "/api/member/take-back"): lend_calls.append(dict(body))
             if u.path == "/api/member/lend":
                 o = owned.get(m["account"], {}).get(lid)

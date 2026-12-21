@@ -93,6 +93,8 @@ export type GamePackage = {
     lends?: { license: string; owner_name: string; seats: number | null; unlimited: boolean; reserved: number; share_idle: boolean; mine: boolean }[];
   };
   playing: number; lobbies: number;
+  /** your own copy (its store slug): it plays from the Llamble Store, nothing of it is on this Llamble */
+  own?: string | null;
   /** its add-ons: installed here (or owned), included with the game, your own copy, the pool's seats here */
   addons?: GameAddon[];
   /** the store's details (refreshed without a download) */
@@ -227,7 +229,7 @@ type GS = {
     /** the game asked for full screen (the game area fills the window or the screen) */
     full?: boolean;
     /** your own copy, played from the Llamble Store (nothing on this Llamble, no lobby) */
-    own?: { slug: string; session: string };
+    own?: string;
   } | null;
   /** the Llamble panel over a full-screen game (its hotkey, or the tab at the top edge) */
   panel: boolean;
@@ -268,7 +270,7 @@ export function gameName(pkgId: string, game: string): string {
 
 /** Can I play this package here: free, instance seats, or my own license. */
 export function canPlay(p: GamePackage): boolean {
-  return p.free || (p.seats.total ?? 0) > 0 || !!p.seats.personal;
+  return !!p.own || p.free || (p.seats.total ?? 0) > 0 || !!p.seats.personal;
 }
 
 /** The Games page opened: ask the store about updates (the server does it at most every few
@@ -498,6 +500,8 @@ function autoOpen(packageId: string, msg: any) {
   const lobby = typeof msg.lobby === "string" ? msg.lobby : useGames.getState().lobby?.id;
   const game = typeof msg.game === "string" ? msg.game : useGames.getState().lobby?.game;
   if (!lobby || !game) return;
+  // your own copy being opened by Play: that opens the frame itself
+  if (ownOpening === packageId) return;
   if (document.visibilityState === "hidden") {
     openWhenShown = { package: packageId, game, lobby };
     return;
@@ -593,8 +597,6 @@ function fromGame(msg: any) {
     for (const m of forFreshGame(queue)) p?.(m);
     queue = [];
     sendVoice();
-    // your own copy: no lobby, just you, it starts now
-    if (f.own) p?.(ownStart(f));
   }
   // Llamble's call, from inside the game (a Steam port wires these to Steam's voice instead)
   if (msg.op === "voice_mute") {
@@ -645,11 +647,6 @@ function fromGame(msg: any) {
     // a coordinated game's own netcode, through the relay (direct links for coordinated games
     // come later)
     sendGateway("game_coord", { package: f.package, msg });
-    return;
-  }
-  // your own copy: there's no lobby to ask
-  if (f.own) {
-    ownCall(f, msg);
     return;
   }
   call(f.package, msg);
@@ -966,57 +963,56 @@ export async function loadOwnGames(): Promise<{ items: OwnGame[]; linked: boolea
   }
 }
 
-/** Play your own copy: the store makes a link for you only and the game frame loads it from
- *  there. No lobby: the game gets a start for just you (slot 0). */
-export async function playOwn(g: OwnGame, game?: string) {
-  const gid = game || g.games[0]?.id || "";
+let ownOpening: string | null = null;
+
+/** Your own copy, like any game: "play" makes your private lobby (just you, invited only) and
+ *  starts it, "host" makes the lobby and shows its page (invite people to chat and watch),
+ *  "open" only opens the game for the lobby you're in. The store makes a link for you only and
+ *  the frame loads the game from there; this Llamble keeps the game's signed description,
+ *  never its files. */
+export async function playOwnSlug(slug: string, game?: string, mode: "play" | "host" | "open" | "page" = "play", lobby?: string) {
   try {
-    closeGame();
-    const r = await api<{ url: string }>("/api/games/own/play", { body: { slug: g.slug } });
-    const ctx: Record<string, string | number> = { game: gid, own: 1 };
-    const intro = introState(g.package);
+    if (mode === "play" || mode === "open") closeGame();
+    // "page": the game's description is kept here (nothing else), then its page shows
+    const r = await api<{ url: string; package: string; game: string; lobby?: string | null }>("/api/games/own/play", { body: { slug, game, mode: mode === "page" ? "open" : mode } });
+    ownOpening = r.package;
+    await loadGames();
+    if (mode === "page") {
+      openGameHub(r.package);
+      return;
+    }
+    if (mode === "host") {
+      openGameHub(r.package);
+      lobbyVoiceOnOpen();
+      return;
+    }
+    const gid = r.game || game || "";
+    const ctx: Record<string, string | number> = { game: gid };
+    const lid = lobby || r.lobby;
+    if (lid) ctx.lobby = lid;
+    const intro = introState(r.package);
     if (intro.seen) ctx.intro_seen = 1;
     if (intro.off) ctx.intro_off = 1;
     const url = `${r.url}?llamble=${encodeURIComponent(JSON.stringify(ctx))}`;
-    const session = "own-" + Math.random().toString(36).slice(2, 12);
-    useGames.setState({ frame: { package: g.package, game: gid, url, shown: true, own: { slug: g.slug, session } } });
+    useGames.setState({ frame: { package: r.package, game: gid, url, shown: true, own: slug } });
     if (desk() && startFullscreen()) setGameFullscreen(true);
   } catch (e: any) {
     toast(e?.message || "The game couldn't open", "error");
+  } finally {
+    ownOpening = null;
   }
 }
 
-function ownStart(f: NonNullable<GS["frame"]>) {
-  const me = useStore.getState().me as any;
-  const name = me?.display_name || me?.username || "You";
-  return { op: "start", session: f.own!.session, slot: 0, here: [0], slots: [name], options: {}, addons: [], local: true, own: true, game: f.game };
-}
-
-/** What the game asks of a lobby, answered here for your own copy (there's no lobby). */
-function ownCall(f: NonNullable<GS["frame"]>, msg: any): boolean {
-  switch (msg.op) {
-    case "game_ended":
-    case "coord_ended":
-      toFrame({ op: "ended", session: f.own!.session, outcome: msg.outcome && typeof msg.outcome === "object" ? msg.outcome : {} });
-      return true;
-    case "rematch":
-    case "start":
-      // play again: a new session
-      f.own!.session = "own-" + Math.random().toString(36).slice(2, 12);
-      toFrame(ownStart(f));
-      return true;
-    case "leave":
-      closeGame();
-      return true;
-    default:
-      // anything else is for a lobby, and there's none
-      return true;
-  }
+/** Play your own copy from the store's list (not yet known here). */
+export function playOwn(g: OwnGame, game?: string) {
+  return playOwnSlug(g.slug, game || g.games[0]?.id, "play");
 }
 
 /** Open a game. With a lobby, it goes straight to that lobby. */
 export async function openGame(packageId: string, game: string, lobby?: string, inline = false) {
   const p = pkg(packageId);
+  // your own copy: the store makes the link
+  if (p?.own) return playOwnSlug(p.own, game, "open", lobby);
   const nat = nativeGame();
   // the desktop apps run the build for this computer when there is one (no prompt)
   const native = !!p && !!nat && !!p.builds?.includes(nat.platform);

@@ -356,7 +356,7 @@ fn ranked(mut rows: Vec<(String, f64)>, higher: bool) -> Vec<(usize, String, f64
 /// Your own row comes back too ("me"), even when you're not in the top rows.
 pub async fn leaderboard(State(state): State<Shared>, auth: AuthUser, Path(package): Path<String>, Query(q): Query<BoardQ>) -> ApiResult<Json<Value>> {
     super::require_enabled(&state)?;
-    let (_, m) = super::active(&state, &package).await.ok_or_else(AppError::not_found)?;
+    let (_, m) = super::active_for(&state, &package, &auth.id).await.ok_or_else(AppError::not_found)?;
     let gi = pick_game(&m, q.game.as_deref())?;
     let game = gi["id"].as_str().unwrap_or("").to_string();
     let defs = stat_defs(&gi);
@@ -460,7 +460,7 @@ fn who(auth: &AuthUser, uid: &str) -> String {
 pub async fn user_stats(State(state): State<Shared>, auth: AuthUser, Path((package, uid)): Path<(String, String)>, Query(q): Query<UserQ>) -> ApiResult<Json<Value>> {
     super::require_enabled(&state)?;
     let uid = who(&auth, &uid);
-    let (_, m) = super::active(&state, &package).await.ok_or_else(AppError::not_found)?;
+    let (_, m) = super::active_for(&state, &package, &auth.id).await.ok_or_else(AppError::not_found)?;
     let mut games = vec![];
     for gi in m["games"].as_array().cloned().unwrap_or_default() {
         let game = gi["id"].as_str().unwrap_or("").to_string();
@@ -504,7 +504,7 @@ pub async fn user_stats(State(state): State<Shared>, auth: AuthUser, Path((packa
 pub async fn achievements(State(state): State<Shared>, auth: AuthUser, Path((package, uid)): Path<(String, String)>) -> ApiResult<Json<Value>> {
     super::require_enabled(&state)?;
     let uid = who(&auth, &uid);
-    let (_, m) = super::active(&state, &package).await.ok_or_else(AppError::not_found)?;
+    let (_, m) = super::active_for(&state, &package, &auth.id).await.ok_or_else(AppError::not_found)?;
     let got: Vec<(String, String, i64)> = sqlx::query_as("SELECT game, achievement, unlocked_at FROM game_achievements WHERE user_id = ? AND package_id = ?").bind(&uid).bind(&package).fetch_all(&state.db).await?;
     let counts: Vec<(String, String, i64)> = sqlx::query_as("SELECT game, achievement, COUNT(*) FROM game_achievements WHERE package_id = ? GROUP BY game, achievement").bind(&package).fetch_all(&state.db).await?;
     let tag = super::build_tag(&state, &package).await;
