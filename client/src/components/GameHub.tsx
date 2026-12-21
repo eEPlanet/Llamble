@@ -8,7 +8,7 @@ import { can, useStore } from "../store";
 import { P, type Channel } from "../types";
 import { openModal, toast } from "../ui";
 import {
-  enterSpace, loadPlaces, newLobby, type GameOption, type LobbyAccess, type LobbyChannel, type Places, type Reach,
+  enterSpace, loadPlaces, newLobby, playSolo, soloGame, type GameOption, type LobbyAccess, type LobbyChannel, type Places, type Reach,
   askToJoin, call, canPlay, checkGameUpdates, closeGame, okGameRating, updateGame, gameName, hostLobby, hubPackage, joinLobby, leaveLobby, lobbiesFrom, lobbyFilters, loadGames, myCall, openGame, openGameHub, openLauncher, passesFilters, pkg, RATINGS, ratingName, setLobbyFilters, reportGameArea, setFrameWindow, setGameFullscreen,
   showFrame, shownHubs, startFromSheet, backToLlamble, setGamePanel, useFullNote, startLobby, useGames, type GameInfo, type GamePackage, type GameStatus, type JoinRule, type Lobby, type LobbyListing, type LobbyMember, type LobbyOrigin, type Tournament,
 } from "../gamehub";
@@ -240,9 +240,22 @@ export function GamesPage() {
                 </div>
               )}
               <div className="row gap wrap tile-actions">
-                <button className="btn primary small" onClick={() => openGameHub(p.id)}>
-                  Open
-                </button>
+                {soloGame(p.games[0]) && canPlay(p) ? (
+                  <>
+                    <button className="btn primary small" onClick={() => playSolo(p.id, p.games[0].id)}>
+                      Play
+                    </button>
+                    {p.games.length > 1 && (
+                      <button className="btn secondary small" onClick={() => openGameHub(p.id)}>
+                        Open
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <button className="btn primary small" onClick={() => openGameHub(p.id)}>
+                    Open
+                  </button>
+                )}
                 {(p.update?.status === "available" || p.update?.status === "failed") && (
                   <button className="btn secondary small" onClick={() => updateGame(p.id)} title={`Version ${p.update.version} from the Llamble Store`}>
                     Update
@@ -335,6 +348,8 @@ function PickLobby({ p, current }: { p: GamePackage; current?: Lobby | null }) {
   }, [list, roomLobbies]);
   const g = game || p.games[0]?.id || "";
   const gi = p.games.find((x) => x.id === g);
+  // a one-player game: "Play" opens it (no lobby to pick, nobody to wait for)
+  const solo = soloGame(gi);
   // the game's options only as filters for the list
   const filterable = (gi?.options ?? []).filter((o) => o.type === "choice" || o.type === "bool");
   const open = places?.open[tab] ?? [];
@@ -367,10 +382,16 @@ function PickLobby({ p, current }: { p: GamePackage; current?: Lobby | null }) {
           <h1>{p.store?.title || p.name}</h1>
           <div className="muted">Pick a lobby, or start one. Nothing runs until someone presses Start.</div>
         </div>
-        {!current && (
-          <button className="btn primary big" disabled={!canPlay(p)} onClick={startNew}>
-            New lobby
+        {solo ? (
+          <button className="btn primary big" disabled={!canPlay(p)} onClick={() => playSolo(p.id, g)} title="A game for one player: it opens now">
+            Play
           </button>
+        ) : (
+          !current && (
+            <button className="btn primary big" disabled={!canPlay(p)} onClick={startNew}>
+              New lobby
+            </button>
+          )
         )}
       </div>
       <div className="pick-sub">
@@ -378,12 +399,16 @@ function PickLobby({ p, current }: { p: GamePackage; current?: Lobby | null }) {
           <Seg value={g} onChange={setGame} options={p.games.map((x) => [x.id, x.name] as [string, string])} />
         )}
         <span className="grow" />
-        <button className="btn secondary small" disabled={!canPlay(p)} onClick={() => call(p.id, { op: "quick_match", game: g })} title="Join any open lobby with room, or start one">
-          Quick match
-        </button>
-        <button className="btn secondary small" onClick={() => openGame(p.id, g)}>
-          Open the game
-        </button>
+        {!solo && (
+          <>
+            <button className="btn secondary small" disabled={!canPlay(p)} onClick={() => call(p.id, { op: "quick_match", game: g })} title="Join any open lobby with room, or start one">
+              Quick match
+            </button>
+            <button className="btn secondary small" onClick={() => openGame(p.id, g)}>
+              Open the game
+            </button>
+          </>
+        )}
       </div>
       <div className="muted small">
         {seatText(p)}

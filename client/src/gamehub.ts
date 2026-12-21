@@ -1049,6 +1049,28 @@ export async function loadPlaces(packageId: string): Promise<Places | string | n
   }
 }
 
+/** A game for one player (slots max 1): one "Play" press. Llamble still keeps a lobby for it
+ *  (just you, invited only, no voice) so the license, the session and the stats work the same,
+ *  and Start opens the game straight away. Already in this game's lobby: Start or Back to it. */
+export function soloGame(g?: GameInfo | null): boolean {
+  return !!g && g.slots?.max === 1;
+}
+
+export async function playSolo(packageId: string, game: string) {
+  const l = useGames.getState().lobby;
+  if (l && l.package === packageId) {
+    if (l.state === "playing") return openGame(packageId, l.game, l.id);
+    const r = await call(packageId, { op: l.state === "ended" ? "rematch" : "start" });
+    if (!r.ok) openGameHub(packageId);
+    return;
+  }
+  const h = await call(packageId, { op: "host", game, access: "invited" });
+  if (!h.ok) return;
+  const r = await call(packageId, { op: "start" });
+  // it couldn't start (the reason was shown): the lobby page says what's missing
+  if (!r.ok) openGameHub(packageId);
+}
+
 /** New lobby (from a game's page): just you, invited people only, until you invite people or
  *  open it. Nothing runs until someone presses Start. */
 export async function newLobby(packageId: string, game: string, options?: Record<string, any>) {

@@ -19,6 +19,11 @@
 //! referees -> `["dedicated"]`, `player_hosted` -> `["player_hosted"]`, `coordinated` ->
 //! `["coordinated"]`. The first entry is the game's preference.
 //!
+//! `none`: nothing runs anywhere but the player's own game (a single-player game with no
+//! referee and no server). `"server": "none"` per game or for the package says it, and so does
+//! a package with no `server` at all. It plays in every hosting mode: Start (or "Play") just
+//! opens the game for its players, no referee, no host.
+//!
 //! Direct or relayed (player-hosted and coordinated matches only; Llamble-run games are
 //! exactly as before, everyone connects to this Llamble): each player connects straight to
 //! the host when allowed and it works, else through this Llamble's relay. Relayed: anyone from
@@ -36,7 +41,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 pub const MODES: [&str; 3] = ["llamble", "players", "both"];
-pub const KINDS: [&str; 3] = ["dedicated", "player_hosted", "coordinated"];
+pub const KINDS: [&str; 4] = ["dedicated", "player_hosted", "coordinated", "none"];
 pub const NEEDS_DEDICATED: &str = "Needs a dedicated server, not available on this Llamble yet";
 pub const NO_HOST: &str = "Nobody here can host this game. Someone on the Llamble Windows app needs to be in the lobby.";
 
@@ -100,7 +105,11 @@ pub fn hosting_of(m: &Value, game: &str) -> Vec<String> {
             return out;
         }
     }
+    // nothing to run on a Llamble: the package says "none", or has no server at all
+    let pkg_none = m["server"].is_null() || m["server"].as_str() == Some("none") || m["server"]["type"].as_str() == Some("none");
     let ty = match g["server"].as_str() {
+        Some("none") => "none",
+        None if pkg_none => "none",
         Some("player_hosted") => "player_hosted",
         Some("coordinated") => "coordinated",
         Some(_) => "dedicated",
@@ -125,6 +134,8 @@ pub enum Plan {
     /// someone else's server (a sister instance's shared capacity, the studio's official
     /// servers, hosted servers): not built yet, see `external_server`
     External(Value),
+    /// nothing to run: the player's own game is the whole game (`none`)
+    Local,
 }
 
 impl Plan {
@@ -160,6 +171,10 @@ pub fn plan(i: &Inputs) -> Result<Plan, (String, String)> {
     };
     let prefer_player = i.hosting.first().map(|h| h != "dedicated").unwrap_or(false);
     let no_host = || Err(("no_host".to_string(), NO_HOST.to_string()));
+    // a game with nothing to run plays everywhere, whatever the setting
+    if i.hosting.first().map(|h| h == "none").unwrap_or(false) || (!ded && kind.is_none() && has("none")) {
+        return Ok(Plan::Local);
+    }
     match i.mode {
         "players" => {
             if ded && i.exception {
@@ -206,12 +221,15 @@ pub fn plan(i: &Inputs) -> Result<Plan, (String, String)> {
 }
 
 /// A game in the library on this Llamble: how it will be hosted, without a lobby.
-/// `how`: "llamble" | "player" | "either" | "external" | "unavailable".
+/// `how`: "llamble" | "player" | "either" | "external" | "unavailable" | "local" (nothing to
+/// run: the game just opens).
 pub fn library_state(mode: &str, exception: bool, hosting: &[String], external: bool) -> Value {
     let has = |k: &str| hosting.iter().any(|h| h == k);
     let ded = has("dedicated");
     let player = has("player_hosted") || has("coordinated");
     let how = match mode {
+        // nothing to run: it just opens, in every mode
+        _ if hosting.first().map(|h| h == "none").unwrap_or(false) || (!ded && !player && has("none")) => "local",
         "players" if ded && exception => "llamble",
         "players" if player => "player",
         "players" if external => "external",
@@ -487,6 +505,16 @@ mod tests {
         assert_eq!(hosting_of(&m, "x"), h(&["coordinated"]));
         let m = json!({"server": {"type": "native", "dedicated": {"protocol": "llamble-rt/1"}}, "games": [{"id": "x", "server": "player_hosted"}]});
         assert_eq!(hosting_of(&m, "x"), h(&["player_hosted"]));
+        // nothing to run: said, or no server at all
+        let m = json!({"games": [{"id": "solo", "slots": {"min": 1, "max": 1}}]});
+        assert_eq!(hosting_of(&m, "solo"), h(&["none"]));
+        let m = json!({"server": "none", "games": [{"id": "solo"}]});
+        assert_eq!(hosting_of(&m, "solo"), h(&["none"]));
+        let m = json!({"server": {"type": "native", "builds": {}}, "games": [{"id": "solo", "server": "none"}, {"id": "duel"}]});
+        assert_eq!(hosting_of(&m, "solo"), h(&["none"]));
+        assert_eq!(hosting_of(&m, "duel"), h(&["dedicated"]));
+        let m = json!({"hosting": ["none"], "games": [{"id": "solo"}]});
+        assert_eq!(hosting_of(&m, "solo"), h(&["none"]));
     }
 
     fn p(mode: &str, ex: bool, hosting: &[&str], room: bool, can: bool) -> Result<Plan, (String, String)> {
@@ -514,6 +542,10 @@ mod tests {
         assert_eq!(p("both", false, &["dedicated", "player_hosted"], false, false), Ok(Plan::Llamble));
         assert_eq!(p("both", false, &["player_hosted", "dedicated"], true, true), Ok(Plan::Player));
         assert_eq!(p("both", false, &["dedicated"], false, true), Ok(Plan::Llamble));
+        // nothing to run: it plays in every mode, with nobody able to host
+        for mode in MODES {
+            assert_eq!(p(mode, false, &["none"], false, false), Ok(Plan::Local));
+        }
     }
 
     #[test]
@@ -526,6 +558,10 @@ mod tests {
         assert_eq!(library_state("both", false, &h(&["dedicated", "player_hosted"]), false)["how"], "either");
         assert_eq!(library_state("llamble", false, &h(&["dedicated"]), false)["how"], "llamble");
         assert_eq!(library_state("llamble", false, &h(&["coordinated"]), false)["how"], "player");
+        for mode in MODES {
+            assert_eq!(library_state(mode, false, &h(&["none"]), false)["how"], "local");
+            assert!(library_state(mode, false, &h(&["none"]), false)["text"].is_null());
+        }
     }
 
     #[test]

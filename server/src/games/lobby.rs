@@ -376,6 +376,9 @@ struct Lobby {
     reconnect_ms: Option<i64>,
     /// this match is hosted by a player (its results are marked so, even after its host is gone)
     by_player: bool,
+    /// this match has nothing running for it here or on a player's PC (hosting `none`): the
+    /// player's own game is the whole game, and reports its own end (`game_ended`)
+    local: bool,
     /// add-ons the host turned on (included ones start on)
     addons: Vec<String>,
     /// the add-ons as the lobby shows them (who's covered), worked out before each push
@@ -2678,16 +2681,21 @@ async fn start_game_inner(state: &Shared, l: &mut Lobby, m: &Value, cont: bool) 
     }
     match &plan {
         hosting::Plan::External(_) => return Err(err("needs_dedicated", hosting::NEEDS_DEDICATED)),
-        hosting::Plan::Llamble => end_hosted(l),
+        hosting::Plan::Llamble | hosting::Plan::Local => end_hosted(l),
         hosting::Plan::Player => ensure_host(state, l, &m, "player_hosted", relay_only, &[]).await?,
         hosting::Plan::Coordinated => ensure_host(state, l, &m, "coordinated", relay_only, &[]).await?,
     }
-    l.by_player = plan.player();
+    // nothing checks a local game's results: they count like a player-hosted match's
+    l.local = plan == hosting::Plan::Local;
+    l.by_player = plan.player() || l.local;
     take_addon_seats(l, addons);
     l.host_wait = None;
     l.forfeit_due = None;
     if plan == hosting::Plan::Coordinated {
         return start_coord(state, l, &m).await;
+    }
+    if l.local {
+        return start_local(state, l, &m).await;
     }
     if let Some(c) = l.rt.clone() {
         return start_rt(state, l, &m, &c).await;
@@ -2822,6 +2830,34 @@ async fn start_rt(state: &Shared, l: &mut Lobby, m: &Value, c: &rt::Conf) -> Cal
     // the conns join after everyone knows the game started (their first snap follows)
     rt_sync(l);
     links_sync(state, l);
+    voice_sync(state, l);
+    Ok(())
+}
+
+/// A game with nothing to run (hosting `none`, a single-player game): Llamble just opens it
+/// for its players with a session id, no referee, no host. The game ends it itself
+/// (`game_ended`), or the lobby's host stops it.
+async fn start_local(state: &Shared, l: &mut Lobby, m: &Value) -> CallResult {
+    let max = slots_max(m, &l.game);
+    end_hosted(l);
+    l.table = Some(new_id());
+    l.save = None;
+    l.flagged.clear();
+    l.standings = Value::Null;
+    l.session_n += 1;
+    l.state = "playing".into();
+    l.dead.clear();
+    l.round = l.members.iter().filter(|x| x.human() && !x.spectator).filter_map(|x| x.slot.map(|s| (s, x.user.clone()))).collect();
+    l.seated = l.round.iter().map(|(_, u)| u.clone()).collect();
+    l.match_due = None;
+    l.delayed.clear();
+    push_only(state, l).await;
+    for x in l.members.iter().filter(|x| x.human()) {
+        let mut msg = start_msg(l, x, max);
+        msg["local"] = json!(true);
+        send(state, &x.user, &l.package, msg);
+    }
+    open_for_players(state, l);
     voice_sync(state, l);
     Ok(())
 }
@@ -3680,6 +3716,7 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
                 forfeit_due: None,
                 reconnect_ms: gi["reconnect_s"].as_i64().map(|x| x.clamp(10, 600) * 1000),
                 by_player: false,
+                local: false,
                 addons: {
                     // a game an add-on brings: that add-on is on
                     let mut a = default_addons(state, package, &m).await;
@@ -4674,10 +4711,30 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
             }
             rt_ended(state, l, outcome).await;
         }
+        "game_ended" => {
+            // a local game (nothing runs for it here) reports its own end: any of its players
+            let l = g.lobbies.get_mut(&id).unwrap();
+            if !l.local || l.state != "playing" || msg["session"].as_str().map(|s| Some(s) != l.table.as_deref()).unwrap_or(false) {
+                return Err(err("not_playing", "The game hasn't started"));
+            }
+            if !l.round.iter().any(|(_, u)| u == uid) {
+                return Err(err("not_playing", "Only its players end the game"));
+            }
+            let outcome = if msg["outcome"].is_object() { msg["outcome"].clone() } else { json!({}) };
+            if outcome.to_string().len() > 32 * 1024 {
+                return Err(err("bad_outcome", "The outcome is an object, up to 32 KB"));
+            }
+            rt_ended(state, l, outcome).await;
+        }
         "stop" => {
             let l = g.lobbies.get_mut(&id).unwrap();
             if l.state != "playing" {
                 return Err(err("not_playing", "The game hasn't started"));
+            }
+            if l.local {
+                // nothing runs to ask: the match just ends (no result)
+                rt_ended(state, l, json!({ "aborted": "stopped" })).await;
+                return Ok(());
             }
             let Some(t) = l.table.clone().filter(|_| l.rt.is_some()) else {
                 return Err(err("not_available", "Only real-time games can be stopped"));
