@@ -2507,7 +2507,7 @@ export function GameFrame() {
         // a native game's window sits over this area: it steps aside while the panel is open
         <NativeArea shown={shown && !(full && panel)} preparing={n.status === "preparing"} done={n.done} total={n.total} />
       ) : (
-        <iframe ref={ref} key={frame.url} src={frame.url} sandbox="allow-scripts" allow="autoplay; fullscreen; gamepad" title="Game" />
+        <iframe ref={ref} key={frame.url} src={frame.url} sandbox="allow-scripts allow-pointer-lock" allow="autoplay; fullscreen; gamepad" title="Game" />
       )}
       {full && !panel && <FullEdge />}
       {full && note && (
