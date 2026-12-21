@@ -240,7 +240,7 @@ pub fn game_of<'a>(m: &'a Value, game: &str) -> Option<&'a Value> {
 /// the publisher (manifest `rating`, per game or for the whole package).
 pub const RATINGS: [&str; 5] = ["e", "e10", "t", "m", "ao"];
 
-fn rating_rank(r: &str) -> usize {
+pub(crate) fn rating_rank(r: &str) -> usize {
     RATINGS.iter().position(|x| *x == r).unwrap_or(2)
 }
 

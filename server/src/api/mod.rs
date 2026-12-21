@@ -117,6 +117,8 @@ pub fn router(state: Shared) -> Router<Shared> {
         .route("/api/games/account/linked", get(crate::games::account::link_done))
         .route("/api/games/account/refresh", post(crate::games::account::refresh))
         .route("/api/games/account/unlink", post(crate::games::account::unlink))
+        .route("/api/games/own", get(crate::games::account::own))
+        .route("/api/games/own/play", post(crate::games::account::own_play))
         .route("/api/games/licenses/{id}", post(crate::games::lend))
         .route("/api/games/admin", get(crate::games::store::admin_get).put(crate::games::store::admin_put))
         .route("/api/games/hosting", get(crate::games::hosting::get))

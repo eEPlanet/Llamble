@@ -2353,3 +2353,5 @@ label.perm-row select { width: auto; min-width: 180px; margin-top: 0; flex: 0 0 
 .keep-link { align-self: flex-start; }
 .lobby-back { align-self: flex-start; padding-left: 0; }
 .in-lobby-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 14px; border-radius: 12px; background: var(--bg-1); border: 1px solid color-mix(in srgb, var(--brand) 45%, transparent); }
+.library-sub{font-size:15px;font-weight:700;margin:14px 0 2px}
+.own-games{margin-bottom:18px}

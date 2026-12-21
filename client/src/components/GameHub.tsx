@@ -3,12 +3,13 @@
 // invite picker, and the staff settings.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { create } from "zustand";
 import { api, media, session } from "../api";
 import { can, useStore } from "../store";
 import { P, type Channel } from "../types";
 import { openModal, toast } from "../ui";
 import {
-  enterSpace, loadPlaces, newLobby, playSolo, soloGame, type GameOption, type LobbyAccess, type LobbyChannel, type Places, type Reach,
+  enterSpace, loadPlaces, newLobby, playSolo, soloGame, loadOwnGames, playOwn, type OwnGame, type GameOption, type LobbyAccess, type LobbyChannel, type Places, type Reach,
   askToJoin, call, canPlay, checkGameUpdates, closeGame, okGameRating, updateGame, gameName, hostLobby, hubPackage, joinLobby, leaveLobby, lobbiesFrom, lobbyFilters, loadGames, myCall, openGame, openGameHub, openLauncher, passesFilters, pkg, RATINGS, ratingName, setLobbyFilters, reportGameArea, setFrameWindow, setGameFullscreen,
   showFrame, shownHubs, startFromSheet, backToLlamble, setGamePanel, useFullNote, startLobby, useGames, type GameInfo, type GamePackage, type GameStatus, type JoinRule, type Lobby, type LobbyListing, type LobbyMember, type LobbyOrigin, type Tournament,
 } from "../gamehub";
@@ -144,6 +145,7 @@ export function GamesPage() {
   /** the game whose leaderboards and achievements are open: package + game */
   const [statsOf, setStatsOf] = useState<string>("");
   const [checking, setChecking] = useState(false);
+  const hasOwn = useOwnCount((s) => s.n > 0);
   useEffect(() => {
     // opening the page asks the store about updates (the server limits how often)
     loadGames().then(() => checkGameUpdates());
@@ -171,6 +173,7 @@ export function GamesPage() {
         ))}
       </div>
       {tab === "get" && <GetGames />}
+      {tab === "mine" && <OwnGames />}
       {tab === "mine" && <MyLicenses only="game" />}
       {tab === "here" && manager && (
         <div className="row gap center-v game-updates-bar">
@@ -205,7 +208,8 @@ export function GamesPage() {
             </div>
           </div>
         ))}
-      {tab === "here" && packages.length === 0 && <p className="muted">No games are here yet.{manager ? " Look in Get games." : " Ask an admin to add one."}</p>}
+      {tab === "here" && <OwnGames />}
+      {tab === "here" && packages.length === 0 && !hasOwn && <p className="muted">No games are here yet.{manager ? " Look in Get games." : " Ask an admin to add one."}</p>}
       {tab === "here" && (
         <div className="apps-grid">
           {packages.map((p) => (
@@ -284,6 +288,56 @@ export function GamesPage() {
         </div>
       )}
     </div>
+  );
+}
+
+// ---------------------------------------------------------------- your own copies
+
+const useOwnCount = create<{ n: number }>(() => ({ n: 0 }));
+
+/** Your own single-player games: they play from the Llamble Store on this device, never
+ *  installed on this Llamble. Only you see them. */
+function OwnGames() {
+  const [items, setItems] = useState<OwnGame[]>([]);
+  useEffect(() => {
+    loadOwnGames().then((r) => {
+      setItems(r.items);
+      useOwnCount.setState({ n: r.items.length });
+    });
+  }, []);
+  if (!items.length) return null;
+  return (
+    <>
+      <h2 className="library-sub">Your games</h2>
+      <p className="muted small">Your own copies. They play on this device straight from the Llamble Store, nothing is put on this Llamble, and only you see them here.</p>
+      <div className="apps-grid own-games">
+        {items.map((g) => (
+          <div key={g.slug} className="app-tile game-tile own-game">
+            <button className="tile-art" onClick={() => playOwn(g)} aria-label={`Play ${g.title}`}>
+              {g.cover ? <img className="tile-cover" src={g.cover} alt="" /> : <Icon name="gamepad" size={44} />}
+            </button>
+            <div>
+              <div className="bold">{g.title}</div>
+              <div className="muted small">Your copy</div>
+            </div>
+            {g.tagline && <p className="small">{g.tagline}</p>}
+            <div className="row gap wrap tile-actions">
+              {g.games.length > 1 ? (
+                g.games.map((x) => (
+                  <button key={x.id} className="btn primary small" onClick={() => playOwn(g, x.id)}>
+                    Play {x.name}
+                  </button>
+                ))
+              ) : (
+                <button className="btn primary small" onClick={() => playOwn(g)}>
+                  Play
+                </button>
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
+    </>
   );
 }
 

@@ -226,6 +226,8 @@ type GS = {
     native?: { status: "preparing" | "running"; done?: number; total?: number; standalone?: boolean };
     /** the game asked for full screen (the game area fills the window or the screen) */
     full?: boolean;
+    /** your own copy, played from the Llamble Store (nothing on this Llamble, no lobby) */
+    own?: { slug: string; session: string };
   } | null;
   /** the Llamble panel over a full-screen game (its hotkey, or the tab at the top edge) */
   panel: boolean;
@@ -591,6 +593,8 @@ function fromGame(msg: any) {
     for (const m of forFreshGame(queue)) p?.(m);
     queue = [];
     sendVoice();
+    // your own copy: no lobby, just you, it starts now
+    if (f.own) p?.(ownStart(f));
   }
   // Llamble's call, from inside the game (a Steam port wires these to Steam's voice instead)
   if (msg.op === "voice_mute") {
@@ -641,6 +645,11 @@ function fromGame(msg: any) {
     // a coordinated game's own netcode, through the relay (direct links for coordinated games
     // come later)
     sendGateway("game_coord", { package: f.package, msg });
+    return;
+  }
+  // your own copy: there's no lobby to ask
+  if (f.own) {
+    ownCall(f, msg);
     return;
   }
   call(f.package, msg);
@@ -942,6 +951,67 @@ function introState(packageId: string): { seen: boolean; off: boolean } {
     if (v && typeof v === "object") return { seen: !!v.seen, off: !!v.off };
   } catch {}
   return { seen: false, off: false };
+}
+
+// ---------------------------------------------------------------- your own copies
+
+/** A game you own that plays from the Llamble Store on your device (nothing on this Llamble). */
+export type OwnGame = { slug: string; title: string; tagline?: string; package: string; version: string; cover?: string | null; games: GameInfo[] };
+
+export async function loadOwnGames(): Promise<{ items: OwnGame[]; linked: boolean }> {
+  try {
+    return await api("/api/games/own");
+  } catch {
+    return { items: [], linked: false };
+  }
+}
+
+/** Play your own copy: the store makes a link for you only and the game frame loads it from
+ *  there. No lobby: the game gets a start for just you (slot 0). */
+export async function playOwn(g: OwnGame, game?: string) {
+  const gid = game || g.games[0]?.id || "";
+  try {
+    closeGame();
+    const r = await api<{ url: string }>("/api/games/own/play", { body: { slug: g.slug } });
+    const ctx: Record<string, string | number> = { game: gid, own: 1 };
+    const intro = introState(g.package);
+    if (intro.seen) ctx.intro_seen = 1;
+    if (intro.off) ctx.intro_off = 1;
+    const url = `${r.url}?llamble=${encodeURIComponent(JSON.stringify(ctx))}`;
+    const session = "own-" + Math.random().toString(36).slice(2, 12);
+    useGames.setState({ frame: { package: g.package, game: gid, url, shown: true, own: { slug: g.slug, session } } });
+    if (desk() && startFullscreen()) setGameFullscreen(true);
+  } catch (e: any) {
+    toast(e?.message || "The game couldn't open", "error");
+  }
+}
+
+function ownStart(f: NonNullable<GS["frame"]>) {
+  const me = useStore.getState().me as any;
+  const name = me?.display_name || me?.username || "You";
+  return { op: "start", session: f.own!.session, slot: 0, here: [0], slots: [name], options: {}, addons: [], local: true, own: true, game: f.game };
+}
+
+/** What the game asks of a lobby, answered here for your own copy (there's no lobby). */
+function ownCall(f: NonNullable<GS["frame"]>, msg: any): boolean {
+  switch (msg.op) {
+    case "game_ended":
+    case "coord_ended":
+      toFrame({ op: "ended", session: f.own!.session, outcome: msg.outcome && typeof msg.outcome === "object" ? msg.outcome : {} });
+      return true;
+    case "rematch":
+    case "start":
+      // play again: a new session
+      f.own!.session = "own-" + Math.random().toString(36).slice(2, 12);
+      toFrame(ownStart(f));
+      return true;
+    case "leave":
+      closeGame();
+      return true;
+    default:
+      // anything else is for a lobby, and there's none
+      return true;
+  }
 }
 
 /** Open a game. With a lobby, it goes straight to that lobby. */

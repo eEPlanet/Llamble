@@ -491,3 +491,59 @@ async fn store_call(state: &Shared, owner: &str, what: &str, body: Value) -> Api
     }
     Err(AppError::bad(v["error"].as_str().unwrap_or("The store didn't take that").to_string()))
 }
+
+// ---------------------------------------------------------------- your own copies
+
+/// Your own single-player games (nothing to run on a Llamble, a web build): they play from the
+/// Llamble Store straight into your game frame, never installed on this Llamble (Bran, Dec 21).
+/// Games this Llamble has installed show with the others instead. Kids and the highest rating
+/// here still apply.
+pub async fn own(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json<Value>> {
+    if !super::enabled(&state) {
+        return Ok(Json(json!({ "items": [], "linked": false })));
+    }
+    let Some(t) = member_token(&state, &auth.id).await else { return Ok(Json(json!({ "items": [], "linked": false }))) };
+    let r = store::http().get(format!("{}/api/member/own", store::store_url())).bearer_auth(&t).send().await.map_err(|_| AppError::bad("Couldn't reach the Llamble Store"))?;
+    if !r.status().is_success() {
+        // an older store (no own copies yet), or the link is gone: nothing to show
+        return Ok(Json(json!({ "items": [], "linked": true })));
+    }
+    let v: Value = r.json().await.unwrap_or(Value::Null);
+    let installed: Vec<String> = sqlx::query_scalar("SELECT DISTINCT id FROM game_packages WHERE active = 1").fetch_all(&state.db).await.unwrap_or_default();
+    let max_rank = super::rating_rank(&crate::settings::get(&state).await.games_max_rating);
+    let kid_rank = if auth.is_kid { super::rating_rank(&crate::kids::settings(&state, &auth.id).await.games_max_rating) } else { usize::MAX };
+    let items: Vec<Value> = v["items"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|i| !i["package"].as_str().is_some_and(|p| installed.iter().any(|x| x == p)))
+        .filter(|i| {
+            i["games"].as_array().map(|gs| gs.iter().all(|g| { let r = super::rating_rank(super::rating_of(g)); r <= max_rank && r <= kid_rank })).unwrap_or(false)
+        })
+        .collect();
+    Ok(Json(json!({ "items": items, "linked": true })))
+}
+
+#[derive(Deserialize)]
+pub struct OwnPlay {
+    pub slug: String,
+}
+
+/// A link to play your own copy, made by the store for you only (12 hours). The game's files go
+/// from the store to your device.
+pub async fn own_play(State(state): State<Shared>, auth: AuthUser, Json(r): Json<OwnPlay>) -> ApiResult<Json<Value>> {
+    super::require_enabled(&state)?;
+    let Some(t) = member_token(&state, &auth.id).await else { return Err(AppError::bad("Link your Llamble account first (My Settings → Llamble account)")) };
+    let res = store::http().post(format!("{}/api/member/play", store::store_url())).bearer_auth(&t).json(&json!({ "slug": r.slug })).send().await.map_err(|_| AppError::bad("Couldn't reach the Llamble Store"))?;
+    let ok = res.status().is_success();
+    let v: Value = res.json().await.unwrap_or(Value::Null);
+    if !ok {
+        return Err(AppError::bad(v["error"].as_str().unwrap_or("The store didn't open the game").to_string()));
+    }
+    let base = store::store_url();
+    let base = base.trim_end_matches('/');
+    let rel = |k: &str| v[k].as_str().filter(|u| u.starts_with("/own/")).map(|u| format!("{base}{u}"));
+    let (Some(url), Some(root)) = (rel("url"), rel("base")) else { return Err(AppError::bad("The store's answer wasn't readable")) };
+    Ok(Json(json!({ "url": url, "base": root, "version": v["version"], "package": v["package"], "title": v["title"] })))
+}

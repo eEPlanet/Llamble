@@ -29,6 +29,12 @@ revoked = set()  # revoked purchases (gone from the member's list; lends "revoki
 members = {}  # member token -> {member, account}
 codes = {}  # one-time code -> member token
 next_account = {"email": ""}  # who "signs in" at the next /link/member
+own_games = {}  # store account (email) -> [{slug, title, package, version, games}] (own.rs: single-player, played from the store)
+OWN_GAME_HTML = b"""<!doctype html><title>own</title><script>
+var got=[];window.addEventListener('message',function(e){if(e.source!==parent)return;var m=JSON.parse(e.data);got.push(m);document.title=JSON.stringify(got.map(function(x){return x.op}));
+if(m.op==='start'&&got.filter(function(x){return x.op==='start'}).length===1){window.__start=m;parent.postMessage(JSON.stringify({op:'game_ended',session:m.session,outcome:{winners:[0]}}),'*')}});
+window.__ctx=new URLSearchParams(location.search).get('llamble');parent.postMessage(JSON.stringify({op:'hello'}),'*');
+</script><body>own copy</body>""" 
 updates_on = {"on": False}
 
 
@@ -215,6 +221,16 @@ class H(BaseHTTPRequestHandler):
             self.send_response(303)
             self.send_header("Location", g("return") + "?" + urlencode({"code": code, "state": g("state")}))
             self.end_headers(); return
+        if u.path == "/api/member/own":
+            m = members.get((self.headers.get("Authorization") or "")[7:])
+            if not m or not linked["on"]: return self.reply({"error": "not linked"}, 401)
+            return self.reply({"items": own_games.get(m["account"], [])})
+        if u.path.startswith("/own/"):
+            parts = u.path.split("/")
+            if len(parts) < 4 or not parts[2].startswith("tkt-"): return self.reply({"error": "gone"}, 410)
+            b = OWN_GAME_HTML
+            self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8"); self.send_header("Content-Length", str(len(b)))
+            self.send_header("Access-Control-Allow-Origin", "*"); self.end_headers(); self.wfile.write(b); return
         if u.path == "/api/member/licenses":
             m = members.get((self.headers.get("Authorization") or "")[7:])
             if not m or not linked["on"]: return self.reply({"error": "not linked"}, 401)
@@ -284,6 +300,11 @@ class H(BaseHTTPRequestHandler):
             if not m or not linked["on"]: return self.reply({"error": "not linked"}, 401)
             here = seen_link.get("id")
             lid = body.get("purchase") or next((p for p, o in owned.get(m["account"], {}).items() if o["slug"] == body.get("slug")), None)
+            if u.path == "/api/member/play":
+                g = next((x for x in own_games.get(m["account"], []) if x["slug"] == body.get("slug")), None)
+                if not g: return self.reply({"error": "You don't own this game"}, 403)
+                t = "tkt-" + hashlib.sha256((m["account"] + g["slug"]).encode()).hexdigest()[:16]
+                return self.reply({"url": f"/own/{t}/client/web/index.html", "base": f"/own/{t}/", "entry": "client/web/index.html", "version": g["version"], "package": g["package"], "title": g["title"]})
             if u.path in ("/api/member/lend", "/api/member/take-back"): lend_calls.append(dict(body))
             if u.path == "/api/member/lend":
                 o = owned.get(m["account"], {}).get(lid)
