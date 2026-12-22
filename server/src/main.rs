@@ -41,6 +41,15 @@ use tower_http::trace::TraceLayer;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // first, before anything writes to stdout. Windows: start a game or app server in its app container (sandbox_win.rs)
+    #[cfg(windows)]
+    if std::env::args().nth(1).as_deref() == Some("sandbox-run") {
+        sandbox::win::run_helper(&std::env::args().nth(2).unwrap_or_default());
+    }
+    #[cfg(windows)]
+    if std::env::args().nth(1).as_deref() == Some("sandbox-selftest") {
+        std::process::exit(sandbox::selftest().await);
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

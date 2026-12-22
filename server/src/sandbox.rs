@@ -16,7 +16,9 @@
 //! Everything that needs memory is prepared before the fork ([`Jail::new`]); the child only
 //! makes plain system calls ([`Jail::apply`]), which is what `pre_exec` requires.
 //!
-//! On other systems (the Windows server) nothing is locked yet: [`Jail::files_locked`] and
+//! On Windows (the Windows server) the process runs in an AppContainer with no capabilities
+//! (sandbox_win.rs): it reaches only its own folders, which Llamble grants it, and has no
+//! network. On other systems nothing is locked: [`Jail::files_locked`] and
 //! [`Jail::network_locked`] say so, and admins see it in Settings → Games / Apps.
 
 use std::path::{Path, PathBuf};
@@ -40,6 +42,7 @@ impl Places {
 /// System folders any program needs to start (libraries, the loader, time zones,
 /// certificates). Not /home, /root, /run (where the Docker socket can be), /srv, /mnt, /media,
 /// /var, nor the rest of /etc.
+#[cfg(target_os = "linux")]
 const SYSTEM_READ: &[&str] = &[
     "/usr", "/lib", "/lib64", "/lib32", "/libx32", "/bin", "/sbin", "/nix/store",
     "/etc/ld.so.cache", "/etc/ld.so.conf", "/etc/ld.so.conf.d", "/etc/localtime", "/etc/timezone",
@@ -52,9 +55,15 @@ const SYSTEM_READ: &[&str] = &[
     "/proc", "/sys",
 ];
 /// Devices any program may read and write.
+#[cfg(target_os = "linux")]
 const SYSTEM_DEVICES: &[&str] = &["/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom", "/dev/tty"];
 /// Shared memory some runtimes need (read, write, make files).
+#[cfg(target_os = "linux")]
 const SYSTEM_WRITE: &[&str] = &["/dev/shm"];
+
+#[cfg(windows)]
+#[path = "sandbox_win.rs"]
+pub mod win;
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -226,8 +235,13 @@ pub struct Jail {
     ruleset: Option<linux::Ruleset>,
     #[cfg(target_os = "linux")]
     filter: Vec<libc::sock_filter>,
+    /// Windows: the folders to grant its app container (None: not locked)
+    #[cfg(windows)]
+    places: Option<Places>,
     /// TMPDIR for the process
     pub scratch: Option<PathBuf>,
+    /// its stderr goes nowhere (referees)
+    pub stderr_null: bool,
 }
 
 // the filter is plain data and the ruleset an fd: both fine to hand to the pre_exec closure
@@ -259,9 +273,15 @@ impl Jail {
             } else {
                 None
             };
-            Jail { ruleset, filter: linux::no_network_filter(), scratch }
+            Jail { ruleset, filter: linux::no_network_filter(), scratch, stderr_null: false }
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        {
+            let mut j = Jail::none(scratch);
+            j.places = Some(places.clone());
+            j
+        }
+        #[cfg(not(any(target_os = "linux", windows)))]
         {
             let _ = places;
             Jail::none(scratch)
@@ -274,24 +294,72 @@ impl Jail {
             ruleset: None,
             #[cfg(target_os = "linux")]
             filter: vec![],
+            #[cfg(windows)]
+            places: None,
             scratch,
+            stderr_null: false,
         }
     }
 
     /// It can only reach its own folders.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn files_locked(&self) -> bool {
         #[cfg(target_os = "linux")]
         return self.ruleset.is_some();
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        return self.places.is_some();
+        #[cfg(not(any(target_os = "linux", windows)))]
         false
     }
 
     /// It can't make network sockets, whether or not it gets its own network namespace.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn network_locked(&self) -> bool {
         #[cfg(target_os = "linux")]
         return !self.filter.is_empty();
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        return self.places.is_some();
+        #[cfg(not(any(target_os = "linux", windows)))]
         false
+    }
+
+    /// Windows: the command that starts `cmd`'s program in its app container, through the
+    /// helper (sandbox_win.rs), with the same folder, environment and pipes. None: not locked.
+    #[cfg(windows)]
+    pub fn wrap(&self, cmd: &tokio::process::Command) -> Option<std::io::Result<tokio::process::Command>> {
+        let places = self.places.as_ref()?;
+        let std = cmd.as_std();
+        let mut env: Vec<(String, String)> = std.get_envs().filter_map(|(k, v)| Some((k.to_string_lossy().into_owned(), v?.to_string_lossy().into_owned()))).collect();
+        if let Some(t) = &self.scratch {
+            let t = abs(t).to_string_lossy().into_owned();
+            for k in ["TEMP", "TMP"] {
+                if !env.iter().any(|(e, _)| e.eq_ignore_ascii_case(k)) {
+                    env.push((k.to_string(), t.clone()));
+                }
+            }
+        }
+        if !env.iter().any(|(e, _)| e.eq_ignore_ascii_case("SYSTEMROOT")) {
+            if let Ok(r) = std::env::var("SYSTEMROOT") {
+                env.push(("SYSTEMROOT".into(), r));
+            }
+        }
+        let key = places.read.first().map(|p| abs(p).parent().map(|q| q.to_path_buf()).unwrap_or_else(|| abs(p))).unwrap_or_default();
+        let spec = win::Spec {
+            container: win::container_name(&key.to_string_lossy()),
+            exe: abs(Path::new(std.get_program())),
+            args: std.get_args().map(|a| a.to_string_lossy().into_owned()).collect(),
+            cwd: std.get_current_dir().map(abs),
+            env,
+            read: places.read.iter().map(|p| abs(p)).collect(),
+            write: places.write.iter().map(|p| abs(p)).collect(),
+        };
+        Some(win::helper_command(&spec).map(|mut c| {
+            c.stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(if self.stderr_null { std::process::Stdio::null() } else { std::process::Stdio::piped() })
+                .kill_on_drop(true);
+            c
+        }))
     }
 
     /// Lock the calling process in. Runs in the child between fork and exec: plain system
@@ -373,7 +441,9 @@ pub fn files_lock_available() -> bool {
     }
     #[cfg(target_os = "linux")]
     return linux::abi() > 0;
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    return true;
+    #[cfg(not(any(target_os = "linux", windows)))]
     false
 }
 
@@ -387,4 +457,66 @@ pub fn scratch_dir(data: &Path, kind: &str, name: &str) -> PathBuf {
 /// Empty every scratch folder (at start, before any package runs).
 pub fn clear_scratch(data: &Path) {
     let _ = std::fs::remove_dir_all(data.join("sandbox-tmp"));
+}
+
+/// `llamble-server sandbox-selftest` (Windows; the build runs it): starts programs the way game
+/// servers start and checks the lock holds: a file in Llamble's data can't be read, the
+/// package's own file can, the scratch folder can be written, and the network can't be reached.
+/// Exit code 0 when all of that holds.
+#[cfg(windows)]
+pub async fn selftest() -> i32 {
+    let root = std::env::temp_dir().join(format!("llamble-selftest-{}", std::process::id()));
+    let (data, pkg, scratch) = (root.join("data"), root.join("data").join("games").join("t").join("1"), root.join("data").join("sandbox-tmp").join("t"));
+    let _ = std::fs::create_dir_all(&pkg);
+    let _ = std::fs::write(data.join("llamble.db"), "SECRET");
+    let _ = std::fs::write(pkg.join("own.txt"), "OWN");
+    let sys = std::env::var("SYSTEMROOT").unwrap_or_else(|_| r"C:\Windows".into());
+    let cmd_exe = PathBuf::from(&sys).join("System32").join("cmd.exe");
+    let curl = PathBuf::from(&sys).join("System32").join("curl.exe");
+    let run = |exe: PathBuf, args: Vec<String>| {
+        let (pkg, scratch) = (pkg.clone(), scratch.clone());
+        async move {
+            let jail = Jail::new(&Places::package(&pkg, &scratch));
+            let mut c = tokio::process::Command::new(&exe);
+            c.args(&args).env_clear().current_dir(&pkg);
+            let w = jail.wrap(&c).expect("locked")?;
+            let mut w = w;
+            let out = w.spawn()?.wait_with_output().await?;
+            Ok::<_, std::io::Error>((out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).trim().to_string(), String::from_utf8_lossy(&out.stderr).trim().to_string()))
+        }
+    };
+    let mut fails = 0;
+    let mut check = |what: &str, good: bool, detail: String| {
+        println!("{} {what}: {detail}", if good { "ok  " } else { "FAIL" });
+        if !good {
+            fails += 1;
+        }
+    };
+    let c = |s: &str| vec!["/d".to_string(), "/c".to_string(), s.to_string()];
+    match run(cmd_exe.clone(), c(r"type ..\..\..\llamble.db")).await {
+        Ok((code, out, err)) => check("Llamble's database can't be read", code != 0 && !out.contains("SECRET"), format!("exit {code} {out} {err}")),
+        Err(e) => check("Llamble's database can't be read", false, format!("couldn't start: {e}")),
+    }
+    match run(cmd_exe.clone(), c("type own.txt")).await {
+        Ok((code, out, err)) => check("its own package can be read", code == 0 && out.contains("OWN"), format!("exit {code} {out} {err}")),
+        Err(e) => check("its own package can be read", false, format!("couldn't start: {e}")),
+    }
+    match run(cmd_exe.clone(), c(r"echo hi>..\..\..\sandbox-tmp\t\w.txt&& type ..\..\..\sandbox-tmp\t\w.txt")).await {
+        Ok((code, out, err)) => check("its scratch folder can be written", code == 0 && out.contains("hi"), format!("exit {code} {out} {err}")),
+        Err(e) => check("its scratch folder can be written", false, format!("couldn't start: {e}")),
+    }
+    if curl.exists() {
+        match run(curl, vec!["-s".into(), "-m".into(), "8".into(), "-o".into(), "NUL".into(), "-w".into(), "%{http_code}".into(), "https://github.com".into()]).await {
+            Ok((code, out, err)) => check("the network can't be reached", code != 0, format!("exit {code} {out} {err}")),
+            Err(e) => check("the network can't be reached", false, format!("couldn't start: {e}")),
+        }
+    }
+    let _ = std::fs::remove_dir_all(&root);
+    if fails == 0 {
+        println!("sandbox selftest: all good");
+        0
+    } else {
+        println!("sandbox selftest: {fails} failed");
+        1
+    }
 }

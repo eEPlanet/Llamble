@@ -299,6 +299,7 @@ pub fn idle_s(conf: &Value) -> i64 {
 
 /// Whether game server processes can be put in their own network namespace here (learned the
 /// first time one starts): None not tried yet.
+#[cfg(target_os = "linux")]
 static NETNS: Lazy<StdMutex<Option<bool>>> = Lazy::new(|| StdMutex::new(None));
 /// Whether the last package process that started here was locked into its own folders
 /// (sandbox.rs): None, none started yet.
@@ -372,7 +373,15 @@ pub fn spawn_isolated(make: impl Fn() -> tokio::process::Command, jail: crate::s
             }
         }
     }
-    // (not Linux, or the locks failed): runs like any program; admins are told
+    #[cfg(windows)]
+    if let Some(w) = jail.wrap(&make()) {
+        // the helper refuses to start the program if the lock can't be put on (fails closed)
+        let c = w?.spawn()?;
+        *FILES_LOCKED.lock().unwrap() = Some(true);
+        *NET_LOCKED.lock().unwrap() = Some(true);
+        return Ok((c, true));
+    }
+    // (not Linux or Windows, or the locks failed): runs like any program; admins are told
     let c = make().spawn()?;
     *FILES_LOCKED.lock().unwrap() = Some(false);
     *NET_LOCKED.lock().unwrap() = Some(false);

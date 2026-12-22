@@ -309,6 +309,11 @@ jobs:
       - name: Server
         working-directory: server
         run: cargo build --release --locked
+      # game and app servers run locked in an AppContainer: if the lock doesn't hold on this
+      # Windows, the build stops here and nothing ships (src/sandbox_win.rs)
+      - name: Game server lock-in check
+        working-directory: server
+        run: .\target\release\llamble-server.exe sandbox-selftest
       - name: Tray app
         working-directory: server-app
         run: cargo build --release
