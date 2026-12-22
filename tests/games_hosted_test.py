@@ -481,7 +481,10 @@ admin(hosting="players", relay_only=False)
 ok(requests.post(B + "/api/games/hosting/test-network", headers=H(A), json={"user": ZID, "kind": None}))
 ok(requests.post(B + "/api/games/hosting/test-network", headers=H(A), json={"user": XID, "kind": None}))
 ok(requests.put(B + "/api/games/hosting/me", headers=H(Y), json={"always_relay": True}))
-demo = subprocess.run(["node", os.path.join(HERE, "hosted_demo.cjs"), B, json.dumps({"host": W, "direct": X, "relayed": Y, "package": DEMO, "admin": A})], capture_output=True, text=True, timeout=120)
+# the desktop app trusts only the Store key built into it (security H1): the demo's agent is
+# told to trust this test's fake Store too, the way the app's own tests do
+demo_env = dict(os.environ, LLAMBLE_TRUST_STORE_KEY=fake_store.PUB)
+demo = subprocess.run(["node", os.path.join(HERE, "hosted_demo.cjs"), B, json.dumps({"host": W, "direct": X, "relayed": Y, "package": DEMO, "admin": A})], capture_output=True, text=True, timeout=120, env=demo_env)
 print(demo.stdout)
 assert demo.returncode == 0, demo.stdout[-2000:] + demo.stderr[-2000:]
 print("games_hosted_test: all good")
