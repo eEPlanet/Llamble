@@ -38,6 +38,7 @@ import { reasonLabel, unblock } from "../safety";
 import { Recordings } from "./Library";
 import { ACCENTS, DEFAULT_ACCENT, THEMES, applyAccent, resetAccent, applyTheme, currentAccent, currentTheme, customAccent, customBase, setCustomAccent, setCustomBase, themeFromBase } from "../theme";
 import { androidListener, androidSend, isAndroidApp } from "../android";
+import { BugReportsTab } from "./BugReport";
 import { appUpdates, setTestBuilds, useTestBuilds } from "../testbuilds";
 
 /** Shows the problem instead of a blank window when a settings page crashes. */
@@ -679,6 +680,7 @@ export function UserSettings({ tab: initial }: { tab?: string }) {
         { id: "running", label: "What's running", hidden: !me.is_admin && !gamesManager },
         { id: "remote", label: "Remote Access", hidden: me.instance_role !== "master" },
         { id: "end-section", label: "", section: true },
+        { id: "bugs", label: "Report a bug" },
         { id: "tutorial", label: "Tutorial" },
         { id: "about", label: "About" },
         { id: "logout", label: "Log Out", danger: true },
@@ -724,6 +726,7 @@ export function UserSettings({ tab: initial }: { tab?: string }) {
       )}
       {tab === "about" && <About />}
       {tab === "tutorial" && <TutorialTab />}
+      {tab === "bugs" && <BugReportsTab />}
       {tab === "logout" && (
         <div>
           <h2>Log out</h2>

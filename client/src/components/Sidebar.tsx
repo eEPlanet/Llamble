@@ -25,6 +25,7 @@ import { gameName, hubPackage, isGameHub, openGameHub, useGames } from "../gameh
 import { LobbySide, lobbyTitle } from "./GameHub";
 import { setGameVoiceWanted, useGameVoice } from "../gamevoice";
 import { hotkeyLabel } from "../overlay";
+import { openBugReport } from "./BugReport";
 
 export function Sidebar() {
   const gid = useStore((s) => s.selectedGuild);
@@ -891,6 +892,8 @@ function UserPanel() {
         .concat([
           { separator: true, label: "" } as any,
           { label: (my.hide_activity ? "✓ " : "") + "🙈 Hide what I'm doing", onClick: () => setMine({ hide_activity: !my.hide_activity }) },
+          { separator: true, label: "" } as any,
+          { label: "🐞 Report a bug", onClick: () => openBugReport("bug") },
           { separator: true, label: "" } as any,
           { label: "Log Out", onClick: logout, danger: true } as any,
         ]),

@@ -344,6 +344,7 @@ pub fn router(state: Shared) -> Router<Shared> {
         .merge(crate::apps::routes())
         .merge(crate::spaces::routes())
         .merge(crate::town::routes())
+        .merge(crate::bugs::routes())
         .route("/api/bot/dm", post(bot_dm))
         .route("/api/guilds/{gid}/bot", get(crate::bot::get_settings).patch(crate::bot::update_settings))
 }

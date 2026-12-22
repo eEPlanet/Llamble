@@ -78,6 +78,8 @@ run app_lobbies LLAMBLE_STORE_URL=http://127.0.0.1:8188 LLAMBLE_APP_LOBBY_IDLE_M
 run apps_idle LLAMBLE_STORE_URL=http://127.0.0.1:8188 LLAMBLE_APP_IDLE_S=2 LLAMBLE_APP_IDLE_TICK_MS=300 LLAMBLE_APP_HERE_MS=1500 -- apps_idle_test.py http://127.0.0.1:8099
 run space_types LLAMBLE_STORE_URL=http://127.0.0.1:8188 -- space_types_test.py http://127.0.0.1:8099
 run town LLAMBLE_STORE_URL=http://127.0.0.1:8188 -- town_test.py http://127.0.0.1:8099
+# Report a bug against the real Llamble Store (its binary: LLAMBLE_STORE_BIN, from the Llamble-Store repo)
+if [ -x "${LLAMBLE_STORE_BIN:-}" ]; then run bugs LLAMBLE_STORE_URL=http://127.0.0.1:8188 -- bugs_test.py http://127.0.0.1:8099 "$LLAMBLE_STORE_BIN"; else echo "SKIP bugs (set LLAMBLE_STORE_BIN to the Llamble Store binary)"; fi
 run stage "${LK[@]}" -- stage_test.py http://127.0.0.1:8099
 run alarms -- alarms_test.py http://127.0.0.1:8099
 NEWS_KEY=$(python3 -c "import base64;from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey as K;from cryptography.hazmat.primitives import serialization as s;print(base64.b64encode(K.from_private_bytes(bytes(range(32))).public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw)).decode())")

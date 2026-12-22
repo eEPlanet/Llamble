@@ -1,6 +1,8 @@
 import React from "react";
 import { applyTheme } from "./theme";
 applyTheme();
+import { installLogCapture } from "./bugreport";
+installLogCapture();
 import { checkGateway, isQuiet, ringQuiet, wake } from "./gateway";
 import { useCalls } from "./calls";
 import { session } from "./api";
