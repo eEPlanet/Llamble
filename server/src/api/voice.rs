@@ -9,8 +9,80 @@ use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+/// How long a voice room token from `join` works.
+const TOKEN_S: i64 = 6 * 3600;
+
 async fn mint_livekit_token(state: &Shared, room: &str, identity: &str, name: &str, sources: &[&str]) -> ApiResult<String> {
-    mint_token_ttl(state, room, identity, name, sources, 6 * 3600).await
+    let t = mint_token_ttl(state, room, identity, name, sources, TOKEN_S).await?;
+    TOKENS.entry(identity.to_string()).or_default().insert(room.to_string(), crate::error::now_ms());
+    BARRED.remove(&(identity.to_string(), room.to_string()));
+    Ok(t)
+}
+
+/// The voice rooms each person got a token for, and when (it works for TOKEN_S).
+static TOKENS: once_cell::sync::Lazy<dashmap::DashMap<String, std::collections::HashMap<String, i64>>> = once_cell::sync::Lazy::new(Default::default);
+/// People taken out of a room who may still hold a working token for it: (person, room) ->
+/// until when. The voice watcher puts them out again if they come back with it.
+static BARRED: once_cell::sync::Lazy<dashmap::DashMap<(String, String), i64>> = once_cell::sync::Lazy::new(Default::default);
+
+/// Kicked, banned or left a server (`guild`), or their account is gone (None): out of that
+/// server's voice rooms right away, on the voice server too, and kept out even with a token
+/// they still hold. Their own app hears they're out ("You were removed from the voice room").
+pub async fn remove_from_voice(state: &Shared, user_id: &str, guild: Option<&str>) {
+    let now = crate::error::now_ms();
+    let in_guild: Option<std::collections::HashSet<String>> = match guild {
+        Some(g) => Some(sqlx::query_scalar::<_, String>("SELECT id FROM channels WHERE guild_id = ?").bind(g).fetch_all(&state.db).await.unwrap_or_default().into_iter().collect()),
+        None => None,
+    };
+    let counts = |room: &str| in_guild.as_ref().map(|s| s.contains(room)).unwrap_or(true);
+    let mut rooms: Vec<String> = TOKENS
+        .get(user_id)
+        .map(|t| t.iter().filter(|(r, at)| now - **at < TOKEN_S * 1000 && counts(r)).map(|(r, _)| r.clone()).collect())
+        .unwrap_or_default();
+    let current = state.hub.voice.get(user_id).map(|v| (v.channel_id.clone(), v.guild_id.clone()));
+    if let Some((room, gid)) = current {
+        if guild.is_none() || gid.as_deref() == guild {
+            leave_voice(state, user_id).await;
+            state.hub.send_user(user_id, "VOICE_STATE_UPDATE", &json!({ "user_id": user_id, "channel_id": null, "guild_id": gid }));
+            if !rooms.contains(&room) {
+                rooms.push(room);
+            }
+        }
+    }
+    for room in rooms {
+        let at = TOKENS.get(user_id).and_then(|t| t.get(&room).copied()).unwrap_or(now);
+        BARRED.insert((user_id.to_string(), room.clone()), at + TOKEN_S * 1000);
+        if let Some(mut t) = TOKENS.get_mut(user_id) {
+            t.remove(&room);
+        }
+        let (st, u) = (state.clone(), user_id.to_string());
+        tokio::spawn(async move {
+            remove_participant(&st, &room, &u).await;
+        });
+    }
+}
+
+/// The voice watcher's part: anyone barred from a room who is back in it on the voice server
+/// (with an old token) is put out again; bars end when the tokens would have.
+async fn sweep_barred(state: &Shared) {
+    let now = crate::error::now_ms();
+    BARRED.retain(|_, until| *until > now);
+    let bars: Vec<(String, String)> = BARRED.iter().map(|e| e.key().clone()).collect();
+    let mut by_room: std::collections::HashMap<String, Vec<String>> = Default::default();
+    for (u, room) in bars {
+        // came back the proper way (a new token from join): not barred any more
+        if state.hub.voice.get(&u).map(|v| v.channel_id == room).unwrap_or(false) {
+            continue;
+        }
+        by_room.entry(room).or_default().push(u);
+    }
+    for (room, users) in by_room {
+        let Some(present) = room_identities(state, &room).await else { continue };
+        for u in users.into_iter().filter(|u| present.contains(u)) {
+            tracing::info!("{u} came back into voice room {room} after being removed: out again");
+            remove_participant(state, &room, &u).await;
+        }
+    }
 }
 
 /// A voice server token good for `ttl_s` seconds (to join; the voice server refreshes it while
@@ -669,6 +741,7 @@ pub fn watch_calls(state: Shared) {
             if !crate::voice_server::enabled(&state) {
                 continue;
             }
+            sweep_barred(&state).await;
             let mut rooms: std::collections::HashMap<String, Vec<String>> = Default::default();
             for v in state.hub.voice.iter() {
                 rooms.entry(v.channel_id.clone()).or_default().push(v.user_id.clone());

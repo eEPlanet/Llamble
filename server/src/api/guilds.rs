@@ -675,6 +675,8 @@ pub async fn update_member(State(state): State<Shared>, auth: AuthUser, Path((gi
 pub(crate) async fn remove_member_inner(state: &Shared, gid: &str, uid: &str) -> ApiResult<()> {
     let members = crate::state::guild_member_ids(&state.db, gid).await;
     sqlx::query("DELETE FROM members WHERE guild_id = ? AND user_id = ?").bind(gid).bind(uid).execute(&state.db).await?;
+    // out of the server's voice rooms too, on the voice server, not only in the lists
+    crate::api::voice::remove_from_voice(state, uid, Some(gid)).await;
     state.hub.send_users(&members, "GUILD_MEMBER_REMOVE", &json!({ "guild_id": gid, "user_id": uid }));
     state.hub.send_user(uid, "GUILD_DELETE", &json!({ "id": gid }));
     Ok(())

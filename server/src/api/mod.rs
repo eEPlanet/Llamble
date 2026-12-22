@@ -571,7 +571,7 @@ async fn admin_delete_user(State(state): State<Shared>, auth: AuthUser, Path(uid
     }
     sqlx::query("UPDATE users SET username = 'deleted-' || id, display_name = 'Deleted User', password_hash = '!', recovery_hash = NULL, email = NULL, instance_role = 'user', avatar_file_id = NULL, is_admin = 0, bio = '', banner = '', erased = 1 WHERE id = ?")
         .bind(&uid).execute(&state.db).await?;
-    crate::api::voice::leave_voice(&state, &uid).await;
+    crate::api::voice::remove_from_voice(&state, &uid, None).await;
     state.hub.kick_user(&uid);
     Ok(Json(json!({ "ok": true })))
 }
@@ -616,7 +616,7 @@ async fn delete_me(State(state): State<Shared>, auth: AuthUser, Json(req): Json<
         .bind(&uid)
         .execute(&state.db)
         .await?;
-    crate::api::voice::leave_voice(&state, &uid).await;
+    crate::api::voice::remove_from_voice(&state, &uid, None).await;
     state.hub.kick_user(&uid);
     Ok(Json(json!({ "deleted": true })))
 }
