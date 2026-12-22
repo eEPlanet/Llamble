@@ -3355,7 +3355,10 @@ function RunningServers() {
       <p className="muted small">Each game runs its own server here. Turning one off ends the games on it until you turn it back on.</p>
       {(live?.host || r.host) && <HostLine h={live?.host || r.host} />}
       {r.network_blocked === false && (
-        <p className="muted small network-note">Network not blocked on this system: game servers here could reach the network. (On Linux they're blocked when the system allows a network namespace.)</p>
+        <p className="muted small network-note">Network not blocked on this system: game servers here could reach the network. (On Linux they're always blocked.)</p>
+      )}
+      {r.files_locked === false && (
+        <p className="muted small network-note">Files not locked on this system: game and app servers here could read all of Llamble's data. Only add games you trust. (On Linux 5.13 or newer with Landlock on, each one reaches only its own files.)</p>
       )}
       {r.packages.map((p: any) => {
         const procs = r.servers.filter((s: any) => s.package === p.id);

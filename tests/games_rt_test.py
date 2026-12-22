@@ -529,6 +529,16 @@ nf = ew.wait_bin(lambda f: f["p"].startswith(b"net:"), "net answer")
 assert nf["p"] == (b"net:blocked" if blocked else b"net:open"), (nf["p"], blocked)
 print("network blocked here:", blocked)
 
+# ---- the game's server can't read Llamble's database or Llamble's own environment, but can
+# use its scratch folder (when this system can lock files in: Linux with Landlock)
+locked = servers()["files_locked"]
+ew.send_bin(MS, b"files", reliable=True)
+ff = ew.wait_bin(lambda f: f["p"].startswith(b"files:"), "files answer")
+assert ff["p"] == b"files:locked" if locked else ff["p"].startswith(b"files:open"), (ff["p"], locked)
+if os.environ.get("LLAMBLE_EXPECT_LOCKS") == "1":
+    assert locked and blocked, (locked, blocked)
+print("files locked here:", locked)
+
 # ---- the server flags a player: the host hears the first time, the second time they're out
 ey.send_bin(MS, b"kick", reliable=True)
 nt = ew.wait(lambda m: m["op"] == "notice" and m["code"] == "server_flag", "host warned")

@@ -126,7 +126,7 @@ pub fn log_lines(app: &str) -> Vec<String> {
 pub fn status(app: &str) -> Value {
     let crashes = CRASHES.get(app).map(|c| c.len()).unwrap_or(0);
     match RUNNING.get(app) {
-        Some(p) if p.alive.load(Ordering::Relaxed) && *p.ready.borrow() => json!({ "state": "running", "version": p.version, "since": p.started_at, "pid": p.pid, "network_blocked": p.netns, "crashes": crashes }),
+        Some(p) if p.alive.load(Ordering::Relaxed) && *p.ready.borrow() => json!({ "state": "running", "version": p.version, "since": p.started_at, "pid": p.pid, "network_blocked": p.netns, "files_locked": crate::games::rt::files_locked(), "crashes": crashes }),
         Some(p) if p.alive.load(Ordering::Relaxed) => json!({ "state": "starting", "version": p.version, "since": p.started_at }),
         _ if gave_up(app) => json!({ "state": "crashed", "crashes": crashes }),
         _ => {
@@ -211,8 +211,14 @@ async fn start(state: &Shared, app: &str) -> Result<Arc<AppProc>, String> {
         }
         cmd
     };
-    // app servers never open network connections (they ask Llamble: web.lookup)
-    let (mut child, netns) = crate::games::rt::spawn_isolated(make).map_err(|e| format!("couldn't start the app's server: {e}"))?;
+    // app servers never open network connections (they ask Llamble: web.lookup), and reach
+    // only their own package (read only), their data folder and a scratch folder
+    // (and the pictures people upload to it, which Llamble hands it by path)
+    let scratch = crate::sandbox::scratch_dir(&state.cfg.data_dir, "app", app);
+    let uploads = super::bridge::uploads_dir(state, app);
+    let _ = tokio::fs::create_dir_all(&uploads).await;
+    let jail = crate::sandbox::Jail::new(&crate::sandbox::Places { read: vec![dir.clone(), uploads], write: vec![scratch, data.clone()] });
+    let (mut child, netns) = crate::games::rt::spawn_isolated(make, jail).map_err(|e| format!("couldn't start the app's server: {e}"))?;
     let mut stdin = child.stdin.take().ok_or("no stdin")?;
     let stdout = child.stdout.take().ok_or("no stdout")?;
     let stderr = child.stderr.take();

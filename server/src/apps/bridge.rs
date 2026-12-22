@@ -33,7 +33,9 @@ pub struct Upload {
 
 static UPLOADS: Lazy<DashMap<String, Upload>> = Lazy::new(Default::default);
 
-fn uploads_dir(state: &Shared, app: &str) -> PathBuf {
+/// Where an app's uploads wait to be claimed. The app's server may read it (sandbox.rs), so the
+/// folder itself stays: only what's in it is removed.
+pub fn uploads_dir(state: &Shared, app: &str) -> PathBuf {
     super::abs(&state.cfg.data_dir).join("app-uploads").join(app)
 }
 
@@ -45,7 +47,11 @@ fn upload_ttl_ms() -> i64 {
 pub fn start_sweeper(state: Shared) {
     tokio::spawn(async move {
         // anything left from before a restart
-        let _ = tokio::fs::remove_dir_all(super::abs(&state.cfg.data_dir).join("app-uploads")).await;
+        if let Ok(mut apps) = tokio::fs::read_dir(super::abs(&state.cfg.data_dir).join("app-uploads")).await {
+            while let Ok(Some(a)) = apps.next_entry().await {
+                empty_dir(&a.path()).await;
+            }
+        }
         loop {
             tokio::time::sleep(Duration::from_millis((upload_ttl_ms() as u64 / 4).clamp(200, 300_000))).await;
             let now = now_ms();
@@ -60,7 +66,20 @@ pub fn start_sweeper(state: Shared) {
 
 pub async fn drop_uploads(state: &Shared, app: &str) {
     UPLOADS.retain(|_, u| u.app != app);
-    let _ = tokio::fs::remove_dir_all(uploads_dir(state, app)).await;
+    empty_dir(&uploads_dir(state, app)).await;
+}
+
+/// Remove everything in a folder but the folder itself (a running app's lock names it).
+async fn empty_dir(dir: &std::path::Path) {
+    let Ok(mut rd) = tokio::fs::read_dir(dir).await else { return };
+    while let Ok(Some(e)) = rd.next_entry().await {
+        let p = e.path();
+        if e.file_type().await.map(|t| t.is_dir()).unwrap_or(false) {
+            let _ = tokio::fs::remove_dir_all(&p).await;
+        } else {
+            let _ = tokio::fs::remove_file(&p).await;
+        }
+    }
 }
 
 /// The upload ids that appear anywhere in a call's params (theirs, for this app).

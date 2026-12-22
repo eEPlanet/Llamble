@@ -182,7 +182,9 @@ A native program can't be sandboxed the way a web game is: it can reach the PC l
 
 **Built:**
 - The desktop app downloads a native build only from its own Llamble. It checks the store's signature on the manifest against the store's key built into the app (not one a server hands it), that the manifest is for that package and version, and every file's SHA-256, before it runs anything. It checks again at every launch.
-- Game servers and referees run on the Llamble with an empty environment, in their package's folder, and real-time game servers get no network access.
+- Game servers, referees and app servers run on the Llamble with an empty environment (only `TMPDIR`, a scratch folder of their own), in their package's folder, and with no network access.
+- On a Linux Llamble (the Docker image included) each one is locked in with Landlock and a seccomp filter: it can read only its own package and the system's libraries, write only its scratch folder (and an app its own data folder), and can't open network sockets, signal Llamble or read Llamble's memory. Llamble's database, keys, uploads and other packages' files are out of its reach. Needs Linux 5.13 or newer with Landlock turned on; where it's missing, admins see "Files not locked on this system" in Settings → Games.
+- The Windows server doesn't lock them in yet: there a game or app server can read what the Llamble user can.
 
 **Planned:**
 - Verified publisher accounts and Authenticode-signed executables, checked at install and launch.

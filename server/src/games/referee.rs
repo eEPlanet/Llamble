@@ -90,7 +90,10 @@ pub async fn get(state: &Shared, id: &str, version: &str) -> Result<Arc<Referee>
             .kill_on_drop(true);
         cmd
     };
-    let (mut child, netns) = super::rt::spawn_isolated(make).map_err(|e| format!("couldn't start the referee: {e}"))?;
+    // its own package (read only) and a scratch folder: never the rest of Llamble's data
+    let scratch = crate::sandbox::scratch_dir(&state.cfg.data_dir, "referee", &k);
+    let jail = crate::sandbox::Jail::new(&crate::sandbox::Places::package(&dir, &scratch));
+    let (mut child, netns) = super::rt::spawn_isolated(make, jail).map_err(|e| format!("couldn't start the referee: {e}"))?;
     let mut stdin = child.stdin.take().ok_or("no stdin")?;
     let stdout = child.stdout.take().ok_or("no stdout")?;
     let pending: Arc<std::sync::Mutex<HashMap<u64, oneshot::Sender<Value>>>> = Default::default();

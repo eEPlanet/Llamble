@@ -18,6 +18,7 @@ mod models;
 mod perms;
 mod pushes;
 mod relay;
+mod sandbox;
 mod remote;
 mod settings;
 mod shows;
@@ -109,6 +110,7 @@ async fn main() -> anyhow::Result<()> {
     voicebot::migrate(&state.db).await?;
     tts::migrate(&state.db).await?;
     settings::load_into_cache(&state).await;
+    sandbox::clear_scratch(&state.cfg.data_dir);
     games::init(&state).await;
     apps::init(&state).await;
     spaces::init(&state).await;

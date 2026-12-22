@@ -300,46 +300,82 @@ pub fn idle_s(conf: &Value) -> i64 {
 /// Whether game server processes can be put in their own network namespace here (learned the
 /// first time one starts): None not tried yet.
 static NETNS: Lazy<StdMutex<Option<bool>>> = Lazy::new(|| StdMutex::new(None));
+/// Whether the last package process that started here was locked into its own folders
+/// (sandbox.rs): None, none started yet.
+static FILES_LOCKED: Lazy<StdMutex<Option<bool>>> = Lazy::new(|| StdMutex::new(None));
+/// Whether the last one had no network (a namespace or the socket filter): None, none yet.
+static NET_LOCKED: Lazy<StdMutex<Option<bool>>> = Lazy::new(|| StdMutex::new(None));
 
-/// Start a game server or referee process with no network when this system allows it: on
-/// Linux in its own network namespace (no interfaces but a loopback that's down), with an
-/// unprivileged user namespace if that's what's permitted. If neither is allowed, it starts
-/// normally and admins see "network not blocked on this system". Returns whether it's blocked.
-pub fn spawn_isolated(make: impl Fn() -> tokio::process::Command) -> std::io::Result<(Child, bool)> {
-    let known = *NETNS.lock().unwrap();
-    let off = std::env::var("LLAMBLE_GAME_NO_NETNS").as_deref() == Ok("1");
-    #[cfg(target_os = "linux")]
-    if known != Some(false) && !off {
+/// For the admin pages: whether package servers are locked into their own folders here.
+pub fn files_locked() -> bool {
+    FILES_LOCKED.lock().unwrap().unwrap_or_else(crate::sandbox::files_lock_available)
+}
+
+/// Start a game server, referee or app server locked in as far as this system allows, and
+/// return whether its network is blocked.
+/// - Files: it reaches only the folders in `jail` (its own package, its scratch folder, an
+///   app's data folder) and the system's libraries, never the rest of Llamble's data.
+/// - Network: on Linux its own network namespace (no interfaces but a loopback that's down)
+///   where that's allowed, and in any case a seccomp filter that refuses network sockets, so
+///   it has none in Docker either.
+/// If a lock can't be put on, it starts without it, the log says why and admins see "not
+/// blocked on this system" (the Windows server has no locks yet).
+pub fn spawn_isolated(make: impl Fn() -> tokio::process::Command, jail: crate::sandbox::Jail) -> std::io::Result<(Child, bool)> {
+    let jail = std::sync::Arc::new(jail);
+    let make = || {
         let mut cmd = make();
-        // SAFETY: only async-signal-safe calls (unshare) between fork and exec
-        unsafe {
-            cmd.pre_exec(|| {
-                if libc::unshare(libc::CLONE_NEWNET) == 0 {
-                    return Ok(());
-                }
-                if libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNET) == 0 {
-                    return Ok(());
-                }
-                Err(std::io::Error::last_os_error())
-            });
+        if let Some(t) = &jail.scratch {
+            cmd.env("TMPDIR", crate::apps::abs(t));
         }
-        match cmd.spawn() {
+        cmd
+    };
+    #[cfg(target_os = "linux")]
+    {
+        let known = *NETNS.lock().unwrap();
+        let off = std::env::var("LLAMBLE_GAME_NO_NETNS").as_deref() == Ok("1");
+        let with = |netns: bool| {
+            let mut cmd = make();
+            let j = jail.clone();
+            // SAFETY: only async-signal-safe calls (unshare, prctl, landlock) between fork and exec
+            unsafe {
+                cmd.pre_exec(move || {
+                    if netns && libc::unshare(libc::CLONE_NEWNET) != 0 && libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNET) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    j.apply()
+                });
+            }
+            cmd.spawn()
+        };
+        if known != Some(false) && !off {
+            match with(true) {
+                Ok(c) => {
+                    *NETNS.lock().unwrap() = Some(true);
+                    *FILES_LOCKED.lock().unwrap() = Some(jail.files_locked());
+                    *NET_LOCKED.lock().unwrap() = Some(true);
+                    return Ok((c, true));
+                }
+                Err(e) => {
+                    tracing::warn!("game and app servers can't be put in their own network namespace here ({e}): the socket filter blocks their network instead");
+                    *NETNS.lock().unwrap() = Some(false);
+                }
+            }
+        }
+        match with(false) {
             Ok(c) => {
-                *NETNS.lock().unwrap() = Some(true);
-                return Ok((c, true));
+                *FILES_LOCKED.lock().unwrap() = Some(jail.files_locked());
+                *NET_LOCKED.lock().unwrap() = Some(jail.network_locked());
+                return Ok((c, jail.network_locked()));
             }
             Err(e) => {
-                let plain = make().spawn()?;
-                tracing::warn!("game servers can't be put in their own network namespace here ({e}): their network isn't blocked");
-                *NETNS.lock().unwrap() = Some(false);
-                return Ok((plain, false));
+                tracing::warn!("couldn't lock a game or app server in here ({e}): it runs with Llamble's files and the network");
             }
         }
     }
-    let _ = (known, off);
-    // (not Linux, or turned off): runs with the network; admins are told
+    // (not Linux, or the locks failed): runs like any program; admins are told
     let c = make().spawn()?;
-    *NETNS.lock().unwrap() = Some(false);
+    *FILES_LOCKED.lock().unwrap() = Some(false);
+    *NET_LOCKED.lock().unwrap() = Some(false);
     Ok((c, false))
 }
 
@@ -619,7 +655,10 @@ async fn spawn(state: &Shared, package: &str, version: &str) -> Result<Arc<Proc>
             .kill_on_drop(true);
         cmd
     };
-    let (mut child, netns) = spawn_isolated(make).map_err(|e| format!("couldn't start the game's server: {e}"))?;
+    // its own package (read only) and a scratch folder: never the rest of Llamble's data
+    let scratch = crate::sandbox::scratch_dir(&state.cfg.data_dir, "rt", &key(package, version));
+    let jail = crate::sandbox::Jail::new(&crate::sandbox::Places::package(&package_dir(state, package, version), &scratch));
+    let (mut child, netns) = spawn_isolated(make, jail).map_err(|e| format!("couldn't start the game's server: {e}"))?;
     let mut stdin = child.stdin.take().ok_or("no stdin")?;
     let stdout = child.stdout.take().ok_or("no stdout")?;
     let stderr = child.stderr.take().ok_or("no stderr")?;
@@ -2586,9 +2625,11 @@ pub async fn servers(state: &Shared) -> Value {
             "games": game_rates(&id, &m),
         }));
     }
-    // has this system been able to block a game server's network (None: none started yet)
-    let netns = *NETNS.lock().unwrap();
-    json!({ "servers": out, "packages": packages, "network_blocked": netns, "host": host_info() })
+    // has this system been able to block a game server's network and lock it out of
+    // Llamble's files (None: none started yet)
+    let net = *NET_LOCKED.lock().unwrap();
+    let files = *FILES_LOCKED.lock().unwrap();
+    json!({ "servers": out, "packages": packages, "network_blocked": net, "files_locked": files, "host": host_info() })
 }
 
 /// A package's game server log lines (the last 7 days, newest first), for staff.

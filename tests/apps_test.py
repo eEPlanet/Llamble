@@ -145,7 +145,8 @@ assert r == {"ok": False, "error": {"code": "kid_blocked", "message": "This app 
 # ---- the app's server: empty environment, one argument, its package folder, its own data
 env = call(MOM, "env")["result"]
 # (Python sets LC_CTYPE for itself: PEP 538)
-assert {k: v for k, v in env["env"].items() if k != "LC_CTYPE"} == {} and env["argv"] == ["--llamble-app"] and env["cwd"].endswith("/apps/test.notes/1.0.0/files"), env
+assert env["env"].get("TMPDIR", "").endswith("/sandbox-tmp/app/test.notes"), env
+assert {k: v for k, v in env["env"].items() if k not in ("LC_CTYPE", "TMPDIR")} == {} and env["argv"] == ["--llamble-app"] and env["cwd"].endswith("/apps/test.notes/1.0.0/files"), env
 assert env["data"].endswith("/app-data/test.notes"), env
 hello = json.load(open(os.path.join(env["data"], "hello.json")))
 assert hello["protocol"] == "llamble-app/1" and hello["app"] == APP and hello["version"] == "1.0.0" and hello["settings"] == {"encryption": "none"}, hello
@@ -177,6 +178,15 @@ assert call(MOM, "echo", {"photo": uid})["result"]["uploads"] is None, "used onc
 uid = up(MOM, PNG, "image/png")["upload"]["upload"]
 assert call(MOM, "keep_upload", {"photo": uid})["result"] == {"size": len(PNG), "mime": "image/png", "name": "x.png"}
 assert call(MOM, "echo", {"photo": uid})["result"]["uploads"] is None, "a claimed upload is gone"
+
+# ---- the app's server reaches its own data folder, never Llamble's database or environment
+# (when this system can lock files in: Linux with Landlock)
+locked = a["status"].get("files_locked")
+f = call(MOM, "files")["result"]
+assert f["own_data"] and (f["db"] or f["environ"]) != bool(locked), (f, locked)
+if os.environ.get("LLAMBLE_EXPECT_LOCKS") == "1":
+    assert locked and a["status"]["network_blocked"], a["status"]
+print("app files locked here:", locked)
 
 # ---- places: DMs, parties and the app's spaces
 dm = ok(requests.post(B + "/api/users/@me/channels", headers=H(MOM), json={"recipient_id": GMA_ID}))["id"]

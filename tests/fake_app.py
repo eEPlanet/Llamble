@@ -40,6 +40,18 @@ def request(msg):
             return {"connected": True}
         except OSError:
             return {"connected": False}
+    if m == "files":
+        # Llamble's database is two folders up from the data folder (<data>/app-data/<app>)
+        def readable(path):
+            try:
+                open(path, "rb").read(16)
+                return True
+            except OSError:
+                return False
+        db = os.path.join(os.path.dirname(os.path.dirname(state["data"])), "llamble.db")
+        own = os.path.join(state["data"], "probe")
+        open(own, "w").write("ok"); os.remove(own)
+        return {"db": readable(db), "environ": readable("/proc/%d/environ" % os.getppid()), "own_data": True}
     if m == "keep_upload":
         u = msg["uploads"][0]
         os.makedirs(os.path.join(state["data"], "photos"), exist_ok=True)

@@ -15,7 +15,9 @@
 # last payload per stream), "snaps" (binary snaps on stream 2 from now on), "echo:<x>" (to
 # everyone, from the sender's slot), "team" (to the sender's team), "standings" (two at once:
 # only one gets through a second), "kick" (flag the sender), "log:<text>", "net" (try to reach
-# the network: answers "net:open" or "net:blocked"), "ignore_stop" (the next stop gets no ended),
+# the network: answers "net:open" or "net:blocked"), "files" (try to read Llamble's database and
+# Llamble's own environment, and write to its scratch folder: "files:locked" when it can't read
+# them and can write, "files:open" when it can read them, else "files:broken"), "ignore_stop" (the next stop gets no ended),
 # "big" (a binary snap over 16 KB), "full" (a binary full snap). Stop ends the match with
 # reason "stopped". Blobs are shared by their kind (all, team or none). {"info": true} also
 # shows create's teams, slots and rates, each join's team and role, the blobs heard about and
@@ -59,6 +61,23 @@ def log(s):
 def h(conn):
     return history.setdefault(conn, {"joins": [], "leaves": [], "inputs": [], "teams": [], "bin": {}, "last": {}, "events": {}, "count": {}, "lastd": {}, "bin_events": {}})
 
+
+def files_probe():
+    """files:locked | files:open | files:broken (see "files" above)"""
+    def readable(path):
+        try:
+            open(path, "rb").read(16)
+            return True
+        except OSError:
+            return False
+    data = os.path.abspath(os.path.join(os.getcwd(), "..", "..", "..", ".."))
+    seen = [n for n, path in (("db", os.path.join(data, "llamble.db")), ("environ", "/proc/%d/environ" % os.getppid())) if readable(path)]
+    try:
+        t = os.path.join(os.environ.get("TMPDIR", "/nonexistent"), "probe")
+        open(t, "w").write("ok"); os.remove(t); scratch = True
+    except OSError:
+        scratch = False
+    return "files:open:" + ",".join(seen) if seen else ("files:locked" if scratch else "files:broken")
 
 def b64(b):
     return base64.b64encode(b).decode()
@@ -201,6 +220,8 @@ def handle(r):
             except Exception:
                 res = "net:blocked"
             out({"event": "msg", "match": mid, "to": c, "b": b64(res.encode())})
+        elif cmd == "files":
+            out({"event": "msg", "match": mid, "to": c, "b": b64(files_probe().encode())})
         elif cmd == "ignore_stop":
             m["ignore_stop"] = True
         elif cmd == "big":
