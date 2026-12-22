@@ -1,7 +1,7 @@
 # News (instance / server / signed Llamble news), news writers, "Post news" and
 # "Add highlights" permissions, board preferences (notes off blocks notes to you,
 # highlights off / highlight kinds on Home), and the highlight "type" field.
-# Usage: news_test.py BASE [nokey]
+# Usage: news_test.py BASE [store]
 import base64, io, json, sys, threading, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import requests
@@ -22,13 +22,69 @@ def call(method, path, tok, expect=200, **kw):
 s = requests.post(B + "/api/setup", json={"username": "alex", "password": "master-pass1", "server_name": "Family"}).json()
 M, gid = s["token"], s["guild_id"]
 
-if MODE == "nokey":
-    st = call("GET", "/api/news/llamble", M)
-    if st["error"] and "no news key" in st["error"]:
-        assert st["enabled"] is True and st["items"] == [], st
-        print("Llamble news without a key in this build: enabled, but says there's no key")
-    else:
-        print("this build has a news key built in; nothing to check without one")
+if MODE == "store":
+    # No key built in: the Llamble asks the news address for its key once and keeps it, checks
+    # every hour with a plain GET (only the day's first ask carries ?daily=1), fetches pictures
+    # itself, and shows important and update notices. Run with LLAMBLE_NEWS_TEST=1 LLAMBLE_VERSION=0.2.88.
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives import serialization
+    sk = Ed25519PrivateKey.generate()
+    raw = lambda k: base64.b64encode(k.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)).decode()
+    PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+    seen, store = [], {"key": sk}
+    class Store(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append((self.path, self.headers.get("user-agent", ""), self.headers.get("cookie"), self.headers.get("authorization")))
+            if self.path == "/api/news-key":
+                body, ct = json.dumps({"key": raw(store["key"])}).encode(), "application/json"
+            elif self.path.startswith("/news.json"):
+                base = f"http://127.0.0.1:{self.server.server_port}"
+                payload = json.dumps({"version": 1, "kind": "llamble-news", "items": [
+                    {"id": "fix", "title": "Security fix", "body": "Update", "url": "https://llamble.com/news.html#fix", "image": None, "published_at": 1797800000000, "important": True, "update_to": "0.2.90"},
+                    {"id": "old", "title": "Old fix", "body": "Done", "url": None, "image": None, "published_at": 1797700000000, "important": True, "update_to": "0.2.80"},
+                    {"id": "win", "title": "Winter update", "body": "**New**", "url": None, "image": base + "/news-image/win", "published_at": 1797600000000},
+                ]})
+                body, ct = json.dumps({"payload": payload, "signature": base64.b64encode(store["key"].sign(payload.encode())).decode()}).encode(), "application/json"
+            elif self.path == "/news-image/win":
+                body, ct = PNG, "image/png"
+            else:
+                self.send_response(404); self.end_headers(); return
+            self.send_response(200); self.send_header("content-type", ct); self.end_headers(); self.wfile.write(body)
+        def log_message(self, *a): pass
+    srv = HTTPServer(("127.0.0.1", 0), Store)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{srv.server_port}/news.json"
+    assert call("GET", "/api/admin/settings", M)["settings"]["share_stats"] is False, "sharing stats is off unless the admin turns it on"
+    call("PUT", "/api/admin/settings", M, json={"llamble_news_url": url})
+    for _ in range(40):
+        st = call("GET", "/api/news/llamble", M)
+        if st["items"]:
+            break
+        time.sleep(0.25)
+    assert st["error"] is None and [i["title"] for i in st["items"]] == ["Security fix", "Old fix", "Winter update"], st
+    fix, old, win = st["items"]
+    assert st["version"] == "0.2.88"
+    assert fix["important"] is True and fix["update_to"] == "0.2.90" and fix["update_needed"] is True, fix
+    assert old["important"] is False and old["update_needed"] is False, "an update notice this Llamble already has isn't important"
+    assert "source_image" not in win and win["image"]["url"].startswith("/api/news/llamble/image/"), win
+    r = requests.get(B + win["image"]["url"], headers=H(M))
+    assert r.status_code == 200 and r.content == PNG and r.headers["content-type"] == "image/png"
+    assert requests.get(B + win["image"]["url"]).status_code == 401, "members only"
+    st = call("POST", "/api/admin/llamble-news/refresh", M)
+    asks = [p for p, *_ in seen if p.startswith("/news.json")]
+    assert asks[0].endswith("?daily=1") and all(a == "/news.json" for a in asks[1:]) and len(asks) >= 2, asks
+    assert [p for p, *_ in seen].count("/api/news-key") == 1, "the key is asked for once and kept"
+    for p, ua, cookie, auth in seen:
+        assert ua == "Llamble-server" and cookie is None and auth is None, (p, ua, cookie, auth)
+    # a different key later is refused (the old copy stays)
+    store["key"] = Ed25519PrivateKey.generate()
+    st = call("POST", "/api/admin/llamble-news/refresh", M)
+    assert st["error"] and "signature" in st["error"] and st["items"][0]["title"] == "Security fix", st
+    call("PUT", "/api/admin/settings", M, json={"llamble_news_enabled": False})
+    n = len(seen)
+    call("POST", "/api/admin/llamble-news/refresh", M)
+    assert len(seen) == n, "news off: no asks at all"
+    print("Llamble news from the store: key learned once and kept, plain asks (?daily=1 once a day), pictures through the Llamble, important and update notices by version, nothing asked when off")
     sys.exit(0)
 
 inv = call("POST", f"/api/guilds/{gid}/invites", M, json={"max_uses": 10})["code"]

@@ -2,6 +2,7 @@ mod ai;
 mod api;
 mod apps;
 mod bot;
+mod checkin;
 mod config;
 mod db;
 mod demo;
@@ -133,6 +134,7 @@ async fn main() -> anyhow::Result<()> {
     voicebot::boot(state.clone());
     images::boot(state.clone());
     api::news::start(state.clone());
+    checkin::start(state.clone());
     api::alarms::start(state.clone());
     api::schedule::start(state.clone());
 

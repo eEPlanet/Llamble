@@ -1,6 +1,15 @@
 //! News on the board, at three levels:
-//! - Llamble news: from the project, fetched from a signed news file (only entries signed
-//!   with the key built into this server are shown; the instance admin can turn it off)
+//! - Llamble news: what Llamble staff publish in Staffbench, fetched every hour from the
+//!   store's signed news file (https://store.llamble.com/news.json). Important posts show at
+//!   the top of Home; an important post that names a version (update_to) shows only while
+//!   this Llamble is older than it. The check is a plain GET that sends nothing about this
+//!   Llamble or its members; its first check of a day adds ?daily=1, which the store adds to a
+//!   daily total of running Llambles (it keeps nothing else). Pictures are fetched by this
+//!   server and handed to members from here, so members' devices never contact the store.
+//!   The signature is checked against the key built into this build (news_pubkey.txt) or, when
+//!   that is empty, the key the news address gave the first time (kept; a changed key is
+//!   refused until a Master Admin changes the news address). The instance admin can turn the
+//!   whole check off.
 //! - Instance news: from the instance admins and the "news writers" they pick
 //! - Server news: from people with the "Post news" permission in that server
 //!
@@ -494,6 +503,14 @@ pub async fn news_writer_of(state: &Shared, uid: &str) -> bool {
 /// The project's public key (base64, Ed25519), filled in by whoever builds Llamble.
 const BUILT_IN_KEY: &str = include_str!("../../news_pubkey.txt");
 
+/// The news address Llambles had before the store served news (nothing was ever there).
+const OLD_URL: &str = "https://llamble.com/news.json";
+
+/// Where Llamble news comes from by default: the store's signed file.
+pub fn default_url() -> String {
+    format!("{}/news.json", crate::games::store::store_url())
+}
+
 #[derive(Serialize, Clone, Default)]
 struct Cache {
     items: Vec<Value>,
@@ -503,8 +520,16 @@ struct Cache {
 
 static CACHE: once_cell::sync::Lazy<RwLock<Cache>> = once_cell::sync::Lazy::new(Default::default);
 
-/// Tests can supply their own key (and a plain-http local URL) through LLAMBLE_NEWS_TEST_KEY.
-fn key() -> Option<(String, bool)> {
+/// News pictures, fetched by this server (item id -> (content type, bytes)).
+static IMAGES: once_cell::sync::Lazy<RwLock<HashMap<String, (String, Vec<u8>)>>> = once_cell::sync::Lazy::new(Default::default);
+
+/// Plain http is allowed only for tests on this machine.
+fn test_mode() -> bool {
+    std::env::var("LLAMBLE_NEWS_TEST").is_ok() || std::env::var("LLAMBLE_NEWS_TEST_KEY").is_ok()
+}
+
+/// A key to check the file with: (key, test). Tests can give one through LLAMBLE_NEWS_TEST_KEY.
+fn fixed_key() -> Option<(String, bool)> {
     if let Ok(k) = std::env::var("LLAMBLE_NEWS_TEST_KEY") {
         if !k.trim().is_empty() {
             return Some((k.trim().to_string(), true));
@@ -514,9 +539,124 @@ fn key() -> Option<(String, bool)> {
     (!k.is_empty()).then(|| (k.to_string(), false))
 }
 
+/// The news address actually used (the old llamble.com address means the store's).
+fn effective_url(s: &crate::settings::ServerSettings) -> String {
+    let u = s.llamble_news_url.trim();
+    if u.is_empty() || u == OLD_URL {
+        default_url()
+    } else {
+        u.to_string()
+    }
+}
+
+/// "https://store.llamble.com/news.json" -> "https://store.llamble.com"
+fn origin(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    let host = rest.split('/').next()?;
+    (!host.is_empty()).then(|| format!("{scheme}://{host}"))
+}
+
+/// The key for this address: built in, or the one it gave the first time (kept per address).
+async fn key_for(state: &Shared, url: &str) -> Result<(String, bool), String> {
+    if let Some(k) = fixed_key() {
+        return Ok(k);
+    }
+    let saved: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'llamble_news_key'").fetch_optional(&state.db).await.ok().flatten();
+    if let Some(v) = saved.and_then(|v| serde_json::from_str::<Value>(&v).ok()) {
+        if v["url"].as_str() == Some(url) {
+            if let Some(k) = v["key"].as_str() {
+                return Ok((k.to_string(), false));
+            }
+        }
+    }
+    let o = origin(url).ok_or("the news address isn't a web address")?;
+    let body = fetch(&format!("{o}/api/news-key")).await?;
+    let k = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v["key"].as_str().map(str::to_string)).ok_or("the news address didn't give a key")?;
+    let _ = sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES ('llamble_news_key', ?)")
+        .bind(json!({ "url": url, "key": k }).to_string())
+        .execute(&state.db)
+        .await;
+    Ok((k, false))
+}
+
+/// "0.2.90" < "0.2.100"; anything unreadable counts as 0.
+fn older(have: &str, want: &str) -> bool {
+    let n = |v: &str| v.trim_start_matches('v').split('.').map(|p| p.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
+    let (mut a, mut b) = (n(have), n(want));
+    let len = a.len().max(b.len());
+    a.resize(len, 0);
+    b.resize(len, 0);
+    a < b
+}
+
 fn status_json(state: &Shared) -> Value {
     let c = CACHE.read().unwrap().clone();
-    json!({ "enabled": state.s().llamble_news_enabled, "items": c.items, "fetched_at": c.fetched_at, "error": c.error })
+    let version = crate::config::server_version();
+    // an update notice stops being important once this Llamble runs that version
+    let items: Vec<Value> = c
+        .items
+        .into_iter()
+        .map(|mut i| {
+            if let Some(want) = i["update_to"].as_str() {
+                let needed = older(&version, want);
+                i["update_needed"] = json!(needed);
+                if !needed {
+                    i["important"] = json!(false);
+                }
+            }
+            if let Some(o) = i.as_object_mut() {
+                o.remove("source_image");
+            }
+            i
+        })
+        .collect();
+    json!({ "enabled": state.s().llamble_news_enabled, "items": items, "fetched_at": c.fetched_at, "error": c.error, "version": version })
+}
+
+/// GET /api/news/llamble/image/{id}: a news picture, from this server's copy.
+pub async fn llamble_image(State(state): State<Shared>, _auth: AuthUser, Path(id): Path<String>) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let got = IMAGES.read().unwrap().get(&id).cloned();
+    let got = match got {
+        Some(g) => Some(g),
+        None => {
+            // after a restart: fetch it now from the address in the saved news
+            let url = CACHE.read().unwrap().items.iter().find(|i| i["id"] == json!(id)).and_then(|i| i["source_image"].as_str().map(str::to_string));
+            match url {
+                Some(u) if state.s().llamble_news_enabled => fetch_image(&id, &u).await,
+                _ => None,
+            }
+        }
+    };
+    match got {
+        Some((ct, b)) => ([(axum::http::header::CONTENT_TYPE, ct), (axum::http::header::CACHE_CONTROL, "private, max-age=3600".to_string())], b).into_response(),
+        None => axum::http::StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn fetch_image(id: &str, url: &str) -> Option<(String, Vec<u8>)> {
+    let client = reqwest::Client::builder().timeout(Duration::from_secs(20)).user_agent("Llamble-server").build().ok()?;
+    let mut res = client.get(url).send().await.ok()?;
+    if !res.status().is_success() {
+        return None;
+    }
+    let ct = res.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    if !["image/png", "image/jpeg", "image/webp", "image/gif"].contains(&ct.as_str()) {
+        return None;
+    }
+    let mut out = Vec::new();
+    while let Some(chunk) = res.chunk().await.ok()? {
+        out.extend_from_slice(&chunk);
+        if out.len() > 11 << 20 {
+            return None;
+        }
+    }
+    let mut m = IMAGES.write().unwrap();
+    if m.len() > 60 {
+        m.clear();
+    }
+    m.insert(id.to_string(), (ct.clone(), out.clone()));
+    Some((ct, out))
 }
 
 /// GET /api/news/llamble
@@ -548,6 +688,11 @@ struct Payload {
 }
 
 #[derive(Deserialize)]
+struct KindOnly {
+    kind: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct Item {
     id: String,
     title: String,
@@ -556,6 +701,11 @@ struct Item {
     url: Option<String>,
     image: Option<String>,
     published_at: i64,
+    #[serde(default)]
+    pinned: bool,
+    #[serde(default)]
+    important: bool,
+    update_to: Option<String>,
 }
 
 fn https(u: Option<String>, allow_http_local: bool) -> Option<String> {
@@ -574,6 +724,11 @@ fn verify(body: &[u8], key_b64: &str, test: bool) -> Result<Vec<Value>, String> 
     let sb: [u8; 64] = sb.try_into().map_err(|_| "the news signature isn't valid".to_string())?;
     let sig = ed25519_dalek::Signature::from_bytes(&sb);
     vk.verify_strict(f.payload.as_bytes(), &sig).map_err(|_| "the news file's signature doesn't match (ignored it)".to_string())?;
+    if let Ok(KindOnly { kind: Some(k) }) = serde_json::from_str::<KindOnly>(&f.payload) {
+        if k != "llamble-news" {
+            return Err("the signed file isn't Llamble news".into());
+        }
+    }
     let p: Payload = serde_json::from_str(&f.payload).map_err(|_| "the signed news couldn't be read".to_string())?;
     if p.version != 1 {
         return Err(format!("news format version {} isn't supported by this server", p.version));
@@ -584,12 +739,16 @@ fn verify(body: &[u8], key_b64: &str, test: bool) -> Result<Vec<Value>, String> 
         .take(50)
         .filter(|i| !i.id.trim().is_empty() && !i.title.trim().is_empty())
         .map(|i| {
-            let image = https(i.image, test).map(|u| json!({ "url": u }));
+            let id = format!("llamble:{}", i.id);
+            let source = https(i.image, test);
+            // members get the picture from this server, never from the store
+            let image = source.as_ref().map(|_| json!({ "id": id, "url": format!("/api/news/llamble/image/{}", urlencode(&id)), "content_type": "image" }));
+            let update_to = i.update_to.filter(|v| !v.trim().is_empty()).map(|v| v.chars().take(20).collect::<String>());
             json!({
-                "id": format!("llamble:{}", i.id), "scope": "llamble", "guild_id": null, "author": null,
+                "id": id, "scope": "llamble", "guild_id": null, "author": null,
                 "title": i.title.chars().take(200).collect::<String>(), "body": i.body.chars().take(20000).collect::<String>(),
-                "image": image, "pinned": false, "created_at": i.published_at, "edited_at": null,
-                "url": https(i.url, test),
+                "image": image, "source_image": source, "pinned": i.pinned, "created_at": i.published_at, "edited_at": null,
+                "url": https(i.url, test), "important": i.important, "update_to": update_to,
             })
         })
         .collect();
@@ -597,10 +756,15 @@ fn verify(body: &[u8], key_b64: &str, test: bool) -> Result<Vec<Value>, String> 
     Ok(items)
 }
 
+fn urlencode(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
 async fn fetch(url: &str) -> Result<Vec<u8>, String> {
+    // no version, no name: the request says nothing about this Llamble
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(20))
-        .user_agent("Llamble-server (news)")
+        .user_agent("Llamble-server")
         .build()
         .map_err(|e| e.to_string())?;
     let mut res = client.get(url).send().await.map_err(|e| format!("couldn't reach the news file: {e}"))?;
@@ -621,30 +785,67 @@ fn set_error(e: impl Into<String>) {
     CACHE.write().unwrap().error = Some(e.into());
 }
 
+/// The day (UTC) this Llamble last told the store it's running.
+static COUNTED_DAY: once_cell::sync::Lazy<RwLock<String>> = once_cell::sync::Lazy::new(Default::default);
+
+fn today() -> String {
+    day_of(now_ms() / 1000)
+}
+
+/// Unix seconds -> YYYY-MM-DD (UTC).
+pub fn day_of(t: i64) -> String {
+    let days = t.div_euclid(86400);
+    // civil-from-days (Howard Hinnant)
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    format!("{:04}-{:02}-{:02}", if m <= 2 { y + 1 } else { y }, m, d)
+}
+
 /// Check the news file once (if enabled). New entries are sent to everyone online.
 pub async fn refresh(state: &Shared) {
     let s = state.s();
     if !s.llamble_news_enabled {
         return;
     }
-    let Some((key, test)) = key() else {
-        set_error("no news key configured in this build");
-        return;
-    };
-    let url = s.llamble_news_url.trim().to_string();
+    let url = effective_url(&s);
+    let test = test_mode();
     let allowed = url.starts_with("https://") || (test && url.starts_with("http://127.0.0.1"));
     if !allowed {
         set_error("the news address must start with https://");
         return;
     }
-    let body = match fetch(&url).await {
+    let key = match key_for(state, &url).await {
+        Ok((k, _)) => k,
+        Err(e) => return set_error(e),
+    };
+    // the first check of the day is counted in the store's daily total of running Llambles
+    let day = today();
+    let first_today = *COUNTED_DAY.read().unwrap() != day;
+    let ask = if first_today { format!("{url}{}daily=1", if url.contains('?') { '&' } else { '?' }) } else { url.clone() };
+    let body = match fetch(&ask).await {
         Ok(b) => b,
         Err(e) => return set_error(e),
     };
+    if first_today {
+        *COUNTED_DAY.write().unwrap() = day.clone();
+        let _ = sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES ('llamble_news_day', ?)").bind(&day).execute(&state.db).await;
+    }
     match verify(&body, &key, test) {
         Ok(items) => {
-            let before: Vec<Value> = CACHE.read().unwrap().items.iter().map(|i| i["id"].clone()).collect();
-            let changed = items.iter().map(|i| i["id"].clone()).collect::<Vec<_>>() != before;
+            let before: Vec<Value> = CACHE.read().unwrap().items.iter().map(|i| json!([i["id"], i["title"], i["body"], i["important"], i["update_to"], i["source_image"]])).collect();
+            let changed = items.iter().map(|i| json!([i["id"], i["title"], i["body"], i["important"], i["update_to"], i["source_image"]])).collect::<Vec<_>>() != before;
+            for i in &items {
+                if let (Some(id), Some(src)) = (i["id"].as_str(), i["source_image"].as_str()) {
+                    let _ = fetch_image(id, src).await;
+                }
+            }
             {
                 let mut c = CACHE.write().unwrap();
                 c.items = items.clone();
@@ -664,9 +865,12 @@ pub async fn refresh(state: &Shared) {
     }
 }
 
-/// Load the last good copy, then check every 6 hours (first check 30 s after start).
+/// Load the last good copy, then check every hour (first check 30 s after start).
 pub fn start(state: Shared) {
     tokio::spawn(async move {
+        if let Ok(Some(d)) = sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = 'llamble_news_day'").fetch_optional(&state.db).await {
+            *COUNTED_DAY.write().unwrap() = d;
+        }
         if let Ok(Some(v)) = sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = 'llamble_news'").fetch_optional(&state.db).await {
             if let Ok(saved) = serde_json::from_str::<Value>(&v) {
                 let mut c = CACHE.write().unwrap();
@@ -674,13 +878,11 @@ pub fn start(state: Shared) {
                 c.fetched_at = saved["fetched_at"].as_i64();
             }
         }
-        if key().is_none() {
-            set_error("no news key configured in this build");
-        }
-        tokio::time::sleep(Duration::from_secs(30)).await;
+        let first = std::env::var("LLAMBLE_NEWS_FIRST_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(30);
+        tokio::time::sleep(Duration::from_secs(first)).await;
         loop {
             refresh(&state).await;
-            tokio::time::sleep(Duration::from_secs(6 * 3600)).await;
+            tokio::time::sleep(Duration::from_secs(3600)).await;
         }
     });
 }
@@ -699,9 +901,25 @@ mod tests {
         let file = json!({ "payload": payload, "signature": sig }).to_string();
         let items = verify(file.as_bytes(), &key, false).unwrap();
         assert_eq!(items[0]["title"], "Hello");
+        assert_eq!(items[0]["important"], false);
         assert_eq!(items[0]["url"], "https://llamble.com");
         assert!(items[0]["image"].is_null(), "non-https image dropped");
         let bad = json!({ "payload": payload.replace("Hello", "Hacked"), "signature": sig }).to_string();
         assert!(verify(bad.as_bytes(), &key, false).is_err());
+        // something else signed with the key (kind not news) is refused
+        let other = r#"{"version":1,"kind":"license","items":[]}"#;
+        let sig = base64::engine::general_purpose::STANDARD.encode(sk.sign(other.as_bytes()).to_bytes());
+        assert!(verify(json!({ "payload": other, "signature": sig }).to_string().as_bytes(), &key, false).is_err());
+    }
+
+    #[test]
+    fn versions_and_days() {
+        assert!(older("0.2.88", "0.2.90"));
+        assert!(older("0.2.9", "0.2.10"));
+        assert!(!older("0.2.90", "0.2.90"));
+        assert!(!older("0.3", "0.2.90"));
+        assert_eq!(day_of(0), "1970-01-01");
+        assert_eq!(day_of(1797897600), "2026-12-22");
+        assert_eq!(origin("https://store.llamble.com/news.json").as_deref(), Some("https://store.llamble.com"));
     }
 }

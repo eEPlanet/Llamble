@@ -20,6 +20,7 @@
       <a href="#download">Download</a>
       <a href="#web">Web app</a>
       <a href="#server">Run a server</a>
+      <a href="news.html">News</a>
       <a href="https://github.com/eEPlanet/Llamble">GitHub</a>
     </nav>
   </header>
@@ -140,6 +141,14 @@
   </div>
 </section>
 
+<section id="news">
+  <div class="wrap">
+    <h2>News</h2>
+    <p class="sub">What's new in Llamble. The same news shows on Home in every Llamble. <a href="news.html">All the news</a></p>
+    <div class="news-list" data-llamble-news data-limit="3"><p class="muted">Loading the news…</p></div>
+  </div>
+</section>
+
 <section id="server">
   <div class="wrap">
     <div class="step-tag">3 · Host it yourself</div>
@@ -195,6 +204,7 @@ volumes:
   </footer>
 </div>
 
+<script src="news.js" defer></script>
 <script>
   // clips play by themselves, like a GIF, while they're on screen
   (() => {

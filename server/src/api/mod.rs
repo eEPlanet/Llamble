@@ -184,6 +184,7 @@ pub fn router(state: Shared) -> Router<Shared> {
         .route("/api/home", get(notes::home))
         .route("/api/news", get(news::list_instance).post(news::create_instance))
         .route("/api/news/llamble", get(news::llamble))
+        .route("/api/news/llamble/image/{id}", get(news::llamble_image))
         .route("/api/news/{id}", patch(news::edit).delete(news::delete))
         .route("/api/guilds/{gid}/news", get(news::list_guild).post(news::create_guild))
         .route("/api/board-prefs", get(news::get_prefs))

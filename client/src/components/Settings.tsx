@@ -2021,15 +2021,30 @@ function ServerConfig() {
 
       <div className="profile-section">Llamble news</div>
       <p className="muted small">
-        What's new in Llamble, from the Llamble project, shown on everyone's Home. Every story is signed by the project; anything unsigned or tampered with is
-        ignored. People can still hide it for themselves.
+        What's new in Llamble and important update notices, from the Llamble project, shown on everyone's Home. Every story is signed by the project; anything
+        unsigned or tampered with is ignored. People can still hide it for themselves (important notices still show).
       </p>
       <div className="perm-row">
         <div>
-          <div className="bold">Show Llamble news</div>
-          <div className="muted small">Off: this instance never fetches it.</div>
+          <div className="bold">Check for Llamble news and important updates</div>
+          <div className="muted small">
+            Once an hour this Llamble asks the Llamble Store for the news. The ask carries nothing about this Llamble or the people on it, and pictures come
+            through this Llamble, so nobody's device contacts the store. Its first ask of the day adds one to the store's daily count of running Llambles;
+            the store keeps only that total, no address or name. Off: this Llamble never asks.
+          </div>
         </div>
         <Toggle on={f.llamble_news_enabled ?? true} onChange={(v) => set("llamble_news_enabled", v)} />
+      </div>
+      <div className="perm-row">
+        <div>
+          <div className="bold">Share stats with the Llamble project</div>
+          <div className="muted small">
+            Off unless you turn it on, and only while this Llamble is linked to the store. Once a day it sends: this Llamble's version, how many accounts it
+            has, and for each game how many matches ended, how many different people played and the most in one match. Never who, never names, never
+            anything said or typed.
+          </div>
+        </div>
+        <Toggle on={!!f.share_stats} onChange={(v) => set("share_stats", v)} />
       </div>
       <details className="muted small">
         <summary>Advanced</summary>

@@ -50,6 +50,8 @@ Run it on a NAS or a Windows PC. Everyone joins from Windows, Android, or any br
 - Accounts are invite-only. Roles and permissions per server, lockable spaces, bans, auto-delete, and admin tools.
 - Reach it from anywhere with your own address (HTTPS set up for you), directly or through your own relay so your home IP stays private.
 - No ads, no tracking. Everything stays on your server.
+- What your server asks the Llamble project for: once an hour it fetches Llamble news and important update notices from the Llamble Store with a plain request that carries nothing about your server or its people (pictures come through your server, so nobody's device contacts the store). The first fetch of each day adds one to a daily count of running Llambles; the store keeps only that total, no address or name. The admin can turn this off (Instance settings → Llamble news).
+- **Share stats** is off unless the admin turns it on (and only works while your server is linked to the store). Then, once a day, it sends your server's version, how many accounts it has, and for each game how many matches ended, how many different people played and the most in one match. Never who, never names, never anything said or typed.
 
 ```
 llamble/

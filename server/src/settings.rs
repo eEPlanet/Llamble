@@ -27,8 +27,13 @@ pub struct ServerSettings {
     pub mic_default_kbps: u32,
     /// highest mic bitrate (kbps) anyone may send
     pub mic_max_kbps: u32,
-    /// show news from the Llamble project on Home (signed; checked every 6 hours)
+    /// show Llamble news on Home (signed; checked every hour with a plain GET that sends nothing
+    /// about this Llamble; the day's first check adds to the store's daily count of Llambles)
     pub llamble_news_enabled: bool,
+    /// opt-in: once a day send the store this Llamble's version, how many members it has and
+    /// how many matches each game had (never who, never anything said). Needs the store link.
+    #[serde(default)]
+    pub share_stats: bool,
     /// where the signed news file lives
     pub llamble_news_url: String,
     /// only accept the apps over HTTPS (the remote-access domain); plain HTTP gets told where
@@ -177,7 +182,8 @@ impl ServerSettings {
             mic_default_kbps: 128,
             mic_max_kbps: 510,
             llamble_news_enabled: true,
-            llamble_news_url: "https://llamble.com/news.json".into(),
+            llamble_news_url: crate::api::news::default_url(),
+            share_stats: false,
             require_https: false,
             people_name: default_people_name(),
             invite_search: default_invite_search(),
@@ -308,7 +314,7 @@ pub async fn put_settings(State(state): State<Shared>, auth: AuthUser, Json(req)
         return Err(AppError::bad("the default mic bitrate can't be above the highest allowed"));
     }
     s.llamble_news_url = s.llamble_news_url.trim().to_string();
-    let local_test = std::env::var("LLAMBLE_NEWS_TEST_KEY").is_ok() && s.llamble_news_url.starts_with("http://127.0.0.1");
+    let local_test = (std::env::var("LLAMBLE_NEWS_TEST_KEY").is_ok() || std::env::var("LLAMBLE_NEWS_TEST").is_ok()) && s.llamble_news_url.starts_with("http://127.0.0.1");
     if !s.llamble_news_url.starts_with("https://") && !local_test {
         return Err(AppError::bad("the Llamble news address must start with https://"));
     }

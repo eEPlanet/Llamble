@@ -34,7 +34,7 @@ export function NewsSection({ scope, view = "all" }: { scope: string; view?: New
       } else if (n.scope === "guild" && n.guild_id === scope) out.push(n);
     }
     if (home && view !== "instance" && llamble?.enabled && prefs.llamble_news) out.push(...llamble.items);
-    return out.sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.created_at - a.created_at);
+    return out.sort((a, b) => Number(!!b.important) - Number(!!a.important) || Number(b.pinned) - Number(a.pinned) || b.created_at - a.created_at);
   }, [news, guilds, prefs, llamble, home, scope, view]);
 
   const [source, setSource] = useState<string>("all"); // all | llamble | instance | <guild id>
@@ -102,8 +102,8 @@ function NewsCard({ n, serverName, onEdit }: { n: NewsItem; serverName?: string;
     }
   };
   return (
-    <article className={"hb-newspaper" + (n.pinned ? " hb-news-pinned" : "") + (n.scope === "llamble" ? " hb-news-llamble" : "")}>
-      {n.pinned && <span className="hb-news-ribbon">Pinned</span>}
+    <article className={"hb-newspaper" + (n.pinned || n.important ? " hb-news-pinned" : "") + (n.scope === "llamble" ? " hb-news-llamble" : "")}>
+      {n.important ? <span className="hb-news-ribbon hb-news-ribbon-important">Important</span> : n.pinned && <span className="hb-news-ribbon">Pinned</span>}
       <div className="hb-news-meta">
         <span className={"hb-news-tag hb-news-tag-" + n.scope}>{tag}</span>
         <span>{ago(n.created_at)}</span>
@@ -218,23 +218,40 @@ function NewsComposer({ guildId, item, onClose }: { guildId: string | null; item
 }
 
 const FEATURE_DAYS = 14;
-/** New Llamble announcements get a featured banner at the top of Home's board until seen. */
+/** Important Llamble posts get a banner at the top of Home until closed (update notices only for
+ *  the people who run this Llamble, while it's older than the version named); otherwise the
+ *  newest announcement gets one until seen. */
 export function FeaturedLlambleNews() {
   const llamble = useStore((s) => s.llambleNews);
   const prefs = useStore((s) => s.boardPrefs);
+  const me = useStore((s) => s.me);
   const [seen, setSeen] = useState(() => localStorage.getItem("llamble.featuredSeen") || "");
-  if (!llamble?.enabled || !prefs.llamble_news) return null;
-  const n = [...llamble.items].sort((a, b) => b.created_at - a.created_at)[0];
-  if (!n || n.id === seen || Date.now() - n.created_at > FEATURE_DAYS * 864e5) return null;
+  const [closed, setClosed] = useState<string[]>(() => (localStorage.getItem("llamble.importantClosed") || "").split(",").filter(Boolean));
+  if (!llamble?.enabled) return null;
+  const runsIt = !!me && (me.is_admin || me.instance_role === "master" || me.instance_role === "admin");
+  // important notices show even if someone hid Llamble news for themselves
+  const important = [...llamble.items]
+    .filter((n) => n.important && !closed.includes(n.id) && (!n.update_to || (n.update_needed && runsIt)))
+    .sort((a, b) => b.created_at - a.created_at)[0];
+  const newest = prefs.llamble_news ? [...llamble.items].sort((a, b) => b.created_at - a.created_at)[0] : undefined;
+  const n = important || (newest && newest.id !== seen && Date.now() - newest.created_at <= FEATURE_DAYS * 864e5 ? newest : undefined);
+  if (!n) return null;
   const close = () => {
+    if (n === important) {
+      const next = [...closed, n.id].slice(-50);
+      localStorage.setItem("llamble.importantClosed", next.join(","));
+      setClosed(next);
+      return;
+    }
     localStorage.setItem("llamble.featuredSeen", n.id);
     setSeen(n.id);
   };
+  const kicker = n !== important ? "New from Llamble" : n.update_to ? `Update to ${n.update_to}${llamble.version ? ` · this Llamble runs ${llamble.version}` : ""}` : "Important from Llamble";
   return (
-    <div className="hb-featured" role="region" aria-label="Llamble announcement">
+    <div className={"hb-featured" + (n === important ? " hb-featured-important" : "")} role="region" aria-label={n === important ? "Important Llamble notice" : "Llamble announcement"}>
       <img src="./icon-192.png" alt="" className="hb-featured-logo" />
       <div className="hb-featured-text">
-        <div className="hb-featured-kicker">New from Llamble</div>
+        <div className="hb-featured-kicker">{kicker}</div>
         <div className="hb-featured-title">{n.title}</div>
         {n.body && <div className="hb-featured-body">{n.body.replace(/[#*_`>]/g, "").slice(0, 220)}</div>}
       </div>

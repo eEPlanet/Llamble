@@ -88,6 +88,12 @@ export interface NewsItem {
   created_at: number;
   edited_at: number | null;
   url?: string;
+  /** Llamble news: shown at the top of Home */
+  important?: boolean;
+  /** Llamble news: an update notice for Llambles older than this version */
+  update_to?: string | null;
+  /** this Llamble is older than update_to */
+  update_needed?: boolean;
 }
 
 export interface LlambleNews {
@@ -95,6 +101,8 @@ export interface LlambleNews {
   items: NewsItem[];
   fetched_at: number | null;
   error: string | null;
+  /** this Llamble's version */
+  version?: string;
 }
 
 /** What each server puts on your boards (missing = everything on). */
