@@ -1,6 +1,7 @@
-# Run by hand (Actions → Clean up old releases → Run workflow): deletes every release, tag and
-# branch that isn't the current main or the current stable release, and every past build except
-# those two's, so only the newest test build and the stable build (with their releases) remain.
+# Run by hand (Actions → Clean up old releases → Run workflow): deletes every release and tag that
+# isn't the current main or the current stable release, every branch except main, sandbox-check-tmp
+# (the test branch) and ci-screenshots, and every past build except main's and stable's, so only the
+# newest test build and the stable build (with their releases) remain.
 name: Clean up old releases
 on:
   workflow_dispatch:
@@ -29,7 +30,8 @@ jobs:
             gh api -X DELETE "repos/$R/git/refs/tags/$t" && echo "deleted tag $t"
           done
           for b in $(gh api "repos/$R/branches?per_page=100" --jq '.[].name'); do
-            [ "$b" != main ] && gh api -X DELETE "repos/$R/git/refs/heads/$b" && echo "deleted branch $b"
+            case "$b" in main|sandbox-check-tmp|ci-screenshots) continue ;; esac  # sandbox-check-tmp: the one test branch (Bran)
+            gh api -X DELETE "repos/$R/git/refs/heads/$b" && echo "deleted branch $b"
           done
           for id in $(gh api "repos/$R/actions/runs?per_page=100" --paginate --jq ".workflow_runs[] | select(.id != ${{ github.run_id }} and .head_sha != \"$head\" and .head_sha != \"$stable\") | .id"); do
             gh api -X DELETE "repos/$R/actions/runs/$id" && echo "deleted build $id"
