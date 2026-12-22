@@ -63,6 +63,15 @@ pub fn container_name(key: &str) -> String {
 /// ERROR_ENVVAR_NOT_FOUND (203): Windows rewrites them to the container's folders.
 const PROFILE_VARS: [&str; 5] = ["USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP"];
 
+/// `\\?\C:\dir` -> `C:\dir` (network paths, `\\?\UNC\...`, are left as they are).
+fn plain_path(p: &std::path::Path) -> PathBuf {
+    let s = p.to_string_lossy();
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) if !rest.starts_with("UNC\\") => PathBuf::from(rest),
+        _ => p.to_path_buf(),
+    }
+}
+
 /// The helper's command line for `spec` (the caller adds the pipes).
 pub fn helper_command(spec: &Spec) -> std::io::Result<tokio::process::Command> {
     let me = std::env::current_exe()?;
@@ -267,7 +276,9 @@ fn run(spec: &Spec) -> Result<u32, String> {
         env.push(0);
     }
     env.push(0);
-    let cwd = spec.cwd.as_ref().map(|d| wide(d.as_os_str()));
+    // a canonical path (\\?\C:\...) as the working folder breaks programs such as cmd.exe
+    // ("UNC paths are not supported"), so it's given as a plain C:\... path
+    let cwd = spec.cwd.as_ref().map(|d| wide(plain_path(d).as_os_str()));
 
     let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
     if job.is_null() {
@@ -336,5 +347,13 @@ mod tests {
         assert_eq!(q(r#"say "hi""#), r#""say \"hi\"""#);
         assert_eq!(q(r"C:\dir with space\"), r#""C:\dir with space\\""#);
         assert_eq!(q(""), "\"\"");
+    }
+
+    #[test]
+    fn plain_paths() {
+        use std::path::Path;
+        assert_eq!(super::plain_path(Path::new(r"\\?\C:\Users\x")), Path::new(r"C:\Users\x"));
+        assert_eq!(super::plain_path(Path::new(r"C:\a")), Path::new(r"C:\a"));
+        assert_eq!(super::plain_path(Path::new(r"\\?\UNC\srv\s")), Path::new(r"\\?\UNC\srv\s"));
     }
 }
