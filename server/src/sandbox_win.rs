@@ -59,14 +59,20 @@ pub fn container_name(key: &str) -> String {
     format!("Llamble.Pkg.{h}")
 }
 
+/// Without these in its environment, starting a program in an app container fails with
+/// ERROR_ENVVAR_NOT_FOUND (203): Windows rewrites them to the container's folders.
+const PROFILE_VARS: [&str; 5] = ["USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP"];
+
 /// The helper's command line for `spec` (the caller adds the pipes).
 pub fn helper_command(spec: &Spec) -> std::io::Result<tokio::process::Command> {
     let me = std::env::current_exe()?;
     let mut cmd = tokio::process::Command::new(me);
     cmd.arg("sandbox-run").arg(serde_json::to_string(spec).map_err(std::io::Error::other)?);
     cmd.env_clear();
-    // the helper itself is an ordinary Windows program: it needs these to start
-    for k in ["SYSTEMROOT", "SYSTEMDRIVE", "WINDIR"] {
+    // the helper itself is an ordinary Windows program: it needs these to start. The profile
+    // folders are passed on because Windows needs them to make an app container's environment
+    // (it points them at the container's own folders); they're only paths, the lock still holds.
+    for k in ["SYSTEMROOT", "SYSTEMDRIVE", "WINDIR"].into_iter().chain(PROFILE_VARS) {
         if let Ok(v) = std::env::var(k) {
             cmd.env(k, v);
         }
@@ -243,7 +249,17 @@ fn run(spec: &Spec) -> Result<u32, String> {
     let exe = wide(spec.exe.as_os_str());
     // the environment block: KEY=VALUE\0 ... \0 (never empty: two zeros at least)
     let mut env: Vec<u16> = vec![];
-    for (k, v) in &spec.env {
+    let mut pairs: Vec<(String, String)> = spec.env.clone();
+    for k in ["SYSTEMROOT", "SYSTEMDRIVE", "WINDIR"].into_iter().chain(PROFILE_VARS) {
+        if !pairs.iter().any(|(x, _)| x.eq_ignore_ascii_case(k)) {
+            if let Ok(v) = std::env::var(k) {
+                pairs.push((k.to_string(), v));
+            }
+        }
+    }
+    // Windows wants the block sorted by name (case-insensitive)
+    pairs.sort_by_key(|(k, _)| k.to_uppercase());
+    for (k, v) in &pairs {
         env.extend(OsStr::new(&format!("{k}={v}")).encode_wide());
         env.push(0);
     }
