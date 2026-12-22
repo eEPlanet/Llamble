@@ -315,7 +315,8 @@ pub async fn put_settings(State(state): State<Shared>, auth: AuthUser, Json(req)
     }
     s.llamble_news_url = s.llamble_news_url.trim().to_string();
     let local_test = (std::env::var("LLAMBLE_NEWS_TEST_KEY").is_ok() || std::env::var("LLAMBLE_NEWS_TEST").is_ok()) && s.llamble_news_url.starts_with("http://127.0.0.1");
-    if !s.llamble_news_url.starts_with("https://") && !local_test {
+    // the default (the store's file) is always fine, even when LLAMBLE_STORE_URL points at a local store
+    if !s.llamble_news_url.starts_with("https://") && !local_test && s.llamble_news_url != crate::api::news::default_url() {
         return Err(AppError::bad("the Llamble news address must start with https://"));
     }
     s.jellyfin_url = s.jellyfin_url.trim().trim_end_matches('/').to_string();
