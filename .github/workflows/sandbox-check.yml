@@ -1,0 +1,19 @@
+# Temporary: runs only the Windows game-server lock-in check on this test branch. It builds
+# nothing it publishes (no release, no image) and the branch is deleted afterwards.
+name: sandbox-check
+on:
+  push:
+    branches: [sandbox-check-tmp]
+permissions:
+  contents: read
+jobs:
+  windows-lock:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Server
+        working-directory: server
+        run: cargo build --release --locked
+      - name: Game server lock-in check
+        working-directory: server
+        run: .\target\release\llamble-server.exe sandbox-selftest
