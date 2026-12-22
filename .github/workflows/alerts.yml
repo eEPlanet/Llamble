@@ -1,0 +1,65 @@
+# Tells Bran when a build on main breaks, and again when it's fixed.
+# A failed run opens one issue per workflow ("Build failing: build"), assigned to OutcomeGit, so GitHub
+# emails him and the GitHub app on his phone pings him. More failures add a comment to that same issue.
+# The next green run comments with its link and closes the issue. Green runs with nothing open stay quiet.
+# Only runs on main count: the sandbox-check-tmp test branch and other branches never alert.
+name: alerts
+on:
+  workflow_run:
+    workflows: [build, website, "Promote to stable"]
+    types: [completed]
+
+permissions:
+  issues: write
+  actions: read
+
+concurrency:
+  group: alerts-${{ github.event.workflow_run.name }}
+  cancel-in-progress: false
+
+jobs:
+  tell:
+    if: github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.conclusion != 'skipped'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Open, update or close the alert issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          WF: ${{ github.event.workflow_run.name }}
+          RESULT: ${{ github.event.workflow_run.conclusion }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_NO: ${{ github.event.workflow_run.run_number }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          ASSIGNEE: OutcomeGit
+        run: |
+          set -euo pipefail
+          title="Build failing: $WF"
+          gh label create build-alert --repo "$REPO" --color B60205 --description "A build on main failed" --force >/dev/null
+          open=$(gh issue list --repo "$REPO" --label build-alert --state open --search "in:title \"$title\"" --json number,title \
+                 --jq "map(select(.title == \"$title\")) | .[0].number // empty" || true)
+          short=${SHA:0:7}
+          if [ "$RESULT" = "success" ]; then
+            if [ -n "$open" ]; then
+              gh issue comment "$open" --repo "$REPO" --body "Green again: run #$RUN_NO on \`$short\` passed. $RUN_URL"
+              gh issue close "$open" --repo "$REPO" --reason completed
+            fi
+            exit 0
+          fi
+          # failure, cancelled, timed_out, action_required...: say which jobs broke
+          jobs=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" \
+                 --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped" and .conclusion != null) | "- **\(.name)**: \(.conclusion) (\(.html_url))"' || true)
+          case "$WF" in
+            build) note="Nothing from this run shipped: auto-promote only takes builds whose jobs all passed." ;;
+            website) note="llamble.com still shows the last version that deployed." ;;
+            *) note="Stable releases stay where they were." ;;
+          esac
+          body=$(printf 'Run #%s of **%s** on `%s` ended **%s**.\n\n%s\n\nRun: %s\n\n%s This issue closes by itself when the next run on main is green.' \
+                 "$RUN_NO" "$WF" "$short" "$RESULT" "${jobs:-"(no job details)"}" "$RUN_URL" "$note")
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --repo "$REPO" --body "$body"
+          else
+            gh issue create --repo "$REPO" --title "$title" --label build-alert --assignee "$ASSIGNEE" --body "$body" \
+              || gh issue create --repo "$REPO" --title "$title" --label build-alert --body "$body"
+          fi
