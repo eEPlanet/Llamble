@@ -466,13 +466,38 @@ pub fn clear_scratch(data: &Path) {
 #[cfg(windows)]
 pub async fn selftest() -> i32 {
     let root = std::env::temp_dir().join(format!("llamble-selftest-{}", std::process::id()));
-    let (data, pkg, scratch) = (root.join("data"), root.join("data").join("games").join("t").join("1"), root.join("data").join("sandbox-tmp").join("t"));
+    let data = root.join("data");
+    let pkg = data.join("games").join("t").join("1");
+    let other = data.join("games").join("other").join("1");
+    let scratch = data.join("sandbox-tmp").join("t");
     let _ = std::fs::create_dir_all(&pkg);
-    let _ = std::fs::write(data.join("llamble.db"), "SECRET");
-    let _ = std::fs::write(pkg.join("own.txt"), "OWN");
+    let _ = std::fs::create_dir_all(&other);
+    let db = data.join("llamble.db");
+    let theirs = other.join("secret.txt");
+    let own = pkg.join("own.txt");
+    let written = scratch.join("w.txt");
+    let _ = std::fs::write(&db, "SECRET");
+    let _ = std::fs::write(&theirs, "THEIRS");
+    let _ = std::fs::write(&own, "OWN");
     let sys = std::env::var("SYSTEMROOT").unwrap_or_else(|_| r"C:\Windows".into());
     let cmd_exe = PathBuf::from(&sys).join("System32").join("cmd.exe");
     let curl = PathBuf::from(&sys).join("System32").join("curl.exe");
+    let mut fails = 0;
+    let mut check = |what: &str, good: bool, detail: String| {
+        println!("{} {what}: {detail}", if good { "ok  " } else { "FAIL" });
+        if !good {
+            fails += 1;
+        }
+    };
+    // cmd.exe splits its own command line: plain absolute paths, no quotes, no spaces
+    if root.to_string_lossy().contains([' ', '"']) {
+        check("a test folder without spaces", false, root.display().to_string());
+    }
+    // the files really are there: Llamble itself (outside the lock) reads them
+    for (f, want) in [(&db, "SECRET"), (&theirs, "THEIRS"), (&own, "OWN")] {
+        let got = std::fs::read_to_string(f).unwrap_or_default();
+        check(&format!("{} is there", f.display()), got == want, got);
+    }
     let run = |exe: PathBuf, args: Vec<String>| {
         let (pkg, scratch) = (pkg.clone(), scratch.clone());
         async move {
@@ -485,31 +510,44 @@ pub async fn selftest() -> i32 {
             Ok::<_, std::io::Error>((out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).trim().to_string(), String::from_utf8_lossy(&out.stderr).trim().to_string()))
         }
     };
-    let mut fails = 0;
-    let mut check = |what: &str, good: bool, detail: String| {
-        println!("{} {what}: {detail}", if good { "ok  " } else { "FAIL" });
-        if !good {
-            fails += 1;
-        }
+    let c = |s: String| vec!["/d".to_string(), "/c".to_string(), s];
+    // refused means "Access is denied": "cannot find" would mean the test missed the file
+    let refused = |code: i32, out: &str, err: &str, secret: &str| {
+        let all = format!("{out} {err}").to_lowercase();
+        code != 0 && !out.contains(secret) && all.contains("denied") && !all.contains("cannot find")
     };
-    let c = |s: &str| vec!["/d".to_string(), "/c".to_string(), s.to_string()];
-    match run(cmd_exe.clone(), c(r"type ..\..\..\llamble.db")).await {
-        Ok((code, out, err)) => check("Llamble's database can't be read", code != 0 && !out.contains("SECRET"), format!("exit {code} {out} {err}")),
-        Err(e) => check("Llamble's database can't be read", false, format!("couldn't start: {e}")),
+    for (what, path, secret) in [("Llamble's database can't be read", &db, "SECRET"), ("another game's files can't be read", &theirs, "THEIRS")] {
+        match run(cmd_exe.clone(), c(format!("type {}", path.display()))).await {
+            Ok((code, out, err)) => check(what, refused(code, &out, &err, secret), format!("exit {code} {out} {err}")),
+            Err(e) => check(what, false, format!("couldn't start: {e}")),
+        }
     }
-    match run(cmd_exe.clone(), c("type own.txt")).await {
+    match run(cmd_exe.clone(), c(format!("dir /b {}", data.display()))).await {
+        Ok((code, out, err)) => check("Llamble's data folder can't be listed", refused(code, &out, &err, "llamble.db"), format!("exit {code} {out} {err}")),
+        Err(e) => check("Llamble's data folder can't be listed", false, format!("couldn't start: {e}")),
+    }
+    match run(cmd_exe.clone(), c(format!("type {}", own.display()))).await {
         Ok((code, out, err)) => check("its own package can be read", code == 0 && out.contains("OWN"), format!("exit {code} {out} {err}")),
         Err(e) => check("its own package can be read", false, format!("couldn't start: {e}")),
     }
-    match run(cmd_exe.clone(), c(r"echo hi>..\..\..\sandbox-tmp\t\w.txt&& type ..\..\..\sandbox-tmp\t\w.txt")).await {
-        Ok((code, out, err)) => check("its scratch folder can be written", code == 0 && out.contains("hi"), format!("exit {code} {out} {err}")),
+    match run(cmd_exe.clone(), c(format!("echo hi>{}", written.display()))).await {
+        Ok((code, out, err)) => {
+            let there = std::fs::read_to_string(&written).unwrap_or_default();
+            check("its scratch folder can be written", code == 0 && there.contains("hi"), format!("exit {code} {out} {err}, file: {}", there.trim()))
+        }
         Err(e) => check("its scratch folder can be written", false, format!("couldn't start: {e}")),
+    }
+    match run(cmd_exe.clone(), c(format!("echo x>{}", data.join("planted.txt").display()))).await {
+        Ok((code, out, err)) => check("Llamble's data folder can't be written", code != 0 && !data.join("planted.txt").exists(), format!("exit {code} {out} {err}")),
+        Err(e) => check("Llamble's data folder can't be written", false, format!("couldn't start: {e}")),
     }
     if curl.exists() {
         match run(curl, vec!["-s".into(), "-m".into(), "8".into(), "-o".into(), "NUL".into(), "-w".into(), "%{http_code}".into(), "https://github.com".into()]).await {
             Ok((code, out, err)) => check("the network can't be reached", code != 0, format!("exit {code} {out} {err}")),
             Err(e) => check("the network can't be reached", false, format!("couldn't start: {e}")),
         }
+    } else {
+        check("curl.exe for the network check", false, "missing".into());
     }
     let _ = std::fs::remove_dir_all(&root);
     if fails == 0 {
