@@ -325,6 +325,19 @@ pub fn client_platforms(m: &Value) -> Vec<&'static str> {
     CLIENT_PLATFORMS.into_iter().filter(|p| client_build(m, p).is_some()).collect()
 }
 
+/// Each client build's download size in bytes (from the signed manifest), for the game page's
+/// Download button.
+pub fn build_sizes(m: &Value) -> Value {
+    let mut out = serde_json::Map::new();
+    for p in client_platforms(m) {
+        if let Some((_, dir)) = client_build(m, p) {
+            let n: u64 = m["files"].as_object().map(|f| f.iter().filter(|(k, _)| k.starts_with(&dir)).filter_map(|(_, v)| v["size"].as_u64()).sum()).unwrap_or(0);
+            out.insert(p.to_string(), json!(n));
+        }
+    }
+    Value::Object(out)
+}
+
 /// May a token for `platform` read `path`: only that build's own folder (and never a file that
 /// sits in another platform's folder, for older packages whose web folder is client/ itself).
 fn build_allows(m: &Value, platform: &str, path: &str) -> bool {
@@ -453,6 +466,8 @@ pub async fn install_bytes(state: &Shared, by: &str, body: &[u8]) -> ApiResult<V
         }
         tokio::fs::write(&path, data).await.map_err(|_| AppError::bad("couldn't save the game"))?;
     }
+    // (a game with nothing to run here, such as a one-player game, brings no files at all)
+    tokio::fs::create_dir_all(dir.join("files")).await.map_err(|_| AppError::bad("couldn't save the game"))?;
     // the store's signed manifest, exactly as signed (the desktop apps check native builds with it)
     tokio::fs::write(dir.join("llamble-game.json"), &signed_manifest).await.map_err(|_| AppError::bad("couldn't save the game"))?;
     tokio::fs::write(dir.join("llamble-game.sig"), hex::encode(&sig)).await.map_err(|_| AppError::bad("couldn't save the game"))?;
@@ -602,7 +617,7 @@ pub async fn list(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json
         let addons = addons_of(&state, &id, &m, &auth.id).await;
         out.push(json!({
             "id": id, "version": version, "name": m["name"], "studio": m["studio"], "publisher": publisher,
-            "web": client_build(&m, "web").is_some(), "builds": builds, "games": games, "free": is_free(&m),
+            "web": client_build(&m, "web").is_some(), "builds": builds, "sizes": build_sizes(&m), "games": games, "free": is_free(&m),
             "seats": seats, "playing": activity.0, "lobbies": activity.1, "addons": addons,
             // your own copy (its store slug): not installed here, Play goes through the store
             "own": mine,

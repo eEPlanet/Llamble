@@ -340,8 +340,13 @@ declare global {
         area: (r: { x: number; y: number; w: number; h: number; shown: boolean }) => void;
         fullscreen: (on: boolean) => Promise<boolean>;
         stop: () => void;
+        /** the game page's Download / Update (no lobby), the Installed games list, Uninstall */
+        download?: (o: { server: string; base: string; package: string; version: string; platform: string; name?: string }) => Promise<{ ok?: true; error?: string }>;
+        installed?: () => Promise<{ package: string; name: string; version: string; platform: string; size: number }[]>;
+        uninstall?: (pkg: string) => Promise<{ ok?: true; error?: string }>;
         on: (cb: (v: {
-          type: "msg" | "rt" | "exit" | "progress" | "fullscreen"; package?: string; msg?: any; code?: number; done?: number; total?: number; on?: boolean;
+          type: "msg" | "rt" | "exit" | "progress" | "fullscreen" | "downloaded" | "download-failed"; package?: string; msg?: any; code?: number; done?: number; total?: number; on?: boolean;
+          version?: string; error?: string;
           /** an LLRT line from the game's stdout */
           frame?: { rt: ArrayBuffer; stream: number; reliable: boolean; seq: number };
         }) => void) => () => void;

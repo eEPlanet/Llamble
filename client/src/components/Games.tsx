@@ -1,9 +1,55 @@
 import { useEffect, useState } from "react";
 import { setShowPlaying, showPlaying, useGames } from "../games";
-import { setStartFullscreen, startFullscreen } from "../gamehub";
+import { refreshDevice, setStartFullscreen, sizeText, startFullscreen, uninstallGame, useGames as useHub } from "../gamehub";
 import { hotkeyLabel } from "../overlay";
 import { Toggle } from "./common";
 import { api } from "../api";
+
+/** Installed games (desktop app): what's kept on this computer, its size, and Uninstall. The
+ *  license, achievements and saves stay (saves live where each game keeps them, not here). */
+function InstalledGames() {
+  const device = useHub((s) => s.device);
+  const [sure, setSure] = useState<string | null>(null);
+  useEffect(() => {
+    refreshDevice();
+  }, []);
+  if (!window.llambleNative?.nativeGame?.installed) return null;
+  const list = Object.values(device ?? {}).sort((a, b) => b.size - a.size);
+  const total = list.reduce((t, g) => t + (g.size || 0), 0);
+  return (
+    <>
+      <div className="profile-section">Installed games</div>
+      <p className="muted small">
+        {list.length ? `${list.length === 1 ? "1 game" : `${list.length} games`} on this computer, ${sizeText(total)} in all. ` : "No games on this computer yet. "}
+        Games download from the Llamble Store when you press Download on a game's page. Uninstalling frees the space; your license, achievements and saves stay, and Download gets it back.
+      </p>
+      {list.map((g) => (
+        <div key={g.package} className="perm-row">
+          <div>
+            <div className="bold">{g.name}</div>
+            <div className="muted small">
+              Version {g.version} · {sizeText(g.size)}
+            </div>
+          </div>
+          {sure === g.package ? (
+            <span className="row gap">
+              <button className="btn small danger" onClick={() => uninstallGame(g.package).then(() => setSure(null))}>
+                Uninstall
+              </button>
+              <button className="btn small secondary" onClick={() => setSure(null)}>
+                Cancel
+              </button>
+            </span>
+          ) : (
+            <button className="btn small" onClick={() => setSure(g.package)} title={`Remove ${sizeText(g.size)} from this computer`}>
+              Uninstall
+            </button>
+          )}
+        </div>
+      ))}
+    </>
+  );
+}
 
 type Custom = { enabled?: boolean; games: Record<string, string>; ignored: Record<string, boolean> };
 
@@ -65,6 +111,7 @@ export function GamesSettings() {
         <h2>Games</h2>
         {startFull}
         {relayRow}
+        <InstalledGames />
         <p className="muted">Game detection needs the Windows app.</p>
       </div>
     );
@@ -83,6 +130,7 @@ export function GamesSettings() {
       <h2>Games</h2>
       {startFull}
       {relayRow}
+      <InstalledGames />
       <p className="muted small">
         Llamble notices games you have open (Steam, Epic, GOG, Xbox, EA, Ubisoft, Riot, Roblox, Minecraft and more). That lets you stream a game in one
         click from a call, and it's picked first when you share your screen or record a show. It checks every 15 seconds and nothing leaves this PC

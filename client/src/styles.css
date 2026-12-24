@@ -2413,3 +2413,10 @@ label.perm-row select { width: auto; min-width: 180px; margin-top: 0; flex: 0 0 
 /* a desktop build that couldn't start: why, and Try again (never a quiet switch to the web version) */
 .game-native-failed { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; text-align: center; padding: 24px; }
 .game-version-tag { margin-right: 8px; white-space: nowrap; }
+
+/* the game page's download (Download / Update, no lobby) */
+.game-download { display: flex; align-items: center; gap: 12px; margin: 10px 0 4px; flex-wrap: wrap; }
+.game-download-bar { flex: 1 1 240px; height: 8px; border-radius: 4px; background: var(--bg-3, rgba(255,255,255,0.08)); overflow: hidden; }
+.game-download-bar > span { display: block; height: 100%; background: var(--green, #3ba55d); transition: width 0.25s ease; }
+.game-download.failed { color: var(--red, #ed4245); }
+.btn-note { font-weight: 400; opacity: 0.85; }

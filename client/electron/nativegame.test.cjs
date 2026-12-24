@@ -345,3 +345,32 @@ test("the Store key is built into the app", () => {
   assert.ok(STORE_KEYS.length >= 1);
   for (const k of STORE_KEYS) assert.equal(Buffer.from(k, "base64").length, 32, "a 32-byte Ed25519 public key, base64");
 });
+
+test("Installed games: what's kept on this computer, with its size; Uninstall removes every copy", async () => {
+  const k = storeKey();
+  process.env.LLAMBLE_TRUST_STORE_KEY = k.hex;
+  const a = await server({ files: FILES, manifest: pkg(FILES, BUILDS), sign: k.sign, key: k.hex });
+  const cacheRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ng-"));
+  try {
+    assert.deepEqual(await ng.installedBuilds(cacheRoot), []);
+    const r = await ng.prepare({ server: a.url, base: a.base, pkg: "test.native", version: "1.0.0", platform: "linux-x64", name: "Native Test", cacheRoot });
+    const want = Object.entries(FILES).filter(([n]) => n.startsWith("client/linux/")).reduce((t, [, b]) => t + b.length, 0);
+    const got = await ng.installedBuilds(cacheRoot);
+    assert.equal(got.length, 1);
+    assert.equal(got[0].package, "test.native");
+    assert.equal(got[0].name, "Native Test");
+    assert.equal(got[0].version, "1.0.0");
+    assert.equal(got[0].size, want);
+    // a save the game wrote somewhere else is never touched (it isn't in this folder)
+    const saves = fs.mkdtempSync(path.join(os.tmpdir(), "saves-"));
+    fs.writeFileSync(path.join(saves, "slot1.sav"), "progress");
+    assert.equal(await ng.removeBuilds(cacheRoot, "test.native"), 1);
+    assert.ok(!fs.existsSync(r.dir));
+    assert.deepEqual(await ng.installedBuilds(cacheRoot), []);
+    assert.ok(fs.existsSync(path.join(saves, "slot1.sav")));
+    assert.equal(await ng.removeBuilds(cacheRoot, "../.."), 0, "never outside the folder");
+    assert.ok(fs.existsSync(cacheRoot));
+  } finally {
+    a.srv.close();
+  }
+});

@@ -11,7 +11,7 @@ import { openModal, toast } from "../ui";
 import {
   enterSpace, loadPlaces, newLobby, playSolo, soloGame, launchGame, loadOwnGames, playOwnSlug, type OwnGame, type GameOption, type LobbyAccess, type LobbyChannel, type Places, type Reach,
   askToJoin, call, canPlay, checkGameUpdates, closeGame, okGameRating, updateGame, gameName, hostLobby, hubPackage, joinLobby, leaveLobby, lobbiesFrom, lobbyFilters, loadGames, myCall, openGame, openGameHub, openLauncher, passesFilters, pkg, RATINGS, ratingName, setLobbyFilters, reportGameArea, setFrameWindow, setGameFullscreen,
-  showFrame, shownHubs, startFromSheet, backToLlamble, nativeGame, retryNative, setGamePanel, useFullNote, startLobby, useGames, type GameInfo, type GamePackage, type GameStatus, type JoinRule, type Lobby, type LobbyListing, type LobbyMember, type LobbyOrigin, type Tournament,
+  showFrame, shownHubs, startFromSheet, backToLlamble, nativeGame, retryNative, deviceState, downloadGame, uninstallGame, refreshDevice, sizeText, nativeFor, setGamePanel, useFullNote, startLobby, useGames, type GameInfo, type GamePackage, type GameStatus, type JoinRule, type Lobby, type LobbyListing, type LobbyMember, type LobbyOrigin, type Tournament,
 } from "../gamehub";
 import { answerAsk, askButtons, askText, useAsks } from "../gameask";
 import { setGameVoiceWanted, useGameVoice } from "../gamevoice";
@@ -368,6 +368,14 @@ function PickLobby({ p, current }: { p: GamePackage; current?: Lobby | null }) {
   const [filters, setFilters] = useState<Record<string, string>>({});
   const [mine, setMine] = useState(lobbyFilters());
   const [asking, setAsking] = useState<GameOption[] | null>(null);
+  // the desktop app: is this game on this computer yet (Download / Update, no lobby needed)
+  const device = useGames((s) => s.device?.[id]);
+  const dl = useGames((s) => s.downloads?.[id]);
+  const [sureRemove, setSureRemove] = useState(false);
+  useEffect(() => {
+    refreshDevice();
+    setSureRemove(false);
+  }, [id]);
   const setMineF = (f: Partial<typeof mine>) => (setLobbyFilters(f), setMine({ ...mine, ...f }));
   // the list didn't come (an older server, or no connection): say so instead of "Loading…" forever
   const [failed, setFailed] = useState<boolean | string>(false);
@@ -401,6 +409,13 @@ function PickLobby({ p, current }: { p: GamePackage; current?: Lobby | null }) {
   // Quick match only joins: an open lobby here with a free seat, or a running match that lets
   // people join in. With none, the server says so (Host a lobby makes one).
   const quickMatch = () => call(p.id, { op: "quick_match", game: g });
+  void device; // (re-renders when this computer's copy changes)
+  const dstate = deviceState(p);
+  const busy = !!dl && !dl.error;
+  const needs = dstate === "none" || dstate === "old";
+  const plat = nativeFor(p);
+  const dlSize = plat ? p.sizes?.[plat] : undefined;
+  const ready = canPlay(p) && !needs && !busy;
   const nFilters = (mine.maxRating !== "ao" ? 1 : 0) + (mine.genre ? 1 : 0) + (mine.mine ? 1 : 0) + (mine.notFull ? 1 : 0) + Object.keys(filters).length;
   return (
     <div className="pick-lobby">
@@ -425,31 +440,67 @@ function PickLobby({ p, current }: { p: GamePackage; current?: Lobby | null }) {
               : "Launch game puts you straight in. Host a lobby to pick who plays. Quick match joins one that's open."}
           </div>
         </div>
-        {/* every game the same buttons in the same order (Bran, Dec 21) */}
+        {/* every game the same buttons in the same order (Bran, Dec 21); until the game is on
+            this computer, Download (Update for a new version) takes Launch game's place */}
         <div className="row gap wrap pick-launch">
           {!solo && (
-            <button className="btn secondary big" disabled={!canPlay(p)} onClick={quickMatch} title="Join an open lobby with a free seat, or a game already running that lets people join in">
+            <button className="btn secondary big" disabled={!ready} onClick={quickMatch} title={needs ? "Download the game first" : "Join an open lobby with a free seat, or a game already running that lets people join in"}>
               Quick match
             </button>
           )}
           <button
             className="btn secondary big"
-            disabled={!canPlay(p)}
+            disabled={!ready}
             onClick={() => (p.own ? playOwnSlug(p.own, g, "host") : startNew())}
-            title={solo ? "Make a lobby first: invite people to chat, talk and watch, then press Start" : "Make a lobby and pick who plays, then press Start"}
+            title={needs ? "Download the game first" : solo ? "Make a lobby first: invite people to chat, talk and watch, then press Start" : "Make a lobby and pick who plays, then press Start"}
           >
             Host a lobby
           </button>
-          <button className="btn primary big" disabled={!canPlay(p)} onClick={() => launchGame(p, g)} title="Straight into the game">
-            Launch game
-          </button>
+          {needs || busy ? (
+            <button className="btn primary big" disabled={busy || !canPlay(p)} onClick={() => downloadGame(p)} title="Get the game onto this computer from the Llamble Store. No lobby is made.">
+              {busy ? "Downloading…" : dstate === "old" ? "Update" : "Download"}
+              {!busy && dlSize ? <span className="btn-note"> · {sizeText(dlSize)}</span> : null}
+            </button>
+          ) : (
+            <button className="btn primary big" disabled={!canPlay(p)} onClick={() => launchGame(p, g)} title="Straight into the game">
+              Launch game
+            </button>
+          )}
         </div>
       </div>
+      {busy && (
+        <div className="game-download" role="progressbar" aria-valuemin={0} aria-valuemax={dl!.total || 1} aria-valuenow={dl!.done}>
+          <div className="game-download-bar"><span style={{ width: `${dl!.total ? Math.min(100, Math.round((dl!.done / dl!.total) * 100)) : 0}%` }} /></div>
+          <span className="muted small">
+            {dl!.total ? `${Math.round((dl!.done / dl!.total) * 100)}% · ${sizeText(dl!.done) || "0 bytes"} of ${sizeText(dl!.total)}` : "Starting the download…"} · from the Llamble Store, checked file by file
+          </span>
+        </div>
+      )}
+      {dl?.error && (
+        <div className="game-download failed">
+          <span className="grow">The download didn't finish: {dl.error}</span>
+          <button className="btn secondary" onClick={() => downloadGame(p)}>Try again</button>
+        </div>
+      )}
       <div className="pick-sub">
         {p.games.length > 1 && (
           <Seg value={g} onChange={setGame} options={p.games.map((x) => [x.id, x.name] as [string, string])} />
         )}
         <span className="grow" />
+        {dstate === "ready" || (dstate === "old" && device) ? (
+          sureRemove ? (
+            <span className="row gap small">
+              <span className="muted">Remove {sizeText(device?.size)} from this computer? Your license, achievements and saves stay.</span>
+              <button className="link-btn small danger" onClick={() => uninstallGame(id).then(() => setSureRemove(false))}>Uninstall</button>
+              <button className="link-btn small" onClick={() => setSureRemove(false)}>Cancel</button>
+            </span>
+          ) : (
+            <span className="row gap small">
+              <span className="muted">On this computer · {sizeText(device?.size)}</span>
+              <button className="link-btn small" onClick={() => setSureRemove(true)}>Uninstall</button>
+            </span>
+          )
+        ) : null}
         {!solo && !p.own && (
           <button className="link-btn small" onClick={() => openGame(p.id, g)} title="The game's own menu, without a lobby here">
             Open the game's own menu

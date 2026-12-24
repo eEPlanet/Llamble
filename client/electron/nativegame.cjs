@@ -321,7 +321,72 @@ async function prepare(o) {
   // every file, once more, right before it's used
   const bad = await verifyFiles(dir, build.files);
   if (bad) throw new Error(`${bad} doesn't match the package`);
+  // what's kept, for Installed games (beside the folder, never inside the build)
+  const size = build.files.reduce((a, f) => a + f.size, 0);
+  await fsp.writeFile(dir + ".json", JSON.stringify({ package: o.pkg, version: o.version, platform: o.platform, name: o.name || m.name || o.pkg, size, at: Date.now() })).catch(() => {});
   return { dir, entry: path.join(dir, ...build.entry.split("/")), files: build.files, manifest: m };
+}
+
+/** The games kept on this computer: one entry per package (its newest copy), with its size.
+ *  Layout: <root>/<server hash>/<package>/<version>/<platform> (+ .build mark, + .json). */
+async function installedBuilds(root) {
+  const out = new Map();
+  const ls = async (d) => {
+    try {
+      return await fsp.readdir(d, { withFileTypes: true });
+    } catch {
+      return [];
+    }
+  };
+  for (const s of await ls(root)) {
+    if (!s.isDirectory()) continue;
+    for (const p of await ls(path.join(root, s.name))) {
+      if (!p.isDirectory()) continue;
+      for (const v of await ls(path.join(root, s.name, p.name))) {
+        if (!v.isDirectory()) continue;
+        for (const f of await ls(path.join(root, s.name, p.name, v.name))) {
+          if (!f.isFile() || !f.name.endsWith(".json")) continue;
+          let meta;
+          try {
+            meta = JSON.parse(await fsp.readFile(path.join(root, s.name, p.name, v.name, f.name), "utf8"));
+          } catch {
+            continue;
+          }
+          if (!meta || typeof meta.package !== "string") continue;
+          const prev = out.get(meta.package);
+          const size = (prev ? prev.size : 0) + (+meta.size || 0);
+          const newest = !prev || (meta.at || 0) > (prev.at || 0) ? meta : prev;
+          out.set(meta.package, { package: meta.package, name: newest.name, version: newest.version, platform: newest.platform, at: newest.at, size });
+        }
+      }
+    }
+  }
+  return [...out.values()].sort((a, b) => String(a.name).localeCompare(String(b.name)));
+}
+
+/** Removes every copy of a package kept on this computer (all servers, versions, platforms).
+ *  Only the game's files: its saves live where the game keeps them, never in this folder. */
+async function removeBuilds(root, pkg) {
+  const safe = String(pkg).replace(/[^A-Za-z0-9._-]/g, "_").replace(/^\.+/, "_");
+  if (!safe || safe === "." || safe === "..") return 0;
+  let n = 0;
+  let servers = [];
+  try {
+    servers = await fsp.readdir(root);
+  } catch {
+    return 0;
+  }
+  for (const s of servers) {
+    const d = path.join(root, s, safe);
+    try {
+      await fsp.access(d);
+    } catch {
+      continue;
+    }
+    await fsp.rm(d, { recursive: true, force: true });
+    n++;
+  }
+  return n;
 }
 
 /** Removes the other versions of a package kept for this server (after a new one is ready). */
@@ -365,6 +430,7 @@ async function macExecutable(root) {
 module.exports = {
   platformKey, windowId, sessionArg, launchArgs, LineSplitter, parseBridgeLine, stdinLine, parseRtLine, rtLine, verifySignature, signedByStore,
   buildFiles, sha256File, verifyFiles, cacheDir, freshFor, dropExtras, prepare, pruneVersions, areaMessage, macExecutable,
+  installedBuilds, removeBuilds,
 };
 
 // ---------------------------------------------------------------- in the app (Electron)
@@ -519,6 +585,42 @@ function init({ ipcMain, app, screen, getWin, send }) {
   }
 
   ipcMain.handle("native-game-start", (_e, o) => start(o || {}));
+  // Download from the game page (Bran, Dec 24: no lobby needed to get a game): the same check
+  // as starting it, without running it. One download per package at a time.
+  const root = () => path.join(app.getPath("userData"), "game-builds");
+  const downloading = new Map();
+  ipcMain.handle("native-game-download", (_e, o) => {
+    o = o || {};
+    if (!PLATFORM || o.platform !== PLATFORM) return { error: "This game has no build for this computer" };
+    if (downloading.has(o.package)) return downloading.get(o.package);
+    const job = (async () => {
+      try {
+        const ready = await prepare({
+          server: o.server, base: o.base, pkg: o.package, version: o.version, platform: PLATFORM, name: o.name, cacheRoot: root(),
+          onProgress: (done, total) => emit({ type: "progress", package: o.package, done, total }),
+        });
+        pruneVersions(ready.dir).catch(() => {});
+        emit({ type: "downloaded", package: o.package, version: o.version });
+        return { ok: true };
+      } catch (e) {
+        const error = (e && e.message) || "The download didn't finish";
+        emit({ type: "download-failed", package: o.package, error });
+        return { error };
+      } finally {
+        downloading.delete(o.package);
+      }
+    })();
+    downloading.set(o.package, job);
+    return job;
+  });
+  ipcMain.handle("native-game-installed", () => installedBuilds(root()));
+  ipcMain.handle("native-game-uninstall", async (_e, pkg) => {
+    if (typeof pkg !== "string" || !pkg) return { error: "Which game?" };
+    if (game && game.pkg === pkg) return { error: "Close the game first" };
+    if (downloading.has(pkg)) return { error: "It's still downloading" };
+    await removeBuilds(root(), pkg);
+    return { ok: true };
+  });
   ipcMain.on("native-game-send", (_e, msg) => {
     if (msg && typeof msg === "object" && typeof msg.op === "string") toGame(msg);
   });

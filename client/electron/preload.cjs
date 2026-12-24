@@ -10,6 +10,10 @@ contextBridge.exposeInMainWorld("llambleNative", {
   nativeGame: gamePlatform && {
     platform: gamePlatform,
     start: (o) => ipcRenderer.invoke("native-game-start", o),
+    // the game page's Download / Update, My Settings → Games → Installed games, Uninstall
+    download: (o) => ipcRenderer.invoke("native-game-download", o),
+    installed: () => ipcRenderer.invoke("native-game-installed"),
+    uninstall: (pkg) => ipcRenderer.invoke("native-game-uninstall", pkg),
     send: (msg) => ipcRenderer.send("native-game-send", msg),
     rt: (f) => ipcRenderer.send("native-game-rt", f),
     area: (r) => ipcRenderer.send("native-game-area", r),

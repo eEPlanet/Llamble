@@ -84,6 +84,8 @@ export type GamePackage = {
   id: string; version: string; name: string; studio?: string; publisher?: string; web: boolean; free: boolean;
   /** the client builds it has: web, windows-x64, macos, linux-x64 */
   builds?: string[];
+  /** each build's download size in bytes */
+  sizes?: Record<string, number>;
   games: GameInfo[];
   /** shared seats (total, used, open), your own copy, reserved seats (never in the shared line),
    * idle reserved seats their owners share, and each lend's seats here */
@@ -204,7 +206,13 @@ export type Places = {
 export type GameInvite = { lobby: string; package: string; game: string; from: string; from_name: string; at: number };
 type Chat = { from: string; name: string; text: string; spectator: boolean; at?: number };
 
+/** A game kept on this computer (desktop app): My Settings → Games → Installed games. */
+export type DeviceGame = { package: string; name: string; version: string; platform: string; size: number };
 type GS = {
+  /** games kept on this computer, by package (desktop app) */
+  device?: Record<string, DeviceGame>;
+  /** downloads from the game page, by package */
+  downloads?: Record<string, { done: number; total: number; error?: string }>;
   enabled: boolean;
   packages: GamePackage[];
   /** can manage games here (the Master Admin, or someone they allow) */
@@ -885,6 +893,19 @@ export function setStartFullscreen(on: boolean) {
 }
 
 nativeGame()?.on((v) => {
+  // the game page's download (and a start's download, the same files)
+  if (v.type === "progress" && v.package) {
+    const d = useGames.getState().downloads ?? {};
+    if (d[v.package] || !useGames.getState().frame?.native) useGames.setState({ downloads: { ...d, [v.package]: { done: v.done ?? 0, total: v.total ?? 0 } } });
+  }
+  if ((v.type === "downloaded" || v.type === "download-failed") && v.package) {
+    const d = { ...(useGames.getState().downloads ?? {}) };
+    if (v.type === "downloaded") delete d[v.package];
+    else d[v.package] = { done: 0, total: 0, error: v.error };
+    // a start's own download finished: the page shows it ready too
+    useGames.setState({ downloads: d });
+    refreshDevice();
+  }
   const f = useGames.getState().frame;
   if (!f?.native || (v.package && v.package !== f.package)) return;
   if (v.type === "msg") fromGame(v.msg);
@@ -960,6 +981,79 @@ async function openNative(p: GamePackage, game: string, ctx: Record<string, any>
     if (useGames.getState().frame?.native) failed(e?.message || "The game couldn't open");
     return true;
   }
+}
+
+/** What's kept on this computer (desktop app), for the game page and Installed games. */
+export async function refreshDevice() {
+  const nat = nativeGame();
+  if (!nat?.installed) return;
+  try {
+    const list: DeviceGame[] = await nat.installed();
+    useGames.setState({ device: Object.fromEntries(list.map((g) => [g.package, g])) });
+  } catch {}
+}
+
+/** A package's build on this computer: "none" (Download), "old" (Update), "ready", or null
+ *  when nothing needs downloading (no desktop build here: the web build loads as it plays). */
+export function deviceState(p: GamePackage): "none" | "old" | "ready" | null {
+  const plat = nativeFor(p);
+  if (!plat || !nativeGame()?.download) return null;
+  const have = useGames.getState().device?.[p.id];
+  if (!have) return "none";
+  return have.version === p.version ? "ready" : "old";
+}
+
+/** Download (or update) a game from its page, without a lobby (Bran, Dec 24): store to this
+ *  computer, every file checked against the store's signature. */
+export async function downloadGame(p: GamePackage) {
+  const nat = nativeGame();
+  const plat = nativeFor(p);
+  if (!nat?.download || !plat) return;
+  const d = useGames.getState().downloads ?? {};
+  useGames.setState({ downloads: { ...d, [p.id]: { done: 0, total: p.sizes?.[plat] ?? 0 } } });
+  try {
+    let src: { server: string; base: string; version: string };
+    if (p.own) {
+      const r = await api<{ server: string; base_path: string; version: string }>("/api/games/own/play", { body: { slug: p.own, mode: "open", platform: plat } });
+      src = { server: r.server, base: r.base_path, version: r.version };
+    } else {
+      const r = await api(`/api/games/play/${encodeURIComponent(p.id)}?platform=${encodeURIComponent(plat)}`, { method: "POST" });
+      src = { server: r.server || session.server || location.origin, base: r.base, version: r.version };
+    }
+    const res = await nat.download({ ...src, package: p.id, platform: plat, name: p.store?.title || p.name });
+    if (res?.error) throw new Error(res.error);
+  } catch (e: any) {
+    const cur = { ...(useGames.getState().downloads ?? {}) };
+    cur[p.id] = { done: 0, total: 0, error: e?.message || "The download didn't finish" };
+    useGames.setState({ downloads: cur });
+  }
+  refreshDevice();
+}
+
+/** Remove a game's files from this computer. Its license, achievements and saves stay. */
+export async function uninstallGame(pkgId: string): Promise<boolean> {
+  const nat = nativeGame();
+  if (!nat?.uninstall) return false;
+  const r = await nat.uninstall(pkgId);
+  if (r?.error) {
+    toast(r.error, "error");
+    return false;
+  }
+  await refreshDevice();
+  return true;
+}
+
+/** Bytes as people read them: 820 KB, 1.4 GB. */
+export function sizeText(n?: number): string {
+  if (!n) return "";
+  const u = ["bytes", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  let v = n;
+  while (v >= 1000 && i < u.length - 1) {
+    v /= 1000;
+    i++;
+  }
+  return `${i === 0 ? v : v < 10 ? v.toFixed(1) : Math.round(v)} ${u[i]}`;
 }
 
 /** The desktop build of a package for this computer, when the app can run one. */
