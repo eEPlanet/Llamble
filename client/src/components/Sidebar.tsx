@@ -841,7 +841,7 @@ function VoicePanel() {
 
 /** The voice bar while you're in a game lobby's own voice (one voice at a time: never with a
  *  voice room's bar). Disconnect leaves it. */
-function LobbyVoicePanel() {
+export function LobbyVoicePanel() {
   const gv = useGameVoice();
   const lobby = useGames((s) => s.lobby);
   // shown from the moment you ask for lobby voice (connecting, or it couldn't), so the one

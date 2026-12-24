@@ -123,6 +123,10 @@ pub struct ServerSettings {
     /// how long held posts are kept before they are erased for good
     #[serde(default = "default_hold_days")]
     pub hold_days: u32,
+    /// Llamble Play: anyone may sign up with no invite. Off by default: only people with an
+    /// invite from staff (testers) get in.
+    #[serde(default)]
+    pub play_signups_open: bool,
 }
 
 fn default_lobby_idle_minutes() -> u32 {
@@ -209,6 +213,7 @@ impl ServerSettings {
             games_lobby_idle_minutes: default_lobby_idle_minutes(),
             hold_deleted: false,
             hold_days: default_hold_days(),
+            play_signups_open: false,
         }
     }
     pub fn max_upload_bytes(&self) -> u64 {

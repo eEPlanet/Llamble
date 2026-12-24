@@ -1,0 +1,31 @@
+# Llamble Play for TrueNAS SCALE 24.10+ (testing at home): Apps → Discover → ⋮ → Install via YAML →
+# paste this as-is. It runs beside your own Llamble with its own storage and its own ports, so the
+# two never mix. Then open http://NAS_IP:8091 to create Llamble Play's staff (Master Admin) account.
+#
+# What makes it Llamble Play is LLAMBLE_PLAY=1: players get games, lobbies with voice, quick match
+# and friends, and nothing else (no servers, messages, files or pictures). Sign-ups start CLOSED:
+# only people you send an invite (Settings → Instance Admin → Invites) can make an account. The
+# Master Admin can open them later (PUT /api/play/settings, a switch in the app comes later).
+#
+# Game files: players download games from the store, which today runs on this NAS too. Keep
+# sign-ups closed (testers only) until the store's game files are served from somewhere else.
+services:
+  llamble-play:
+    image: ghcr.io/eeplanet/llamble:latest
+    pull_policy: always
+    restart: unless-stopped
+    environment:
+      LLAMBLE_PLAY: "1"
+      # its own voice ports, so it doesn't collide with your Llamble's 7881/7882
+      LLAMBLE_VOICE_TCP_PORT: "7891"
+      LLAMBLE_VOICE_UDP_PORT: "7892"
+    ports:
+      - "8091:8080"       # the Play site and web app on your home network
+      - "8444:8443"       # remote access (HTTPS), only if you turn it on (forward a port of your own to 8444)
+      - "7891:7891"       # voice (TCP fallback)
+      - "7892:7892/udp"   # voice
+    volumes:
+      - llamble-play-data:/data
+
+volumes:
+  llamble-play-data:

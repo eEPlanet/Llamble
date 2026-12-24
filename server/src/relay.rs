@@ -33,8 +33,8 @@ const KIND_RTC_UDP: u8 = 3;
 fn local_port(kind: u8) -> Option<u16> {
     match kind {
         KIND_HTTPS => Some(crate::remote::HTTPS_PORT),
-        KIND_RTC_TCP => Some(crate::voice_server::TCP_PORT),
-        KIND_RTC_UDP => Some(crate::voice_server::UDP_PORT),
+        KIND_RTC_TCP => Some(crate::voice_server::tcp_port()),
+        KIND_RTC_UDP => Some(crate::voice_server::udp_port()),
         _ => None,
     }
 }
@@ -108,7 +108,7 @@ pub async fn run_relay_server() -> anyhow::Result<()> {
         });
     }
     // public TCP ports -> streams
-    for (port, kind) in [(crate::remote::HTTPS_PORT, KIND_HTTPS), (crate::voice_server::TCP_PORT, KIND_RTC_TCP)] {
+    for (port, kind) in [(crate::remote::HTTPS_PORT, KIND_HTTPS), (crate::voice_server::tcp_port(), KIND_RTC_TCP)] {
         let l = TcpListener::bind(("0.0.0.0", port + shift)).await?;
         let current = current.clone();
         tokio::spawn(async move {
@@ -129,11 +129,11 @@ pub async fn run_relay_server() -> anyhow::Result<()> {
         });
     }
     // public UDP -> one stream per visitor address
-    let udp = Arc::new(UdpSocket::bind(("0.0.0.0", crate::voice_server::UDP_PORT + shift)).await?);
+    let udp = Arc::new(UdpSocket::bind(("0.0.0.0", crate::voice_server::udp_port() + shift)).await?);
     let mut peers: HashMap<SocketAddr, (mpsc::Sender<Vec<u8>>, Instant)> = HashMap::new();
     let mut buf = vec![0u8; 65535];
     let mut last_sweep = Instant::now();
-    tracing::info!("Llamble relay: public ports {} (https), {}/tcp, {}/udp", crate::remote::HTTPS_PORT, crate::voice_server::TCP_PORT, crate::voice_server::UDP_PORT);
+    tracing::info!("Llamble relay: public ports {} (https), {}/tcp, {}/udp", crate::remote::HTTPS_PORT, crate::voice_server::tcp_port(), crate::voice_server::udp_port());
     loop {
         let (n, from) = udp.recv_from(&mut buf).await?;
         if last_sweep.elapsed() > Duration::from_secs(30) {

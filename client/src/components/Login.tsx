@@ -4,6 +4,7 @@ import { Setup } from "./Setup";
 import { useStore } from "../store";
 import { openModal } from "../ui";
 import { ForgotPassword } from "./Recovery";
+import { usePlay } from "../play";
 
 export function Login({ onDone }: { onDone: (token: string) => void }) {
   const linked = sessionStorage.getItem("llamble.invite");
@@ -19,6 +20,9 @@ export function Login({ onDone }: { onDone: (token: string) => void }) {
   const [preview, setPreview] = useState<any>(null);
   const [needsSetup, setNeedsSetup] = useState<string | null>(null);
   const [inSetup, setInSetup] = useState(false);
+  // Llamble Play: sign-up for adults, with no invite once sign-ups are open
+  const play = usePlay();
+  const [adult, setAdult] = useState(false);
 
   // detect a brand-new server that still needs first-run setup
   useEffect(() => {
@@ -28,6 +32,7 @@ export function Login({ onDone }: { onDone: (token: string) => void }) {
     const t = setTimeout(() => {
       api("/api/info", { server: srv, token: null })
         .then((i) => {
+          usePlay.setState({ on: !!i.play, open: !!i.play_signups_open, loaded: true });
           if (i.setup_required) {
             setNeedsSetup(srv);
             if (srv === session.server || location.origin === srv) setInSetup(true);
@@ -83,7 +88,7 @@ export function Login({ onDone }: { onDone: (token: string) => void }) {
       const res =
         mode === "login"
           ? await api("/api/auth/login", { server: srv, token: null, body: { username, password, device_name: device } })
-          : await api("/api/auth/register", { server: srv, token: null, body: { invite, username, password, display_name: display || undefined, device_name: device } });
+          : await api("/api/auth/register", { server: srv, token: null, body: { invite, username, password, display_name: display || undefined, device_name: device, adult: play.on ? adult : undefined } });
       setSession(srv, res.token);
       sessionStorage.removeItem("llamble.invite");
       if (res.recovery_code) setTimeout(() => openModal({ kind: "recoveryCode", code: res.recovery_code }), 800);
@@ -117,7 +122,17 @@ export function Login({ onDone }: { onDone: (token: string) => void }) {
       <form className="login-card" onSubmit={submit}>
         <img className="login-logo" src="./logo-banner.jpg" alt="Llamble" />
         <h1>{mode === "login" ? "Welcome back!" : "Create your account"}</h1>
-        <p className="muted">{mode === "login" ? "Sign in to your Llamble server." : "You'll need an invite from the server owner."}</p>
+        <p className="muted">
+          {play.on
+            ? mode === "login"
+              ? "Sign in to Llamble Play."
+              : play.open
+                ? "Play games with voice. For people 18 and over."
+                : "Llamble Play is invite only while we test it."
+            : mode === "login"
+              ? "Sign in to your Llamble server."
+              : "You'll need an invite from the server owner."}
+        </p>
         <label>
           Server address
           <input value={server} onChange={(e) => setServer(e.target.value)} placeholder="chat.example.com or 192.168.1.20:8080" autoFocus={!server} />
@@ -130,7 +145,7 @@ export function Login({ onDone }: { onDone: (token: string) => void }) {
             </button>
           </div>
         )}
-        {mode === "register" && (
+        {mode === "register" && !(play.on && play.open) && (
           <>
             <label>
               Invite code or link
@@ -164,8 +179,13 @@ export function Login({ onDone }: { onDone: (token: string) => void }) {
           Password
           <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete={mode === "login" ? "current-password" : "new-password"} />
         </label>
+        {mode === "register" && play.on && (
+          <label className="check-row">
+            <input type="checkbox" checked={adult} onChange={(e) => setAdult(e.target.checked)} /> I am 18 or over
+          </label>
+        )}
         {error && <div className="form-error">{error}</div>}
-        <button className="btn primary wide" disabled={busy}>
+        <button className="btn primary wide" disabled={busy || (mode === "register" && play.on && !adult)}>
           {busy ? "…" : mode === "login" ? "Log In" : "Create Account"}
         </button>
         <p className="muted small">
@@ -175,7 +195,7 @@ export function Login({ onDone }: { onDone: (token: string) => void }) {
                 Forgot password?
               </a>
               {" · "}
-              Have an invite?{" "}
+              {play.on && play.open ? "New here?" : "Have an invite?"}{" "}
               <a href="#" onClick={(e) => (e.preventDefault(), setMode("register"))}>
                 Register
               </a>

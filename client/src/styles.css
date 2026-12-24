@@ -2420,3 +2420,21 @@ label.perm-row select { width: auto; min-width: 180px; margin-top: 0; flex: 0 0 
 .game-download-bar > span { display: block; height: 100%; background: var(--green, #3ba55d); transition: width 0.25s ease; }
 .game-download.failed { color: var(--red, #ed4245); }
 .btn-note { font-weight: 400; opacity: 0.85; }
+
+/* Llamble Play: the player's app (games, friends, you) */
+.play-shell { display: flex; flex-direction: column; }
+.play-nav { display: flex; gap: 4px; padding: 6px 12px; border-bottom: 1px solid var(--border, #2b2d31); background: var(--bg-secondary, #2b2d31); }
+.play-tab { padding: 8px 16px; min-height: 40px; border-radius: 6px; background: none; border: 0; color: var(--muted); font: inherit; font-weight: 600; cursor: pointer; }
+.play-tab.on { background: var(--bg-active); color: var(--text-strong); }
+.play-main { flex: 1; min-height: 0; overflow: auto; }
+.play-voice:empty { display: none; }
+.play-voice { border-top: 1px solid var(--border, #2b2d31); }
+.play-page { max-width: 720px; }
+.play-add { display: flex; gap: 8px; margin: 12px 0; }
+.play-add input { flex: 1; min-width: 0; }
+.play-h { font-size: 15px; margin: 20px 0 8px; }
+.play-row { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--border, #2b2d31); }
+.play-row .profile-safety { display: flex; gap: 4px; }
+.lobby-slot .profile-safety { display: flex; gap: 2px; margin-left: 4px; }
+.play-list { padding-left: 20px; line-height: 1.6; }
+.check-row { display: flex; align-items: center; gap: 8px; flex-direction: row; }

@@ -4052,6 +4052,10 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
             distribute(state, l, &resp).await;
         }
         "chat" => {
+            // Llamble Play: voice only, no text between players
+            if crate::play::on() && !auth.is_admin {
+                return Err(err("play_only", crate::play::CLOSED));
+            }
             let text: String = msg["text"].as_str().unwrap_or("").trim().chars().take(500).collect();
             if text.is_empty() {
                 return Ok(());
@@ -5311,6 +5315,12 @@ pub async fn on_offline(state: &Shared, uid: &str) {
         }
         push_lobby(state, l).await;
     }
+}
+
+/// Out of every lobby and queue at once, no grace period (a banned Llamble Play account).
+pub async fn leave_everything(state: &Shared, uid: &str) {
+    let mut g = G.lock().await;
+    remove_member(state, &mut g, uid, Some(("", "Removed by Llamble Play staff"))).await;
 }
 
 pub async fn on_online(state: &Shared, uid: &str) {

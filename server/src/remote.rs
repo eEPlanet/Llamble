@@ -524,12 +524,18 @@ pub async fn get_remote(State(state): State<Shared>, auth: AuthUser) -> ApiResul
     }
     let image = std::env::var("LLAMBLE_IMAGE").unwrap_or_else(|_| "ghcr.io/eeplanet/llamble:latest".into());
     let relay_command = format!(
-        "docker run -d --name llamble-relay --restart unless-stopped -p 443:{https} -p {ctl}:{ctl} -p {tcp}:{tcp} -p {udp}:{udp}/udp -e LLAMBLE_RELAY_TOKEN={tok} {image} llamble-server relay",
+        "docker run -d --name llamble-relay --restart unless-stopped -p 443:{https} -p {ctl}:{ctl} -p {tcp}:{tcp} -p {udp}:{udp}/udp -e LLAMBLE_RELAY_TOKEN={tok}{ports} {image} llamble-server relay",
         https = HTTPS_PORT,
         ctl = crate::relay::CONTROL_PORT,
-        tcp = crate::voice_server::TCP_PORT,
-        udp = crate::voice_server::UDP_PORT,
+        tcp = crate::voice_server::tcp_port(),
+        udp = crate::voice_server::udp_port(),
         tok = c.relay_token,
+        // a Llamble on other voice ports (Llamble Play beside your own): its relay uses them too
+        ports = if (crate::voice_server::tcp_port(), crate::voice_server::udp_port()) == (7881, 7882) {
+            String::new()
+        } else {
+            format!(" -e LLAMBLE_VOICE_TCP_PORT={} -e LLAMBLE_VOICE_UDP_PORT={}", crate::voice_server::tcp_port(), crate::voice_server::udp_port())
+        },
     );
     Ok(Json(json!({
         "enabled": c.enabled,
@@ -545,8 +551,8 @@ pub async fn get_remote(State(state): State<Shared>, auth: AuthUser) -> ApiResul
         "voice": crate::voice_server::status_json(&state).await,
         "ports": {
             "https": HTTPS_PORT,
-            "voice_tcp": crate::voice_server::TCP_PORT,
-            "voice_udp": crate::voice_server::UDP_PORT,
+            "voice_tcp": crate::voice_server::tcp_port(),
+            "voice_udp": crate::voice_server::udp_port(),
             "relay_control": crate::relay::CONTROL_PORT,
         },
     })))

@@ -337,6 +337,13 @@ pub async fn external_server(_state: &Shared, _package: &str, _game: &str) -> Op
 
 /// A stranger-network account (not this Llamble's member, not a sister instance's guest).
 pub async fn stranger(state: &Shared, uid: &str) -> bool {
+    // Llamble Play: every player is a stranger (always relayed); staff aren't
+    if crate::play::on() {
+        let admin: Option<bool> = sqlx::query_scalar("SELECT is_admin FROM users WHERE id = ?").bind(uid).fetch_optional(&state.db).await.ok().flatten();
+        if admin != Some(true) {
+            return true;
+        }
+    }
     sqlx::query_scalar::<_, String>("SELECT kind FROM game_network_accounts WHERE user_id = ?").bind(uid).fetch_optional(&state.db).await.ok().flatten().as_deref() == Some("stranger")
 }
 

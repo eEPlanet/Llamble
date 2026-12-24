@@ -11,7 +11,12 @@ use serde_json::{json, Value};
 
 #[derive(Deserialize)]
 pub struct RegisterReq {
+    /// not needed on Llamble Play
+    #[serde(default)]
     pub invite: String,
+    /// Llamble Play: "I am 18 or over"
+    #[serde(default)]
+    pub adult: bool,
     pub username: String,
     pub password: String,
     pub display_name: Option<String>,
@@ -88,7 +93,7 @@ pub async fn consume_invite(state: &Shared, code: &str) -> ApiResult<()> {
     Ok(())
 }
 
-pub async fn register(State(state): State<Shared>, Json(req): Json<RegisterReq>) -> ApiResult<Json<Value>> {
+pub async fn register(State(state): State<Shared>, crate::state::ClientIp(ip): crate::state::ClientIp, Json(req): Json<RegisterReq>) -> ApiResult<Json<Value>> {
     let username = req.username.trim().to_string();
     if !valid_username(&username) {
         return Err(AppError::bad("username must be 2-32 chars: letters, numbers, _ . -"));
@@ -96,7 +101,30 @@ pub async fn register(State(state): State<Shared>, Json(req): Json<RegisterReq>)
     if req.password.len() < 8 {
         return Err(AppError::bad("password must be at least 8 characters"));
     }
-    let (guild_id, grants_admin) = check_invite(&state, &req.invite).await?;
+    // Llamble Play: adults only, filtered names, a few accounts per address a day. With sign-ups
+    // closed (the default) an invite from staff is still needed; open, none is.
+    let play = crate::play::on();
+    if crate::play::on() && req.invite.trim().is_empty() && !state.s().play_signups_open {
+        return Err(AppError::forbidden_msg("Llamble Play is invite only while we test it. Ask for an invite."));
+    }
+    let (guild_id, grants_admin) = if play {
+        if !req.adult {
+            return Err(AppError::bad("Llamble Play is for people 18 and over"));
+        }
+        for n in [Some(username.as_str()), req.display_name.as_deref()].into_iter().flatten() {
+            if let Some(why) = crate::play::name_ok(n) {
+                return Err(AppError::bad(why));
+            }
+        }
+        crate::play::signup_check(&state, &ip).await?;
+        if req.invite.trim().is_empty() {
+            (None, false)
+        } else {
+            check_invite(&state, &req.invite).await?
+        }
+    } else {
+        check_invite(&state, &req.invite).await?
+    };
     let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM users WHERE username = ?")
         .bind(&username)
         .fetch_optional(&state.db)
@@ -132,11 +160,16 @@ pub async fn register(State(state): State<Shared>, Json(req): Json<RegisterReq>)
             .execute(&state.db)
             .await?;
     }
-    consume_invite(&state, &req.invite).await?;
-    if let Some(g) = &guild_id {
-        add_member(&state, g, &id).await?;
+    if play {
+        crate::play::signed_up(&state, &id, &ip).await;
     }
-    crate::api::discover::after_signup(&state, &req.invite, &id, &guild_id).await;
+    if !req.invite.trim().is_empty() {
+        consume_invite(&state, &req.invite).await?;
+        if let Some(g) = &guild_id {
+            add_member(&state, g, &id).await?;
+        }
+        crate::api::discover::after_signup(&state, &req.invite, &id, &guild_id).await;
+    }
     let token = create_session(&state, &id, req.device_name.as_deref().unwrap_or("")).await?;
     let recovery_code = new_recovery_code(&state, &id).await?;
     let user = get_user(&state.db, &id).await?;
@@ -374,6 +407,9 @@ pub async fn login(State(state): State<Shared>, crate::state::ClientIp(ip): crat
         return Err(AppError(axum::http::StatusCode::UNAUTHORIZED, "wrong username or password".into()));
     }
     state.login_guard.success(&ip, &req.username);
+    if crate::play::on() && crate::play::banned(&state, &id).await {
+        return Err(AppError::forbidden_msg("This account is banned from Llamble Play"));
+    }
     let token = create_session(&state, &id, req.device_name.as_deref().unwrap_or("")).await?;
     let user = get_user(&state.db, &id).await?;
     Ok(Json(json!({ "token": token, "user": user })))
@@ -404,6 +440,15 @@ pub struct UpdateMe {
 }
 
 pub async fn update_me(State(state): State<Shared>, auth: AuthUser, Json(req): Json<UpdateMe>) -> ApiResult<Json<UserPublic>> {
+    // Llamble Play: no profile pictures, filtered names (staff are free)
+    if crate::play::on() && !auth.is_admin {
+        if req.avatar_file_id.is_some() {
+            return Err(AppError::forbidden_msg("Llamble Play has no profile pictures"));
+        }
+        if let Some(why) = req.display_name.as_deref().and_then(crate::play::name_ok) {
+            return Err(AppError::bad(why));
+        }
+    }
     // the demo account's sign-in has to keep working for the next reviewer
     if crate::demo::is_demo(&auth.id) && (req.new_password.is_some() || req.email.is_some()) {
         return Err(AppError::forbidden_msg("the demo account's password and email can't be changed"));

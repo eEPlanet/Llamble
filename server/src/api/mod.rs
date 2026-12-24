@@ -342,6 +342,9 @@ pub fn router(state: Shared) -> Router<Shared> {
         .route("/api/blocks", get(safety::list_blocks))
         .route("/api/blocks/{uid}", put(safety::block).delete(safety::unblock))
         .route("/api/reports", get(safety::list_reports).post(safety::report))
+        .route("/api/play/bans", get(crate::play::bans))
+        .route("/api/play/settings", get(crate::play::get_settings).put(crate::play::put_settings))
+        .route("/api/play/bans/{uid}", post(crate::play::ban).delete(crate::play::unban))
         .route("/api/reports/{id}/resolve", post(safety::resolve))
         .route("/api/bot", get(crate::bot::status))
         .merge(crate::apps::routes())
@@ -436,6 +439,9 @@ async fn info(State(state): State<Shared>) -> Json<Value> {
         "email_reset": crate::email::configured(&state).await,
         "max_upload_bytes": state.s().max_upload_bytes(),
         "bot_name": state.s().bot_name,
+        // Llamble Play: games and voice only, sign-up with no invite (adults only)
+        "play": crate::play::on(),
+        "play_signups_open": crate::play::on() && state.s().play_signups_open,
     }))
 }
 

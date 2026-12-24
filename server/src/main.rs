@@ -16,6 +16,7 @@ mod images;
 mod kids;
 mod models;
 mod perms;
+mod play;
 mod pushes;
 mod relay;
 mod sandbox;
@@ -125,6 +126,7 @@ async fn main() -> anyhow::Result<()> {
     spaces::init(&state).await;
     town::init(&state).await;
     bugs::init(&state).await;
+    play::init(&state).await;
     // once: give servers made before role presets existed the standard roles
     let done: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'presets_v1'").fetch_optional(&state.db).await?;
     if done.is_none() {
@@ -164,7 +166,9 @@ async fn main() -> anyhow::Result<()> {
         .layer(TraceLayer::new_for_http())
         .with_state(state.clone())
         // the app gateway answers its own CORS (phone apps send Authorization from their own origin)
-        .merge(apps::gateway_routes().with_state(state.clone()));
+        .merge(apps::gateway_routes().with_state(state.clone()))
+        // Llamble Play: games and voice only for players (both listeners)
+        .layer(axum::middleware::from_fn_with_state(state.clone(), play::guard));
     remote::init(state.clone(), app.clone());
     voice_server::refresh(state.clone());
     api::voice::watch_calls(state.clone());

@@ -12,6 +12,8 @@ import { wireNotices } from "./notifications";
 import { wireViewing } from "./viewing";
 import { Login } from "./components/Login";
 import { Shell } from "./components/Shell";
+import { PlayShell } from "./components/Play";
+import { loadPlay, usePlay } from "./play";
 import { currentChannelId, homeOf, memberName, mentionsMe, onEvent, selectChannel, totalUnreadBadge, useStore } from "./store";
 import { openModal } from "./ui";
 import { toggleDeafen, toggleMute } from "./voice";
@@ -45,6 +47,9 @@ const emailReset = (() => {
 export default function App() {
   const [token, setToken] = useState(session.token);
   const [resetDone, setResetDone] = useState(false);
+  // Llamble Play: players get the Play app, staff the normal one
+  const playOn = usePlay((p) => p.on);
+  const me = useStore((s) => s.me);
 
   // already signed in: offer to join right away
   useEffect(() => {
@@ -67,6 +72,7 @@ export default function App() {
 
   useEffect(() => {
     if (!token) return;
+    loadPlay();
     wireNotices();
     wireViewing();
     connectGateway();
@@ -151,7 +157,7 @@ export default function App() {
   if (!token || !session.server) return <Login onDone={(t) => setToken(t)} />;
   return (
     <>
-      <Shell />
+      {playOn && me && !me.is_admin ? <PlayShell /> : <Shell />}
       <AlarmSuggestion />
       <AlarmRinging />
     </>

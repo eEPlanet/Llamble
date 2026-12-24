@@ -11,8 +11,17 @@ use std::time::Duration;
 use tokio::sync::{Mutex, RwLock};
 
 pub const SIGNAL_PORT: u16 = 7880;
-pub const TCP_PORT: u16 = 7881;
-pub const UDP_PORT: u16 = 7882;
+/// The voice media ports (TCP fallback and UDP). 7881 and 7882 unless LLAMBLE_VOICE_TCP_PORT /
+/// LLAMBLE_VOICE_UDP_PORT say otherwise: a second Llamble on the same NAS (Llamble Play beside
+/// your own) needs its own, because the voice server tells the apps which port to reach it on.
+pub fn tcp_port() -> u16 {
+    static P: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
+    *P.get_or_init(|| std::env::var("LLAMBLE_VOICE_TCP_PORT").ok().and_then(|v| v.parse().ok()).unwrap_or(7881))
+}
+pub fn udp_port() -> u16 {
+    static P: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
+    *P.get_or_init(|| std::env::var("LLAMBLE_VOICE_UDP_PORT").ok().and_then(|v| v.parse().ok()).unwrap_or(7882))
+}
 
 #[derive(Default)]
 pub struct VoiceServer {
@@ -104,8 +113,9 @@ async fn desired_node_ip(state: &Shared) -> Option<String> {
 }
 
 fn config_yaml(node_ip: &str, key: &str, secret: &str) -> String {
+    let (tcp_port, udp_port) = (tcp_port(), udp_port());
     format!(
-        "port: {SIGNAL_PORT}\nrtc:\n  tcp_port: {TCP_PORT}\n  udp_port: {UDP_PORT}\n  node_ip: {node_ip}\n  use_external_ip: false\nkeys:\n  {key}: {secret}\nroom:\n  empty_timeout: 300\nlogging:\n  level: info\n"
+        "port: {SIGNAL_PORT}\nrtc:\n  tcp_port: {tcp_port}\n  udp_port: {udp_port}\n  node_ip: {node_ip}\n  use_external_ip: false\nkeys:\n  {key}: {secret}\nroom:\n  empty_timeout: 300\nlogging:\n  level: info\n"
     )
 }
 
@@ -255,8 +265,8 @@ pub async fn status_json(state: &Shared) -> Value {
         "state": *state.voice.state.read().await,
         "media_address": *state.voice.node_ip.read().await,
         "error": *state.voice.error.read().await,
-        "tcp_port": TCP_PORT,
-        "udp_port": UDP_PORT,
+        "tcp_port": tcp_port(),
+        "udp_port": udp_port(),
         "bundled": livekit_bin().exists(),
     })
 }

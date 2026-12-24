@@ -1,0 +1,118 @@
+# Llamble Play (LLAMBLE_PLAY=1): a Llamble for people with no Llamble, games and voice only.
+# Sign-up with no invite, adults only, filtered names, a few accounts per address a day. For
+# players everything but games, lobbies, voice, friends, block and report is closed (servers,
+# DMs, chat in lobbies too, files, pictures, the profile's free text). Staff (admins) pass.
+# Staff can ban: signed out, out of their lobby, can't sign in, and no new accounts from their
+# sign-up address for a while.
+# Needs LLAMBLE_PLAY=1 LLAMBLE_PLAY_SIGNUPS_PER_DAY=4 LLAMBLE_STORE_URL=http://127.0.0.1:8188.
+import json, os, sys, time, requests
+from websocket import create_connection
+import fake_store
+
+B = sys.argv[1]
+H = lambda t: {"Authorization": "Bearer " + t}
+HERE = os.path.dirname(os.path.abspath(__file__))
+def ok(r, code=200):
+    assert r.status_code == code, (r.status_code, r.text[:300]); return r.json() if r.text else None
+def until(pred, what, timeout=8):
+    end = time.time() + timeout
+    while time.time() < end:
+        v = pred()
+        if v: return v
+        time.sleep(0.05)
+    raise AssertionError("timed out waiting for " + what)
+
+assert ok(requests.get(B + "/api/info"))["play"] is True
+s = ok(requests.post(B + "/api/setup", json={"username": "boss", "password": "master-pass1", "server_name": "Llamble Play"}))
+A = s["token"]
+
+# ---- sign-up: closed by default (testers need an invite from staff); open: no invite.
+# Always 18+, filtered names, 4 a day from one address here.
+reg = lambda n, **kw: requests.post(B + "/api/auth/register", json={"username": n, "password": "pass-word-123", **kw})
+assert ok(requests.get(B + "/api/info"))["play_signups_open"] is False
+assert "invite only" in ok(reg("tester", adult=True), 403)["error"]
+inv = ok(requests.post(B + "/api/admin/invites", headers=H(A), json={"max_uses": 1}))["code"]
+assert "18" in ok(reg("tester", invite=inv), 400)["error"]
+T = ok(reg("tester", invite=inv, adult=True))["token"]
+ok(reg("tester2", invite=inv, adult=True), 400)  # the invite is used up
+assert ok(requests.put(B + "/api/play/settings", headers=H(A), json={"signups_open": True}))["signups_open"] is True
+assert ok(requests.get(B + "/api/info"))["play_signups_open"] is True
+assert "18" in ok(reg("wren"), 400)["error"]
+assert "isn't allowed" in ok(reg("n4z1_boy", adult=True), 400)["error"]
+assert "isn't allowed" in ok(reg("wren", adult=True, display_name="add me on d1sc0rd"), 400)["error"]
+assert "isn't allowed" in ok(reg("LlambleStaff", adult=True), 400)["error"]
+W = ok(reg("wren", adult=True, display_name="Wren"))["token"]
+X = ok(reg("xena", adult=True))["token"]
+Y = ok(reg("yuri", adult=True))["token"]
+ok(reg("one_too_many", adult=True), 429)  # tester + 3
+me = lambda t: ok(requests.get(B + "/api/users/@me", headers=H(t)))
+w_id, x_id, y_id, z_id = me(W)["id"], me(X)["id"], me(Y)["id"], me(T)["id"]
+assert not me(W).get("is_admin")
+print("sign-up: closed by default (staff invite), then open with no invite; 18+ only, names filtered, 4 accounts a day from one address")
+
+# ---- closed for players, open for staff
+closed = [
+    ("post", "/api/guilds", {"name": "Mine"}),
+    ("post", "/api/users/@me/channels", {"recipient_id": x_id}),
+    ("post", "/api/parties", {}),
+    ("post", "/api/files", None),
+    ("patch", "/api/users/@me/profile", {"bio": "find me elsewhere"}),
+    ("post", "/api/bot/dm", {}),
+    ("get", "/api/discover", None),
+    ("get", "/api/reports", None),
+    ("post", "/api/kids", {"username": "kiddo", "password": "pass-word-123"}),
+    ("get", "/api/games/admin", None),
+]
+for m, p, body in closed:
+    r = getattr(requests, m)(B + p, headers=H(W), json=body)
+    assert r.status_code == 403 and r.json().get("code") == "play_only", (p, r.status_code, r.text[:200])
+assert requests.get(B + "/apps/x/gw/y", headers=H(W)).status_code == 403
+assert ok(requests.patch(B + "/api/users/@me", headers=H(W), json={"avatar_file_id": "abc"}), 403)["error"] == "Llamble Play has no profile pictures"
+assert "isn't allowed" in ok(requests.patch(B + "/api/users/@me", headers=H(W), json={"display_name": "s.e.x"}), 400)["error"]
+assert ok(requests.patch(B + "/api/users/@me", headers=H(W), json={"display_name": "Wren B"}))["display_name"] == "Wren B"
+ok(requests.get(B + "/api/games/admin", headers=H(A)))
+ok(requests.get(B + "/api/reports", headers=H(A)))
+# friends (invites only) and block stay open
+ok(requests.post(B + "/api/friends", headers=H(W), json={"user_id": x_id}))
+ok(requests.put(f"{B}/api/friends/{w_id}", headers=H(X)))
+ok(requests.put(f"{B}/api/blocks/{z_id}", headers=H(W))); ok(requests.delete(f"{B}/api/blocks/{z_id}", headers=H(W)))
+print("closed for players: servers, DMs, parties, files, profile text, AI, discover, family, game admin; friends and block open")
+
+# ---- a game: lobbies and quick match work, lobby chat doesn't
+fake_store.start(8188)
+link = ok(requests.post(B + "/api/games/admin/link", headers=H(A), json={"server": B}))["url"]
+assert "Linked" in requests.get(requests.get(link, allow_redirects=False).headers["location"]).text
+PK = "play.test"
+ttt = {"id": "ttt", "name": "Tic-tac-toe", "slots": {"min": 2, "max": 2}, "kids_ok": True, "server": "referee", "options": []}
+m = {"id": PK, "name": "Play Games", "studio": "Test", "publisher": "Test", "version": "1.0.0", "protocol": 1, "games": [ttt],
+     "client": {"web": "client/web/index.html"},
+     "server": {"type": "native", "protocol": "referee-jsonl/1", "builds": {"linux-x64": "server/linux/ref"}}}
+files = {"server/linux/ref": open(os.path.join(HERE, "fake_referee.py"), "rb").read(), "client/web/index.html": b"<!doctype html><title>ttt</title>"}
+ok(requests.post(B + "/api/games/packages", headers=H(A), data=fake_store.signed_package(m, files)))
+call = lambda t, msg: ok(requests.post(B + "/api/games/call", headers=H(t), json={"package": PK, "msg": msg}))
+assert ok(requests.get(B + "/api/games", headers=H(W)))["packages"][0]["games"][0]["id"] == "ttt"
+r = call(W, {"op": "host", "game": "ttt", "access": "open", "reach": ["here"]})
+assert r.get("ok"), r
+r = call(X, {"op": "quick_match", "game": "ttt"})
+assert r.get("ok"), r
+lob = lambda t: ok(requests.get(f"{B}/api/games/places/{PK}", headers=H(t)))
+r = call(W, {"op": "chat", "text": "hello"})
+assert r.get("code") == "play_only", r
+print("games: host and quick match work; lobby chat is refused")
+
+# ---- report a player, then staff ban them
+rid = ok(requests.post(B + "/api/reports", headers=H(W), json={"user_id": x_id, "reason": "harassment", "note": "In a Tic-tac-toe lobby: shouting at me"}))["id"]
+reps = ok(requests.get(B + "/api/reports", headers=H(A)))
+assert any(x["id"] == rid for x in reps), reps
+ok(requests.post(f"{B}/api/play/bans/{x_id}", headers=H(W), json={"reason": "x"}), 403)
+ok(requests.post(f"{B}/api/play/bans/{x_id}", headers=H(A), json={"reason": "Harassment in a lobby"}))
+assert requests.get(B + "/api/users/@me", headers=H(X)).status_code == 401, "signed out everywhere"
+assert "banned" in ok(requests.post(B + "/api/auth/login", json={"username": "xena", "password": "pass-word-123"}), 403)["error"]
+assert ok(reg("xena_again", adult=True), 403)["error"].startswith("New accounts can't be made")
+bans = ok(requests.get(B + "/api/play/bans", headers=H(A)))["bans"]
+assert bans[0]["user_id"] == x_id and bans[0]["reason"] == "Harassment in a lobby"
+ok(requests.get(B + "/api/play/bans", headers=H(W)), 403)
+ok(requests.delete(f"{B}/api/play/bans/{x_id}", headers=H(A)))
+ok(requests.post(B + "/api/auth/login", json={"username": "xena", "password": "pass-word-123"}))
+print("report reaches staff; ban signs them out, stops sign-in and new accounts from their address; unban lets them back in")
+print("PLAY OK")

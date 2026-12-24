@@ -59,6 +59,7 @@ run home -- home_test.py http://127.0.0.1:8099
 run mentions -- mentions_test.py http://127.0.0.1:8099
 run demo -- demo_test.py http://127.0.0.1:8099
 run safety -- safety_test.py http://127.0.0.1:8099
+run play LLAMBLE_PLAY=1 LLAMBLE_PLAY_SIGNUPS_PER_DAY=4 LLAMBLE_STORE_URL=http://127.0.0.1:8188 -- play_test.py http://127.0.0.1:8099
 run setup-window LLAMBLE_SETUP_MINUTES=0 -- setup_window_test.py http://127.0.0.1:8099
 run forum -- forum_test.py http://127.0.0.1:8099
 run forum-read -- forum_read_test.py http://127.0.0.1:8099

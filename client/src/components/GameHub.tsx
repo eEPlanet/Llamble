@@ -21,6 +21,8 @@ import { useIsPhone } from "../phone";
 import { useApps } from "../apps";
 import type { LobbySheet } from "../gamehub";
 import { Avatar, Icon, Toggle } from "./common";
+import { usePlayFor } from "../play";
+import { SafetyLinks } from "./Safety";
 
 function TRow({ on, onChange, label }: { on: boolean; onChange: (v: boolean) => void; label: string }) {
   return (
@@ -140,7 +142,7 @@ export function spectatorText(s: Record<string, any>, privacy: string, join?: Jo
 
 // ---------------------------------------------------------------- Home → Games
 
-export function GamesPage() {
+export function GamesPage({ play }: { play?: boolean } = {}) {
   const { enabled, packages, manager, held } = useGames();
   const [tab, setTab] = useState<"here" | "get" | "mine">("here");
   /** the game whose leaderboards and achievements are open: package + game */
@@ -166,7 +168,8 @@ export function GamesPage() {
       <h1 className="library-title">
         🎲 Games
       </h1>
-      <div className="watch-tabs">
+      {/* Llamble Play: just the games here (staff add them; nothing to get or own here yet) */}
+      <div className="watch-tabs" style={play ? { display: "none" } : undefined}>
         {([["here", "On this Llamble"], ["mine", "You own"], ["get", "Get games"]] as const).map(([k, v]) => (
           <button key={k} className={"watch-tab" + (tab === k ? " on" : "")} onClick={() => setTab(k)}>
             {v}
@@ -828,7 +831,9 @@ function LobbySpace({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
   const inFrame = frame?.package === p.id;
   const solo = soloGame(info);
   const openIt = () => (inFrame ? showFrame(true) : openGame(p.id, lobby.game, lobby.id));
-  const show = (k: "lobby" | "people" | "chat" | "voice") => !phone || tab === k;
+  // Llamble Play: voice only, no lobby chat
+  const playOnly = usePlayFor(useStore((s) => s.me));
+  const show = (k: "lobby" | "people" | "chat" | "voice") => (k !== "chat" || !playOnly) && (!phone || tab === k);
   return (
     <div className={"lobby-space" + (phone ? " phone" : "")}>
       {seat && seat.state === "waiting" && <div className="lobby-note">All seats are in use. You're number {seat.position} in line.</div>}
@@ -863,7 +868,7 @@ function LobbySpace({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
               ["chat", "Chat"],
               ["voice", "Voice"],
             ] as const
-          ).map(([k, v]) => (
+          ).filter(([k]) => k !== "chat" || !playOnly).map(([k, v]) => (
             <button key={k} role="tab" aria-selected={tab === k} className={"lobby-tab" + (tab === k ? " on" : "")} onClick={() => setTab(k)}>
               {v}
             </button>
@@ -1067,6 +1072,8 @@ function readyText(m: LobbyMember): string {
 }
 
 function LobbySeats({ lobby, info, send, host }: { lobby: Lobby; info?: GameInfo; send: (m: Record<string, any>) => void; host: boolean }) {
+  // Llamble Play: block or report any player right from their seat
+  const playOnly = usePlayFor(useStore((s) => s.me));
   const max = lobby.slots_max ?? info?.slots?.max ?? 2;
   const names = info?.slots?.names ?? [];
   const playing = lobby.state === "playing";
@@ -1129,6 +1136,7 @@ function LobbySeats({ lobby, info, send, host }: { lobby: Lobby; info?: GameInfo
                   Vote kick
                 </button>
               )}
+              {m && playOnly && !m.bot && m.user !== lobby.you && <SafetyLinks userId={m.user} name={m.name} />}
             </div>
           );
         })}
