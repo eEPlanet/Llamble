@@ -701,7 +701,12 @@ async function connect(channelId: string, rejoining: boolean) {
     vset({ channelId: null, status: "idle", error: e.message });
     return;
   }
-  if (wanted !== channelId) return;
+  if (wanted !== channelId) {
+    // hung up (or the call ended) while the server was still letting us in: it has us in the
+    // room now, so tell it we left, or we'd sit in it on everyone's screens
+    if (wanted === null) api("/api/voice/leave", { method: "POST" }).catch(() => {});
+    return;
+  }
   const r = new Room({
     // a call ends only when someone hangs up: opening a link, switching apps or the page
     // starting to unload must never take you out of it

@@ -150,9 +150,10 @@ pub async fn leave_voice(state: &Shared, user_id: &str) {
         crate::api::stage::left_room(state, &vs.channel_id, user_id).await;
         // a lobby's call: their game voice follows (and they're out of voice for its people)
         crate::games::voice::resync_user(state, user_id);
-        // the call is over: people added to it can't come back in
+        // the call is over: people added to it can't come back in, and anyone who tapped
+        // Answer and is still connecting is told it ended (they'd only find an empty call)
         if empty {
-
+            call_emptied(state, &vs.channel_id, user_id).await;
         }
     }
 }
@@ -453,8 +454,12 @@ pub async fn ring_answer(State(state): State<Shared>, auth: AuthUser, Path(cid):
                 r.from.clone()
             }
             // not being rung now: yes only if it's the same answer arriving again (the phone's
-            // notification sent it, then the app); otherwise the call already ended
-            _ => return Ok(Json(json!({ "answered": ANSWERED.contains_key(&key) }))),
+            // notification sent it, then the app) and someone is still in the call to answer;
+            // otherwise the call already ended (the caller hung up, or nobody answered in time)
+            _ => {
+                let someone = state.hub.voice.iter().any(|v| v.channel_id == cid && v.user_id != auth.id);
+                return Ok(Json(json!({ "answered": ANSWERED.contains_key(&key) && someone })));
+            }
         }
     };
     ANSWERED.insert(key.clone(), std::time::Instant::now());
@@ -477,6 +482,26 @@ pub async fn ring_answer(State(state): State<Shared>, auth: AuthUser, Path(cid):
         }
     });
     Ok(Json(json!({ "answered": true })))
+}
+
+/// The last person left a DM or party call while someone who tapped Answer was still connecting
+/// (a slow phone; the caller gave up on "Answered, connecting…"): the call is over for them too.
+/// Their apps hear CALL_RING_END "cancelled" and show a missed call instead of an empty call.
+async fn call_emptied(state: &Shared, cid: &str, last: &str) {
+    ANSWERED.retain(|(c, _), _| c != cid);
+    let late: Vec<String> = CONNECTING.iter().filter(|e| e.key().0 == cid).map(|e| e.key().1.clone()).collect();
+    if late.is_empty() {
+        return;
+    }
+    for u in &late {
+        CONNECTING.remove(&(cid.to_string(), u.clone()));
+    }
+    state.hub.send_users(&late, "CALL_RING_END", &json!({ "channel_id": cid, "ring_id": 0, "reason": "cancelled" }));
+    for u in &late {
+        crate::pushes::call_end(u, cid, 0);
+    }
+    // they never got in: a missed call (the no-show timer that would have left it is cleared above)
+    missed_call_note(state, cid, last).await;
 }
 
 /// Joining a call answers its ring; the caller leaving before anyone answers cancels it.

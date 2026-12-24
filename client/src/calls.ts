@@ -68,6 +68,27 @@ export async function claimAnswer(channelId: string): Promise<boolean> {
   }
 }
 
+/** The call we answered and are still getting into (until someone's there with us). The caller
+ *  may hang up while a slow phone connects: then it's a missed call, never an empty call screen
+ *  saying "Waiting for others…". */
+let picking: { cid: string; from?: string } | null = null;
+export function pickingUp(cid: string, from?: string) {
+  picking = { cid, from };
+  tooLate = null;
+}
+/** A call we answered too late: a slow join that still gets through afterwards leaves at once. */
+let tooLate: { cid: string; until: number } | null = null;
+
+/** The call we answered ended before we got in: leave it and show it as a missed call. */
+async function answeredTooLate(cid: string) {
+  const from = picking?.cid === cid ? picking.from : undefined;
+  picking = null;
+  tooLate = { cid, until: Date.now() + 60_000 };
+  const { leaveVoice, useVoice } = await import("./voice");
+  if (useVoice.getState().channelId === cid) leaveVoice();
+  useCalls.setState({ view: false, missed: { channel_id: cid, from } });
+}
+
 /** Open (or bring back) the call screen. */
 export const showCallScreen = (on = true) => useCalls.setState({ view: on });
 
@@ -106,6 +127,8 @@ let rang: string | null = null;
 export async function startCall(channelId: string, opts: { urgent?: boolean } = {}) {
   const { joinVoice, useVoice } = await import("./voice");
   rang = channelId;
+  picking = null;
+  tooLate = null;
   // the call screen opens straight away ("Calling…") while the call connects
   useCalls.setState({ outgoing: { channel_id: channelId, at: Date.now() }, view: true, answering: null, missed: null });
   if (useVoice.getState().channelId !== channelId) await joinVoice(channelId);
@@ -153,6 +176,7 @@ export async function acceptCall() {
     useCalls.setState({ missed: { channel_id: c.channel_id, from: c.from } });
     return;
   }
+  pickingUp(c.channel_id, c.from);
   useCalls.setState({ view: true, guestOf: c.guest ? c.channel_id : null });
   if (!c.guest) {
     const { selectChannel, homeOf } = await import("./store");
@@ -189,6 +213,8 @@ onEvent((t, d) => {
   } else if (t === "CALL_RING_END") {
     const { incoming, outgoing } = useCalls.getState();
     if (incoming?.channel_id === d.channel_id) useCalls.setState({ incoming: null });
+    // we answered, but the call emptied out before we got in (the caller hung up)
+    if (picking?.cid === d.channel_id && (d.reason === "cancelled" || d.reason === "missed") && !otherInCall(d.channel_id)) answeredTooLate(d.channel_id);
     if (outgoing?.channel_id === d.channel_id) {
       useCalls.setState({ outgoing: null });
       // they tapped Answer: their side is connecting
@@ -296,11 +322,28 @@ import("./voice").then(({ useVoice, leaveVoice }) => {
       if (!session || session.cid !== v.channelId) session = { cid: v.channelId, joined: new Set(), started: rang === v.channelId };
       for (const x of Object.values(useStore.getState().voiceStates)) if (x.channel_id === v.channelId && x.user_id !== me) session.joined.add(x.user_id);
     }
+    // a slow join to a call that already ended for us (shown as missed): out again
+    if (tooLate && v.channelId === tooLate.cid && Date.now() < tooLate.until && !others()) {
+      leaveVoice();
+      return;
+    }
+    // the call we answered: once connected, someone has to be there; nobody = it ended first
+    if (picking && v.channelId === picking.cid && v.status === "connected") {
+      if (others()) picking = null;
+      else {
+        const p = picking;
+        setTimeout(() => {
+          const now = useVoice.getState();
+          if (picking === p && now.channelId === p.cid && now.status === "connected" && !others()) answeredTooLate(p.cid);
+        }, 2000); // the others' voice states may land a moment after we connect
+      }
+    }
     if (s.moving) return; // going straight on into the new party's call
     if (!v.channelId && session) {
       const done = session;
       session = null;
       if (rang === done.cid) rang = null;
+      if (picking?.cid === done.cid) picking = null;
       const ch = useStore.getState().channels[done.cid];
       if (ch?.kind === "party" && ch.unsaved) {
         // the call's own party, not kept yet: keep it or delete it

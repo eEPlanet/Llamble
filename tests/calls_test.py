@@ -149,6 +149,28 @@ assert not [e for e in ea if e[0] == "CALL_NO_SHOW"], ea
 time.sleep(0.3); ea.clear(); eb.clear()
 print("Answer, connected, hung up soon after: no 'never connected' note")
 
+# 4d2. tap Answer, but the caller hangs up while their phone is still connecting (it took too
+# long): their app is told the call ended, the app asking again isn't a yes, and it's a missed call
+before = msgs().count("📞 Missed call")
+ok(requests.post(f"{B}/api/channels/{dm}/voice", headers=H(A)))
+ok(requests.post(f"{B}/api/channels/{dm}/ring", headers=H(A)))
+wait(eb, "CALL_RING")
+assert ok(requests.post(f"{B}/api/channels/{dm}/ring/answer", headers=H(Bt))) == {"answered": True}
+wait(ea, "CALL_RING_END"); wait(eb, "CALL_RING_END")
+time.sleep(0.3); phone.clear()
+t0 = time.time()
+ok(requests.post(f"{B}/api/voice/leave", headers=H(A)))   # the caller gives up on "Answered, connecting…"
+assert wait(eb, "CALL_RING_END")["reason"] == "cancelled"
+time.sleep(0.3)
+assert any(p.get("kind") == "call_end" for p in phone), phone
+assert ok(requests.post(f"{B}/api/channels/{dm}/ring/answer", headers=H(Bt))) == {"answered": False}
+assert msgs().count("📞 Missed call") == before + 1, msgs()
+time.sleep(max(0, 21 - (time.time() - t0)))
+assert not [e for e in ea if e[0] == "CALL_NO_SHOW"], ea       # already over: no second note
+assert msgs().count("📞 Missed call") == before + 1, msgs()
+time.sleep(0.3); ea.clear(); eb.clear(); phone.clear()
+print("Answer tapped, caller hung up before it connected: told it ended, a missed call, never an empty call")
+
 # 4e. a new call from the same person, missed: an answer to the last call doesn't count for it
 ok(requests.post(f"{B}/api/channels/{dm}/voice", headers=H(A)))
 ok(requests.post(f"{B}/api/channels/{dm}/ring", headers=H(A)))

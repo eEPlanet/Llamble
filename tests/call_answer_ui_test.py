@@ -4,7 +4,8 @@
 #    seconds to connect: Maya's screen says "Answered, connecting…" (never voicemail) and they talk.
 # 2. Tapped in time, but reaching the server after the 30 s: Maya gets her voicemail choices as
 #    usual, and Sam gets "Missed call from maya" with Call back (not an empty call).
-import sys, time, threading, requests
+import json, sys, time, threading, requests
+from websocket import create_connection
 from playwright.sync_api import sync_playwright
 B = sys.argv[1]
 H = lambda t: {"Authorization": "Bearer " + t}
@@ -77,5 +78,51 @@ with sync_playwright() as p:
     assert not sm.locator(".call-screen").count(), "Sam isn't sitting in an empty call"
     sm.screenshot(path="/tmp/call-missed-late.png")
     print("answer reached the server too late: Maya gets voicemail, Sam gets 'Missed call' with Call back")
+    def clear_missed(pages=None):
+        # close whatever sheet is up (missed call, voicemail choices): tap outside it
+        # Maya's voicemail records by itself: stop it and don't send
+        if m.locator(".vrec button:has-text('Stop')").count():
+            m.click(".vrec button:has-text('Stop')")
+            m.wait_for_selector("button:has-text(\"Don't send\")", timeout=10000)
+        if m.locator("button:has-text(\"Don't send\")").count(): m.click("button:has-text(\"Don't send\")")
+        for pg in pages or (m, sm):
+            for _ in range(3):
+                if not pg.locator(".dial-sheet-back").count(): break
+                pg.mouse.click(5, 5); pg.wait_for_timeout(400)
+    def maya_hang_up():
+        for _ in range(10):
+            if m.locator(".call-screen [aria-label='Hang up'], .call-strip-end").count():
+                m.click(".call-screen [aria-label='Hang up'], .call-strip-end"); return
+            m.wait_for_timeout(300)
+        raise SystemExit("Maya has no hang up")
+    clear_missed()
+
+    # 3. the bug Bran hit (Dec 24): Sam's answer counts at once, but his phone takes ages to get
+    #    into the call; Maya sees "Answered, connecting…", gives up and hangs up. Sam must get
+    #    "Missed call from maya", never an empty call saying "Waiting for others…"
+    # his join gets through ~6 s later, after he's been shown the missed call: he must not stay in
+    hold.update(answer=0.0, join=6.0)
+    m.wait_for_timeout(1500)
+    sam_voice = []
+    ws = create_connection(B.replace("http", "ws") + "/api/gateway?access_token=" + M); ws.recv()
+    def rd():
+        while True:
+            try: ev = json.loads(ws.recv())
+            except Exception: return
+            if ev.get("t") == "VOICE_STATE_UPDATE" and ev["d"].get("user_id") == S["user"]["id"]: sam_voice.append(ev["d"].get("channel_id"))
+    threading.Thread(target=rd, daemon=True).start()
+    call()
+    sm.click(".call-btn.accept")
+    m.wait_for_selector(".call-screen :text('Answered, connecting…')", timeout=10000)
+    maya_hang_up()
+    sm.wait_for_selector(".dial-sheet :text('Missed call from maya')", timeout=20000)
+    time.sleep(10)  # his slow join has gone through by now
+    assert not sm.locator(".call-screen :text('Waiting for others')").count(), "Sam is sitting in an empty call"
+    assert not sm.locator(".call-screen").count(), "Sam isn't in a call screen"
+    assert sam_voice and sam_voice[-1] is None, f"Sam was left in the call: {sam_voice}"
+    sm.screenshot(path="/tmp/call-caller-gave-up.png")
+    print("caller hung up while the answer connected: Sam gets 'Missed call', not an empty call")
+    clear_missed()
+
     b.close()
 print("OK call answer")

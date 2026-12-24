@@ -167,11 +167,12 @@ function answerWhenReady(cid: string) {
     if (!ch) return false;
     // answered from the notification (the phone already told the server; this is the same answer,
     // so it still counts): straight to the call screen, or a missed call if it ended first
-    import("./calls").then(async ({ useCalls, claimAnswer }) => {
+    import("./calls").then(async ({ useCalls, claimAnswer, pickingUp }) => {
       useCalls.setState({ incoming: null });
       const me = useStore.getState().me?.id;
       const from = ch.kind === "dm" ? (ch.recipients || []).find((u) => u.id !== me)?.id : undefined;
       if (!(await claimAnswer(cid))) return useCalls.setState({ missed: { channel_id: cid, from } });
+      pickingUp(cid, from);
       useCalls.setState({ view: ch.kind === "dm" || ch.kind === "party" });
       selectChannel(homeOf(ch), cid);
       import("./voice").then((v) => v.joinVoice(cid));
