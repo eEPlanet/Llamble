@@ -898,7 +898,7 @@ function steps(ctx: TourCtx, w: World): Step[] {
     text: `Your name, picture, look, sound and notifications${ctx.kid ? "" : ", plus Family for parents"}. ${tap} the gear.`,
     target: '[title="User Settings"]',
     nav: true,
-    enter: () => useUI.setState({ modals: [] }),
+    enter: () => useUI.setState({ modals: keepAsks() }),
     done: () => modalOpen("userSettings"),
   });
   add({
@@ -940,13 +940,25 @@ const KEEP = ["llamble.lastChannel", "llamble.lastGuild", "llamble.msgTab", "lla
 let saved: Record<string, string | null> = {};
 let offered = false;
 
+/** The sign-up recovery code is shown once and nobody can show it again, so the tour never clears it. */
+const keepAsks = () => useUI.getState().modals.filter((m) => m.kind === "recoveryCode");
+
 export async function startTutorial(first = false) {
   if (useTour.getState().active || !useStore.getState().me) return;
+  if (first && keepAsks().length) {
+    // a new account: let them save the code first, then offer the tour
+    const off = useUI.subscribe((s) => {
+      if (s.modals.some((m) => m.kind === "recoveryCode")) return;
+      off();
+      startTutorial(true);
+    });
+    return;
+  }
   if (useVoice.getState().channelId) await leaveVoice();
   const ctx = readCtx();
   saved = Object.fromEntries(KEEP.map((k) => [k, localStorage.getItem(k)]));
   disconnectGateway();
-  useUI.setState({ modals: [], menu: null, lightbox: null, replyTo: {}, editing: null });
+  useUI.setState({ modals: keepAsks(), menu: null, lightbox: null, replyTo: {}, editing: null });
   W = buildWorld(ctx);
   apiHooks.api = hookApi;
   apiHooks.upload = hookUpload;
@@ -969,7 +981,7 @@ export async function endTutorial() {
   for (const u of uploads.values()) URL.revokeObjectURL(u.url);
   uploads.clear();
   useTour.setState({ active: false, index: -1, steps: [], ctx: null, first: false });
-  useUI.setState({ modals: [], menu: null, lightbox: null, replyTo: {}, editing: null });
+  useUI.setState({ modals: keepAsks(), menu: null, lightbox: null, replyTo: {}, editing: null });
   for (const [k, v] of Object.entries(saved)) (v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v));
   const lastChannel = JSON.parse(saved["llamble.lastChannel"] || "{}");
   useStore.setState({ ready: false, selectedGuild: "@home", homePage: "board", lastChannel, messages: {}, hasMore: {}, notes: {}, highlights: {}, news: {}, typing: {}, mentions: {}, guildView: {} });
@@ -992,6 +1004,7 @@ onEvent((t, d) => {
   if (t !== "READY" || useTour.getState().active || offered) return;
   if (d?.tutorial_new) {
     offered = true;
-    setTimeout(() => startTutorial(true), 600);
+    // after the recovery code (opened 800 ms after sign-up), so the tour waits for it
+    setTimeout(() => startTutorial(true), 1200);
   }
 });

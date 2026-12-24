@@ -192,7 +192,7 @@ function JoinInvite({ code: initial }: { code?: string }) {
       </label>
       {preview?.guild && (
         <div className="invite-preview">
-          <b>{preview.guild.name}</b> · {preview.guild.member_count} members
+          <b>{preview.guild.name}</b> · {preview.guild.member_count} member{preview.guild.member_count === 1 ? "" : "s"}
         </div>
       )}
       {preview === false && <div className="form-error">Invalid or expired invite.</div>}

@@ -790,7 +790,8 @@ pub async fn preview_invite(State(state): State<Shared>, Path(code): Path<String
         Some(g) => {
             let (name, icon): (String, Option<String>) = sqlx::query_as("SELECT name, icon_file_id FROM guilds WHERE id = ?")
                 .bind(g).fetch_one(&state.db).await?;
-            let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM members WHERE guild_id = ?").bind(g).fetch_one(&state.db).await?;
+            // people only, like Discover (the bot is in every server)
+            let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM members m JOIN users u ON u.id = m.user_id WHERE m.guild_id = ? AND u.is_bot = 0").bind(g).fetch_one(&state.db).await?;
             json!({ "id": g, "name": name, "icon_file_id": icon, "member_count": count })
         }
         None => Value::Null,

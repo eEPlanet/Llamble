@@ -140,7 +140,7 @@ export function Login({ onDone }: { onDone: (token: string) => void }) {
               <div className="invite-preview">
                 {preview.guild ? (
                   <>
-                    You're invited to <b>{preview.guild.name}</b> · {preview.guild.member_count} members
+                    You're invited to <b>{preview.guild.name}</b> · {preview.guild.member_count} member{preview.guild.member_count === 1 ? "" : "s"}
                   </>
                 ) : (
                   <>Valid account invite ✓</>
