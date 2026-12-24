@@ -29,6 +29,7 @@ revoked = set()  # revoked purchases (gone from the member's list; lends "revoki
 members = {}  # member token -> {member, account}
 codes = {}  # one-time code -> member token
 next_account = {"email": ""}  # who "signs in" at the next /link/member
+own_play_calls = []  # the platform of each /api/member/play
 own_games = {}  # store account (email) -> [{slug, title, package, version, games}] (own.rs: single-player, played from the store)
 OWN_GAME_HTML = b"""<!doctype html><title>own</title><script>
 var got=[];window.addEventListener('message',function(e){if(e.source!==parent)return;var m=JSON.parse(e.data);got.push(m);document.title=JSON.stringify(got.map(function(x){return x.op}));
@@ -307,8 +308,21 @@ class H(BaseHTTPRequestHandler):
                 # the signed manifest, as in the package (own.rs): the Llamble keeps it for your lobby
                 mf = {"id": g["package"], "name": g["title"], "version": g["version"], "studio": "Studio", "client": "client/web/index.html",
                       "games": g["games"], "format": "llgame/1", "signed_by": "store"}
+                # a desktop build too (own.rs: the play link can be for it, store to PC)
+                if g.get("windows"):
+                    mf["client"] = {"web": "client/web/index.html", "windows-x64": "client/windows/Game.exe"}
+                    mf["client_builds"] = {"web": {"entry": "client/web/index.html", "dir": "client/web/", "files": {}},
+                                           "windows-x64": {"entry": "client/windows/Game.exe", "dir": "client/windows/", "files": {}}}
+                plat = body.get("platform") or "web"
+                if plat != "web" and plat not in mf.get("client_builds", {}):
+                    return self.reply({"error": "This game has no build for this computer"}, 404)
+                own_play_calls.append(plat)
                 mb = json.dumps(mf).encode()
-                return self.reply({"url": f"/own/{t}/client/web/index.html", "base": f"/own/{t}/", "entry": "client/web/index.html", "version": g["version"], "package": g["package"], "title": g["title"],
+                if plat != "web":
+                    e = mf["client_builds"][plat]["entry"]
+                    return self.reply({"url": f"/own/{t}-{plat}/{e}", "base": f"/own/{t}-{plat}/", "entry": e, "platform": plat, "version": g["version"], "package": g["package"], "title": g["title"],
+                                       "slug": g["slug"], "manifest": base64.b64encode(mb).decode(), "sig": KEY.sign(mb).hex()})
+                return self.reply({"platform": "web", "url": f"/own/{t}/client/web/index.html", "base": f"/own/{t}/", "entry": "client/web/index.html", "version": g["version"], "package": g["package"], "title": g["title"],
                                    "slug": g["slug"], "manifest": base64.b64encode(mb).decode(), "sig": KEY.sign(mb).hex()})
             if u.path in ("/api/member/lend", "/api/member/take-back"): lend_calls.append(dict(body))
             if u.path == "/api/member/lend":

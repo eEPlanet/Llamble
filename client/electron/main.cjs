@@ -801,7 +801,7 @@ function createTray() {
 app.whenReady().then(() => {
   serveAssets();
   const ses = session.defaultSession;
-  const allowed = new Set(["media", "notifications", "clipboard-read", "clipboard-sanitized-write", "display-capture", "fullscreen", "speaker-selection"]);
+  const allowed = new Set(["media", "notifications", "clipboard-read", "clipboard-sanitized-write", "display-capture", "fullscreen", "pointerLock", "speaker-selection"]);
   ses.setPermissionRequestHandler((_wc, permission, cb) => cb(allowed.has(permission)));
   ses.setPermissionCheckHandler((_wc, permission) => allowed.has(permission));
 

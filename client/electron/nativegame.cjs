@@ -284,7 +284,10 @@ async function prepare(o) {
   const fetchImpl = o.fetchImpl || fetch;
   const server = String(o.server || "").replace(/\/+$/, "");
   if (!/^https?:\/\/[^/]+$/i.test(server)) throw new Error("bad server address");
-  if (!/^\/games\/play\/[A-Za-z0-9_\-.]+\/$/.test(String(o.base || ""))) throw new Error("bad game address");
+  // this Llamble's /games/play/<token>/ (installed games), or the Llamble Store's /own/<ticket>/
+  // (your own copy: store to PC, never through the Llamble). Either way every file is checked
+  // against the store's signature below.
+  if (!/^\/(games\/play|own)\/[A-Za-z0-9_\-.]+\/$/.test(String(o.base || ""))) throw new Error("bad game address");
   const get = async (p) => {
     const r = await fetchImpl(server + p);
     if (!r.ok) throw new Error(`The server didn't send the game (${r.status})`);

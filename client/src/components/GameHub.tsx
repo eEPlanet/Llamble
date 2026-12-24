@@ -11,7 +11,7 @@ import { openModal, toast } from "../ui";
 import {
   enterSpace, loadPlaces, newLobby, playSolo, soloGame, launchGame, loadOwnGames, playOwnSlug, type OwnGame, type GameOption, type LobbyAccess, type LobbyChannel, type Places, type Reach,
   askToJoin, call, canPlay, checkGameUpdates, closeGame, okGameRating, updateGame, gameName, hostLobby, hubPackage, joinLobby, leaveLobby, lobbiesFrom, lobbyFilters, loadGames, myCall, openGame, openGameHub, openLauncher, passesFilters, pkg, RATINGS, ratingName, setLobbyFilters, reportGameArea, setFrameWindow, setGameFullscreen,
-  showFrame, shownHubs, startFromSheet, backToLlamble, setGamePanel, useFullNote, startLobby, useGames, type GameInfo, type GamePackage, type GameStatus, type JoinRule, type Lobby, type LobbyListing, type LobbyMember, type LobbyOrigin, type Tournament,
+  showFrame, shownHubs, startFromSheet, backToLlamble, nativeGame, retryNative, setGamePanel, useFullNote, startLobby, useGames, type GameInfo, type GamePackage, type GameStatus, type JoinRule, type Lobby, type LobbyListing, type LobbyMember, type LobbyOrigin, type Tournament,
 } from "../gamehub";
 import { answerAsk, askButtons, askText, useAsks } from "../gameask";
 import { setGameVoiceWanted, useGameVoice } from "../gamevoice";
@@ -2467,6 +2467,10 @@ export function GameHubButtons() {
 
 // ---------------------------------------------------------------- the game frame
 
+function platformName(p?: string | null): string {
+  return p === "windows-x64" ? "Windows" : p === "macos" ? "Mac" : p === "linux-x64" ? "Linux" : "desktop";
+}
+
 /** The game, in a sandboxed frame (no access to Llamble or your sign-in), or a native build
  *  the desktop app runs over the game area. */
 export function GameFrame() {
@@ -2490,6 +2494,10 @@ export function GameFrame() {
       <div className="game-frame-bar">
         <Icon name="gamepad" size={18} />
         <span className="grow">{p ? gameName(p.id, frame.game) : "Game"}</span>
+        {/* which version runs: the build for this computer, or the browser version */}
+        <span className="muted small game-version-tag" data-platform={n ? nativeGame()?.platform : "web"}>
+          {n ? `${platformName(nativeGame()?.platform)} version` : "Browser version"}
+        </span>
         <button
           className="btn small secondary"
           onClick={() => {
@@ -2509,7 +2517,23 @@ export function GameFrame() {
       </div>
       {n ? (
         // a native game's window sits over this area: it steps aside while the panel is open
-        <NativeArea shown={shown && !(full && panel)} preparing={n.status === "preparing"} done={n.done} total={n.total} />
+        n.status === "failed" ? (
+          // never a quiet switch to the web version: say why, and Try again
+          <div className="game-native game-native-failed" role="alert">
+            <div className="bold">The {platformName(nativeGame()?.platform)} version couldn't start</div>
+            <div className="muted small">{n.error}</div>
+            <div className="row gap">
+              <button className="btn primary" onClick={() => retryNative()}>
+                Try again
+              </button>
+              <button className="btn secondary" onClick={() => closeGame()}>
+                Close
+              </button>
+            </div>
+          </div>
+        ) : (
+          <NativeArea shown={shown && !(full && panel)} preparing={n.status === "preparing"} done={n.done} total={n.total} />
+        )
       ) : (
         <iframe ref={ref} key={frame.url} src={frame.url} sandbox="allow-scripts allow-pointer-lock" allow="autoplay; fullscreen; gamepad" title="Game" />
       )}

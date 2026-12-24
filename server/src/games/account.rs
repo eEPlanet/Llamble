@@ -535,6 +535,10 @@ pub struct OwnPlay {
     /// not started (invite people, then Start); "open": just the link (your lobby already runs)
     #[serde(default)]
     pub mode: String,
+    /// the desktop app's build (`windows-x64`, `macos`, `linux-x64`), or the web build (default):
+    /// either way the files go from the store to the device, never to this Llamble
+    #[serde(default)]
+    pub platform: String,
 }
 
 /// Your own copy: the store makes a link for you only (12 hours) and the game's files go from the
@@ -544,7 +548,7 @@ pub struct OwnPlay {
 pub async fn own_play(State(state): State<Shared>, auth: AuthUser, Json(r): Json<OwnPlay>) -> ApiResult<Json<Value>> {
     super::require_enabled(&state)?;
     let Some(t) = member_token(&state, &auth.id).await else { return Err(AppError::bad("Link your Llamble account first (My Settings → Llamble account)")) };
-    let res = store::http().post(format!("{}/api/member/play", store::store_url())).bearer_auth(&t).json(&json!({ "slug": r.slug })).send().await.map_err(|_| AppError::bad("Couldn't reach the Llamble Store"))?;
+    let res = store::http().post(format!("{}/api/member/play", store::store_url())).bearer_auth(&t).json(&json!({ "slug": r.slug, "platform": if r.platform.is_empty() { "web" } else { r.platform.as_str() } })).send().await.map_err(|_| AppError::bad("Couldn't reach the Llamble Store"))?;
     let ok = res.status().is_success();
     let v: Value = res.json().await.unwrap_or(Value::Null);
     if !ok {
@@ -588,5 +592,9 @@ pub async fn own_play(State(state): State<Shared>, auth: AuthUser, Json(r): Json
     }
     super::announce(&state).await;
     let l = lobby::lobby_of(&auth.id).await;
-    Ok(Json(json!({ "url": url, "base": root, "version": version, "package": package, "game": game, "title": v["title"], "lobby": l["id"] })))
+    // the desktop app checks a desktop build's files itself (llamble-game.json / .sig under
+    // `base_path` on `server`, the store), with the store key built into the app
+    let base_path = v["base"].as_str().unwrap_or("").to_string();
+    let platform = v["platform"].as_str().unwrap_or("web").to_string();
+    Ok(Json(json!({ "url": url, "base": root, "server": base, "base_path": base_path, "platform": platform, "version": version, "package": package, "game": game, "title": v["title"], "lobby": l["id"] })))
 }

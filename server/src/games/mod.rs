@@ -586,7 +586,12 @@ pub async fn list(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json
         let signed = package_dir(&state, &id, &version).join("llamble-game.sig").exists();
         let mine = own_slug.get(&id).cloned();
         // your own copy plays its web build from the store
-        let builds: Vec<&str> = if mine.is_some() { vec!["web"] } else { client_platforms(&m).into_iter().filter(|p| *p == "web" || signed).collect() };
+        // your own copy: every build the store signed (each goes store to device); installed
+        // games need the signed manifest kept here for their desktop builds
+        let builds: Vec<&str> = if mine.is_some() { client_platforms(&m) } else { client_platforms(&m).into_iter().filter(|p| *p == "web" || signed).collect() };
+        if !signed && mine.is_none() && client_platforms(&m).iter().any(|p| *p != "web") {
+            tracing::warn!("{id}: installed without the store's signed manifest, so its desktop builds can't be used here; add it again from Get games");
+        }
         let addons = addons_of(&state, &id, &m, &auth.id).await;
         out.push(json!({
             "id": id, "version": version, "name": m["name"], "studio": m["studio"], "publisher": publisher,

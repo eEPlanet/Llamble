@@ -2409,3 +2409,7 @@ label.perm-row select { width: auto; min-width: 180px; margin-top: 0; flex: 0 0 
   .bug-row-head { flex-wrap: wrap; }
   .bug-update { max-width: 100%; text-align: left; flex-basis: 100%; }
 }
+
+/* a desktop build that couldn't start: why, and Try again (never a quiet switch to the web version) */
+.game-native-failed { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; text-align: center; padding: 24px; }
+.game-version-tag { margin-right: 8px; white-space: nowrap; }

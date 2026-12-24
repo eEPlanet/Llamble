@@ -203,7 +203,7 @@ export function gameKeyName(acc: string, mac = false): string {
 
 /** The open game, as far as this decision goes. */
 export interface GameFrame {
-  native?: { status: "preparing" | "running"; standalone?: boolean };
+  native?: { status: "preparing" | "running" | "failed"; standalone?: boolean };
 }
 
 /**

@@ -119,11 +119,10 @@ test("a platform's build from the signed manifest", () => {
 });
 
 /** A stand-in Llamble server: the store key, the signed manifest and the build's files. */
-function server({ files, manifest, sign, key, tamper = {} }) {
+function server({ files, manifest, sign, key, tamper = {}, base = "/games/play/tok.abc/" }) {
   const mb = Buffer.from(JSON.stringify(manifest));
   const sig = sign(mb);
   const hits = [];
-  const base = "/games/play/tok.abc/";
   const srv = http.createServer((req, res) => {
     hits.push(req.url);
     if (req.url === "/api/games/store-key") return res.end(JSON.stringify({ key }));
@@ -214,6 +213,15 @@ test("prepare: download, check, cache, and never keep what doesn't match", async
   }
   await assert.rejects(ng.prepare({ ...o, server: "file:///etc" }), /bad server/);
   await assert.rejects(ng.prepare({ ...o, base: "/api/../x/" }), /bad game address/);
+  // your own copy: the Llamble Store's /own/<ticket>/ (store to PC), checked the same way
+  const store = await server({ files: FILES, manifest: m, sign: k.sign, key: k.hex, base: "/own/eyJ1.0a1b2c/" });
+  try {
+    const r = await ng.prepare({ ...o, server: store.url, base: store.base, cacheRoot: fs.mkdtempSync(path.join(os.tmpdir(), "ng-")) });
+    assert.ok(fs.existsSync(r.entry));
+  } finally {
+    store.srv.close();
+  }
+  await assert.rejects(ng.prepare({ ...o, base: "/own/../games/" }), /bad game address/);
 });
 
 test("the game area message", () => {

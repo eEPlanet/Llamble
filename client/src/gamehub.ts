@@ -225,7 +225,7 @@ type GS = {
   frame: {
     package: string; game: string; url: string; shown: boolean; inline?: boolean;
     /** a native build (desktop apps): getting it ready (download, check) or running */
-    native?: { status: "preparing" | "running"; done?: number; total?: number; standalone?: boolean };
+    native?: { status: "preparing" | "running" | "failed"; done?: number; total?: number; standalone?: boolean; error?: string };
     /** the game asked for full screen (the game area fills the window or the screen) */
     full?: boolean;
     /** your own copy, played from the Llamble Store (nothing on this Llamble, no lobby) */
@@ -534,7 +534,7 @@ let queue: any[] = [];
 let ready = false;
 /** the match the open game was given (start): a hello after a reconnect doesn't start it again */
 let frameSession: string | null = null;
-const nativeGame = () => window.llambleNative?.nativeGame;
+export const nativeGame = () => window.llambleNative?.nativeGame;
 
 function resetBridge(to: ((msg: any) => void) | null, w: Window | null = null) {
   frameWin = w;
@@ -907,25 +907,48 @@ nativeGame()?.on((v) => {
 });
 
 /** Run the package's build for this computer. False when it can't (then the web build may). */
-async function openNative(p: GamePackage, game: string, ctx: Record<string, any>, inline: boolean): Promise<boolean> {
+/** Where a native build comes from: this Llamble (installed games) or the store (your own copy). */
+type NativeSource = () => Promise<{ server: string; base: string; version: string }>;
+
+/** Try again after a native build failed (the frame's Try again button). */
+let nativeRetry: (() => void) | null = null;
+export function retryNative() {
+  nativeRetry?.();
+}
+
+/** Runs the build for this computer. It never switches to the web version on its own (Bran,
+ *  Dec 24: on Windows the Windows game, no exceptions): when it can't start, the game area says
+ *  why with Try again. Resolves true once it's handled (running or the failure shown). */
+async function openNative(p: GamePackage, game: string, ctx: Record<string, any>, inline: boolean, src?: NativeSource): Promise<boolean> {
   const nat = nativeGame()!;
   closeGame();
+  const from: NativeSource =
+    src ??
+    (async () => {
+      const r = await api(`/api/games/play/${encodeURIComponent(p.id)}?platform=${encodeURIComponent(nat.platform)}`, { method: "POST" });
+      return { server: session.server || location.origin, base: r.base, version: r.version };
+    });
+  const failed = (error: string) => {
+    console.error(`[native game] ${p.id} (${nat.platform}): ${error}`);
+    resetBridge(null);
+    const f = useGames.getState().frame;
+    useGames.setState({ frame: { ...(f && f.package === p.id ? f : { package: p.id, game, url: "", shown: true, inline }), native: { status: "failed", error } } });
+  };
+  nativeRetry = () => {
+    openNative(p, game, ctx, inline, src);
+  };
+  useGames.setState({ frame: { package: p.id, game, url: "", shown: true, inline, native: { status: "preparing" } } });
   try {
-    const r = await api(`/api/games/play/${encodeURIComponent(p.id)}?platform=${encodeURIComponent(nat.platform)}`, { method: "POST" });
-    useGames.setState({ frame: { package: p.id, game, url: "", shown: true, inline, native: { status: "preparing" } } });
+    const r = await from();
     resetBridge((m) => (m.rt instanceof ArrayBuffer ? nat.rt?.(m) : nat.send(m)));
     const res = await nat.start({
-      server: session.server || location.origin, base: r.base, package: p.id, version: r.version, platform: nat.platform, ctx,
+      server: r.server, base: r.base, package: p.id, version: r.version, platform: nat.platform, ctx,
       fullscreen: startFullscreen(), area: area ?? undefined,
     });
     const f = useGames.getState().frame;
     if ("error" in res) {
-      if (f?.package === p.id && f.native) {
-        resetBridge(null);
-        useGames.setState({ frame: null });
-      }
-      toast(p.web ? `${res.error}. Opening the web version.` : res.error, "error");
-      return false;
+      if (f?.package === p.id && f.native) failed(res.error);
+      return true;
     }
     if (f?.package === p.id && f.native) {
       useGames.setState({ frame: { ...f, native: { status: "running", standalone: res.standalone } } });
@@ -933,13 +956,15 @@ async function openNative(p: GamePackage, game: string, ctx: Record<string, any>
     }
     return true;
   } catch (e: any) {
-    if (useGames.getState().frame?.native) {
-      resetBridge(null);
-      useGames.setState({ frame: null });
-    }
-    toast(e?.message || "The game couldn't open", "error");
-    return false;
+    if (useGames.getState().frame?.native) failed(e?.message || "The game couldn't open");
+    return true;
   }
+}
+
+/** The desktop build of a package for this computer, when the app can run one. */
+export function nativeFor(p?: GamePackage | null): string | null {
+  const nat = nativeGame();
+  return p && nat && p.builds?.includes(nat.platform) ? nat.platform : null;
 }
 
 function introState(packageId: string): { seen: boolean; off: boolean } {
@@ -973,8 +998,13 @@ let ownOpening: string | null = null;
 export async function playOwnSlug(slug: string, game?: string, mode: "play" | "host" | "open" | "page" = "play", lobby?: string) {
   try {
     if (mode === "play" || mode === "open") closeGame();
-    // "page": the game's description is kept here (nothing else), then its page shows
-    const r = await api<{ url: string; package: string; game: string; lobby?: string | null }>("/api/games/own/play", { body: { slug, game, mode: mode === "page" ? "open" : mode } });
+    // "page": the game's description is kept here (nothing else), then its page shows. On the
+    // desktop app, the build for this computer when the game has one (store to PC)
+    const known = useGames.getState().packages.find((x) => x.own === slug);
+    const platform = mode === "play" || mode === "open" ? nativeFor(known) ?? "web" : "web";
+    type OwnLink = { url: string; package: string; game: string; lobby?: string | null; server: string; base_path: string; version: string; platform: string };
+    const ask = (m: string) => api<OwnLink>("/api/games/own/play", { body: { slug, game, mode: m, platform } });
+    const r = await ask(mode === "page" ? "open" : mode);
     ownOpening = r.package;
     await loadGames();
     if (mode === "page") {
@@ -993,6 +1023,17 @@ export async function playOwnSlug(slug: string, game?: string, mode: "play" | "h
     const intro = introState(r.package);
     if (intro.seen) ctx.intro_seen = 1;
     if (intro.off) ctx.intro_off = 1;
+    const p = pkg(r.package);
+    if (platform !== "web" && p) {
+      // the first link is used now; Try again asks the store for a fresh one
+      let first: OwnLink | null = r;
+      await openNative(p, gid, ctx, false, async () => {
+        const x = first ?? (await ask("open"));
+        first = null;
+        return { server: x.server, base: x.base_path, version: x.version };
+      });
+      return;
+    }
     const url = `${r.url}?llamble=${encodeURIComponent(JSON.stringify(ctx))}`;
     useGames.setState({ frame: { package: r.package, game: gid, url, shown: true, own: slug } });
     if (desk() && startFullscreen()) setGameFullscreen(true);
@@ -1028,7 +1069,10 @@ export async function openGame(packageId: string, game: string, lobby?: string, 
   if (intro.seen) ctx.intro_seen = 1;
   if (intro.off) ctx.intro_off = 1;
   if (inline) ctx.watch = 1;
-  if (native && ((await openNative(p, game, ctx, inline)) || !p.web)) return;
+  if (native) {
+    await openNative(p, game, ctx, inline);
+    return;
+  }
   try {
     closeGame();
     const r = await api(`/api/games/play/${encodeURIComponent(packageId)}`, { method: "POST" });

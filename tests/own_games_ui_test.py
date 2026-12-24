@@ -109,6 +109,59 @@ with sync_playwright() as p:
     print("host: a lobby to invite people into, not started")
     run(b.new_context(viewport={"width": 412, "height": 900}, is_mobile=True, has_touch=True).new_page(), "phone", False)
     print("phone: the same")
+    # the desktop app on Windows (a stand-in for its native-game bridge): your own copy with a
+    # Windows build runs that build, from the store's /own/ link for windows-x64 (store to PC),
+    # never the browser version; when it can't start, the game area says why with Try again
+    # (a new version: the same version's signed manifest never changes, and Llamble keeps it)
+    fake_store.own_games["wren@example.com"][0].update(windows=True, version="1.0.1")
+    ok(requests.post(B + "/api/games/call", headers=H(W), json={"package": "studio.little-cat", "msg": {"op": "leave"}}))
+    ok(requests.post(B + "/api/games/own/play", headers=H(W), json={"slug": "little-cat", "mode": "open"}))
+    pk = ok(requests.get(B + "/api/games", headers=H(W)))["packages"]; assert pk[0]["builds"] == ["web", "windows-x64"], pk[0]
+    ctx = b.new_context(viewport={"width": 1280, "height": 820})
+    ctx.add_init_script("""
+      window.__nat = []; window.__fail = true;
+      const nativeGame = {
+        platform: "windows-x64",
+        start: async (o) => { window.__nat.push(o); return window.__fail ? { error: "The game isn't signed by the Llamble Store" } : { ok: true, standalone: false }; },
+        stop: () => {}, send: () => {}, area: () => {}, fullscreen: async () => {}, on: () => {},
+      };
+      // only the native-game bridge matters here; the app's other desktop hooks do nothing
+      const off = () => () => {};
+      const inv = async () => undefined;
+      window.llambleNative = { platform: "win32", nativeGame, onHotkey: off, onInvite: off, onUpdateStatus: off, onUpdateReady: off, onFullscreen: off,
+        isFocused: async () => true, version: async () => "0.1.0", metrics: inv, getScreenSources: async () => [], setScreenSource: inv, pickFile: inv, readAsset: inv,
+        setUnread: () => {}, flash: () => {}, focus: () => {}, setTitleBarColor: () => {}, setAutostart: () => {}, llambleKeyWanted: () => {}, fullscreenNote: () => {},
+        installUpdate: () => {}, checkUpdate: () => {}, updatePrefs: () => {} };
+      """)
+    pg = ctx.new_page()
+    pg.on("pageerror", lambda e: print("PAGEERR", e))
+    pg.goto(B + "/"); pg.evaluate(f"localStorage.setItem('llamble.token', '{W}')"); pg.goto(B + "/"); pg.wait_for_timeout(2500)
+    pg.eval_on_selector(".sidebar .channel:has-text('Games')", "e => e.click()")
+    pg.locator(".game-tile", has_text="Little Cat").get_by_role("button", name="Open", exact=True).click()
+    del fake_store.own_play_calls[:]
+    pg.locator(".pick-lobby").get_by_role("button", name="Launch game").click()
+    fail = pg.locator(".game-native-failed")
+    fail.wait_for(timeout=10000)
+    assert "Windows version couldn't start" in fail.inner_text() and "isn't signed" in fail.inner_text(), fail.inner_text()
+    assert pg.locator("iframe[title=Game]").count() == 0, "never the browser version on its own"
+    assert "Windows version" in pg.locator(".game-version-tag").inner_text()
+    n = pg.evaluate("window.__nat")
+    assert len(n) == 1 and n[0]["server"] == "http://127.0.0.1:8188" and n[0]["base"].startswith("/own/") and n[0]["platform"] == "windows-x64" and n[0]["package"] == "studio.little-cat", n
+    assert fake_store.own_play_calls[-1] == "windows-x64", fake_store.own_play_calls
+    pg.screenshot(path=os.path.join(OUT, "own-games-windows-failed.png"))
+    # Try again: a fresh store link, and this time it runs
+    pg.evaluate("window.__fail = false")
+    fail.get_by_role("button", name="Try again").click()
+    for _ in range(100):
+        if len(pg.evaluate("window.__nat")) == 2: break
+        pg.wait_for_timeout(100)
+    assert len(pg.evaluate("window.__nat")) == 2
+    pg.wait_for_selector(".game-native:not(.game-native-failed)")
+    assert pg.locator("iframe[title=Game]").count() == 0
+    assert fake_store.own_play_calls[-2:] == ["windows-x64", "windows-x64"], fake_store.own_play_calls
+    print("windows: your own copy runs its Windows build from the store (no browser version); a failure says why, Try again")
+    ok(requests.post(B + "/api/games/call", headers=H(W), json={"package": "studio.little-cat", "msg": {"op": "leave"}}))
+    ctx.close()
     # someone without it: no "Your games"
     pg = b.new_context(viewport={"width": 1280, "height": 820}).new_page()
     pg.goto(B + "/"); pg.evaluate(f"localStorage.setItem('llamble.token', '{X}')"); pg.goto(B + "/"); pg.wait_for_timeout(1500)
