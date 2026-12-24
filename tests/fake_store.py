@@ -194,7 +194,8 @@ class H(BaseHTTPRequestHandler):
             return self.reply({"alg": "ed25519", "key": PUB})
         if u.path == "/api/catalog":
             return self.reply({"items": [{"slug": s, "kind": p.get("kind", "game"), "title": p["title"], "package": p["package"], "version": p["version"],
-                                          "free": p["free"], "price_cents": 0 if p["free"] else 999, "min_seats": p["min_seats"], "seats": p["seats"]} for s, p in products.items()]})
+                                          "free": p["free"], "price_cents": 0 if p["free"] else 999, "min_seats": p["min_seats"], "seats": p["seats"],
+                                          "just_for_me": bool(p.get("just_for_me")), "url": f"http://127.0.0.1:8188/p/{s}"} for s, p in products.items()]})
         if u.path == "/link":
             # (the real store asks the person to sign in and press Link first) the instance's
             # identity is checked the way the real store checks it
@@ -329,6 +330,18 @@ class H(BaseHTTPRequestHandler):
             if not m or not linked["on"]: return self.reply({"error": "not linked"}, 401)
             here = seen_link.get("id")
             lid = body.get("purchase") or next((p for p, o in owned.get(m["account"], {}).items() if o["slug"] == body.get("slug")), None)
+            if u.path == "/api/member/get":
+                # "Just for me" (store own.rs get_mine): a free one-player game becomes the member's own copy
+                sl = body.get("slug"); p = products.get(sl)
+                if not p: return self.reply({"error": "No such game"}, 404)
+                if not p.get("just_for_me"): return self.reply({"error": "This game runs a server or referee on a Llamble, so it's added for everyone there"}, 409)
+                if not p["free"]: return self.reply({"error": "Buy it on the store page", "url": f"http://127.0.0.1:8188/p/{sl}"}, 402)
+                mine = own_games.setdefault(m["account"], [])
+                if not any(x["slug"] == sl for x in mine):
+                    man = json.loads(zipfile.ZipFile(io.BytesIO(p["bytes"])).read("llamble-game.json"))
+                    mine.append({"slug": sl, "title": p["title"], "package": p["package"], "version": p["version"], "cover": None,
+                                 "games": [{"id": g["id"], "name": g["name"], "slots": g.get("slots"), "rating": g.get("rating", "e")} for g in man["games"]]})
+                return self.reply({"slug": sl, "owned": True})
             if u.path == "/api/member/play":
                 g = next((x for x in own_games.get(m["account"], []) if x["slug"] == body.get("slug")), None)
                 if not g: return self.reply({"error": "You don't own this game"}, 403)

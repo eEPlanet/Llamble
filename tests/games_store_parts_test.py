@@ -70,5 +70,106 @@ assert requests.get(S + n["base"] + "client/web/index.html").status_code == 404,
 fake_store.products["parts-new"]["version"] = "1.1.0"
 r = requests.post(f"{B}/api/games/play/{NEW}", headers=H(W))
 assert r.status_code == 400 and "update it on this Llamble" in r.json().get("error", r.json().get("message", "")), r.text
-print("games from the store: Add keeps only the server part; players get store links for their build (web, Windows) at this Llamble's version; old installs still play from here")
+# Bran, Dec 24: an admin's OK only when a server or referee goes on this Llamble. A member may
+# add a free game with nothing to run here for everyone; one that brings files here, only an admin
+inv = ok(requests.post(f"{B}/api/guilds/{gid}/invites", headers=H(A), json={"max_uses": 3}))["code"]
+U = ok(requests.post(B + "/api/auth/register", json={"invite": inv, "username": "uma", "password": "pass-word-123"}))["token"]
+SOLO = game("parts.solo"); SOLO["server"] = "none"
+fake_store.products["parts-solo"] = {"title": "Parts Solo", "package": "parts.solo", "version": "1.0.0", "free": True, "min_seats": 1, "seats": 1,
+                                     "server_part": True, "just_for_me": True, "bytes": fake_store.signed_package(SOLO, {k: v for k, v in FILES.items() if k.startswith("client/")})}
+fake_store.products["parts-ref"] = {"title": "Parts Ref", "package": "parts.ref", "version": "1.0.0", "free": True, "min_seats": 1, "seats": 1,
+                                    "server_part": True, "bytes": fake_store.signed_package(game("parts.ref"), FILES)}
+cat = {i["slug"]: i for i in ok(requests.get(B + "/api/games/store", headers=H(U)))["items"]}
+assert cat["parts-solo"]["just_for_me"] is True and cat["parts-ref"]["just_for_me"] is False
+r = requests.post(B + "/api/games/store/install", headers=H(U), json={"slug": "parts-ref"})
+assert r.status_code == 403 and "admin" in r.text, r.text
+assert "parts.ref" not in [p["id"] for p in ok(requests.get(B + "/api/games", headers=H(A)))["packages"]]
+ok(requests.post(B + "/api/games/store/install", headers=H(U), json={"slug": "parts-solo"}))
+assert "parts.solo" in [p["id"] for p in ok(requests.get(B + "/api/games", headers=H(U)))["packages"]]
+here = [f for f in glob.glob(os.path.join(sys.argv[2], "games", "parts.solo", "1.0.0", "**"), recursive=True) if os.path.isfile(f)]
+assert sorted(os.path.basename(f) for f in here) == ["llamble-game.json", "llamble-game.sig"], here
+
+# "Just for me": into your own Llamble account (linked), nothing added here
+r = requests.post(B + "/api/games/store/mine", headers=H(U), json={"slug": "parts-solo"})
+assert r.status_code == 400 and "Link your Llamble account" in r.text, r.text
+fake_store.next_account["email"] = "uma@example.com"
+url = ok(requests.post(B + "/api/games/account/link", headers=H(U), json={"server": B}))["url"]
+assert "Linked" in requests.get(url).text
+fake_store.products["parts-mine"] = {"title": "Parts Mine", "package": "parts.mine", "version": "1.0.0", "free": True, "min_seats": 1, "seats": 1,
+                                     "just_for_me": True, "bytes": fake_store.signed_package({**game("parts.mine"), "server": "none"}, FILES)}
+assert ok(requests.post(B + "/api/games/store/mine", headers=H(U), json={"slug": "parts-mine"})) == {"slug": "parts-mine", "owned": True}
+assert [i["slug"] for i in ok(requests.get(B + "/api/games/own", headers=H(U)))["items"]] == ["parts-mine"]
+assert "parts.mine" not in [p["id"] for p in ok(requests.get(B + "/api/games", headers=H(A)))["packages"]], "nothing added here"
+assert not os.path.exists(os.path.join(sys.argv[2], "games", "parts.mine"))
+fake_store.products["parts-paid"] = {**fake_store.products["parts-mine"], "free": False}
+assert ok(requests.post(B + "/api/games/store/mine", headers=H(U), json={"slug": "parts-paid"}))["buy"].endswith("/p/parts-paid")
+assert requests.post(B + "/api/games/store/mine", headers=H(U), json={"slug": "parts-ref"}).status_code == 400
+
+# joining a lobby without the game: it downloads on their device, everyone sees it, they can't be
+# Ready until it's done, and the host may start without them (they watch)
+DUO = game("parts.duo"); DUO["server"] = "none"; DUO["games"][0]["slots"] = {"min": 1, "max": 2}
+fake_store.products["parts-duo"] = {"title": "Parts Duo", "package": "parts.duo", "version": "1.0.0", "free": True, "min_seats": 1, "seats": 1,
+                                    "server_part": True, "just_for_me": False, "bytes": fake_store.signed_package(DUO, {k: v for k, v in FILES.items() if k.startswith("client/")})}
+ok(requests.post(B + "/api/games/store/install", headers=H(A), json={"slug": "parts-duo"}))
+import threading, time
+from websocket import create_connection
+class Ear:
+    def __init__(self, t):
+        self.ev = []
+        self.ws = create_connection(B.replace("http", "ws") + "/api/gateway?access_token=" + t); self.ws.recv()
+        threading.Thread(target=self.loop, daemon=True).start()
+    def loop(self):
+        while True:
+            try: m = json.loads(self.ws.recv())
+            except Exception: return
+            if m.get("t") == "GAME": self.ev.append(m["d"]["msg"])
+    def lobby(self, pred, what):
+        end = time.time() + 8
+        while time.time() < end:
+            for m in list(self.ev):
+                if m.get("op") == "lobby" and m.get("lobby") and pred(m["lobby"]): return m["lobby"]
+            time.sleep(0.05)
+        raise AssertionError("timed out waiting for " + what)
+ea = Ear(A)
+def other(l): return next(m for m in l["members"] if m["user"] != l["host"])
+def gcall(t, msg):
+    r = requests.post(B + "/api/games/call", headers=H(t), json={"package": "parts.duo", "msg": msg}); return r.json()
+assert gcall(A, {"op": "host", "game": "g", "access": "open", "reach": ["here"]})["ok"]
+L = ea.lobby(lambda l: l["package"] == "parts.duo", "the lobby")
+assert gcall(U, {"op": "join", "id": L["id"]})["ok"]
+assert gcall(U, {"op": "download", "done": 460, "total": 1000})["ok"]
+um = other(ea.lobby(lambda l: len(l["members"]) == 2 and other(l).get("download"), "their download"))
+assert um["download"] == {"done": 460, "total": 1000} and not um["ready"] and um["slot"] is not None, um
+assert gcall(U, {"op": "ready", "on": True})["code"] == "downloading"
+assert gcall(A, {"op": "start"})["ok"], "the host starts without them"
+um = other(ea.lobby(lambda l: l["state"] == "playing", "playing"))
+assert um["slot"] is None and um["spectator"], um
+assert gcall(U, {"op": "download"})["ok"]
+ea.lobby(lambda l: l["state"] == "playing" and not other(l).get("download"), "their download done")
+
+# Free up space: player files an older install left here go (only for games the store knows),
+# after a manager presses it; the game then plays from the store
+fake_store.products["parts-full"] = {"title": "Parts Full", "package": "parts.full", "version": "1.0.0", "free": True, "min_seats": 1, "seats": 1,
+                                     "details": {}, "bytes": fake_store.signed_package(game("parts.full"), FILES)}
+ok(requests.post(B + "/api/games/store/install", headers=H(A), json={"slug": "parts-full"}))
+assert os.path.exists(os.path.join(sys.argv[2], "games", "parts.full", "1.0.0", "files", "client", "web", "index.html")), "an old-style store (whole package)"
+assert requests.get(B + "/api/games/admin/space", headers=H(U)).status_code == 403
+for p_ in fake_store.products.values(): p_.setdefault("details", {})
+fake_store.updates_on["on"] = True
+ok(requests.post(B + "/api/games/updates/check", headers=H(A), json={}))
+fake_store.updates_on["on"] = False
+sp = ok(requests.get(B + "/api/games/admin/space", headers=H(A)))
+ids = [g["id"] for g in sp["games"]]
+assert "parts.full" in ids and OLD not in ids, sp  # (OLD was uploaded by hand: the store doesn't know it)
+assert sp["bytes"] == sum(g["bytes"] for g in sp["games"]) and sp["bytes"] >= len(FILES["client/web/index.html"]) + len(FILES["client/windows/Game.exe"])
+fr = ok(requests.post(B + "/api/games/admin/space/free", headers=H(A)))
+assert "parts.full" in fr["games"] and fr["freed"] == sp["bytes"], fr
+assert not os.path.exists(os.path.join(sys.argv[2], "games", "parts.full", "1.0.0", "files", "client"))
+assert os.path.exists(os.path.join(sys.argv[2], "games", "parts.full", "1.0.0", "files", "data", "levels.json")), "what it runs stays"
+assert os.path.exists(os.path.join(sys.argv[2], "games", OLD, "1.0.0", "files", "client", "web", "index.html"))
+pf = ok(requests.post(B + "/api/games/play/parts.full", headers=H(W)))
+assert pf.get("from") == "store" and requests.get(S + pf["url"]).content == FILES["client/web/index.html"], pf
+assert ok(requests.get(B + "/api/games/admin/space", headers=H(A)))["bytes"] == 0
+
+print("games from the store: Add keeps only the server part; members add games with nothing to run, admins the rest; Just for me goes to your own account; a lobby shows who is still downloading, they are Ready only after, the host starts without them; Free up space removes player files old installs left (store games only), and they play from the store; players get store links for their build (web, Windows) at this Llamble's version; old installs still play from here")
 print("STORE PARTS OK")

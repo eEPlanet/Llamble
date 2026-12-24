@@ -122,6 +122,8 @@ export type LobbyAddon = {
 };
 export type LobbyMember = {
   user: string; name: string; slot: number | null; spectator: boolean; ready: boolean; bot?: boolean; level?: number; away: boolean; waiting: boolean;
+  /** still downloading the game onto their device: nobody can be Ready until it's done */
+  download?: { done: number; total: number } | null;
   /** games with teams */
   team?: number | null; role?: string | null;
   /** "Just watch" */
@@ -892,8 +894,21 @@ export function setStartFullscreen(on: boolean) {
   localStorage.setItem("llamble.games.fullscreen", on ? "1" : "0");
 }
 
+/** The lobby I'm in sees my download (about once a second), and that it finished. */
+let lastLobbyDl = 0;
+function lobbyDownload(pkgId: string, done?: number, total?: number) {
+  const l = useGames.getState().lobby;
+  if (!l || l.package !== pkgId) return;
+  const now = Date.now();
+  if (done !== undefined && now - lastLobbyDl < 1000) return;
+  lastLobbyDl = done === undefined ? 0 : now;
+  api("/api/games/call", { body: { package: pkgId, msg: done === undefined ? { op: "download" } : { op: "download", done, total } } }).catch(() => {});
+}
+
 nativeGame()?.on((v) => {
   // the game page's download (and a start's download, the same files)
+  if (v.type === "progress" && v.package && useGames.getState().downloads?.[v.package]) lobbyDownload(v.package, v.done ?? 0, v.total ?? 0);
+  if ((v.type === "downloaded" || v.type === "download-failed") && v.package) lobbyDownload(v.package);
   if (v.type === "progress" && v.package) {
     const d = useGames.getState().downloads ?? {};
     if (d[v.package] || !useGames.getState().frame?.native) useGames.setState({ downloads: { ...d, [v.package]: { done: v.done ?? 0, total: v.total ?? 0 } } });

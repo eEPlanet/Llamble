@@ -105,7 +105,7 @@ with sync_playwright() as p:
     # Home → Games → Get games → Add
     pg.locator(".sidebar .channel", has_text="Games").click()
     pg.get_by_role("button", name="Get games").click()
-    pg.locator(".game-row", has_text="Test Games").get_by_role("button", name="Add").click()
+    pg.locator(".game-row", has_text="Test Games").get_by_role("button", name="For everyone here").click()
     pg.locator(".game-row", has_text="Test Games").get_by_text("Here").wait_for(timeout=8000)
     pg.get_by_role("button", name="On this Llamble").click()
     # the library tile: Open goes to the game's page (pick a lobby, or start one); New lobby

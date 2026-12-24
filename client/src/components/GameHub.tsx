@@ -801,7 +801,16 @@ function LobbySpace({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
   const tOn = t?.state === "running";
   const humans = lobby.members.filter((m) => !m.bot || m.slot !== null);
   const waitingList = humans.filter((m) => m.slot === null).sort((a, b) => (a.queue ?? 999) - (b.queue ?? 999));
-  const notReady = lobby.members.some((m) => m.slot !== null && !m.bot && !m.ready && m.user !== lobby.host);
+  // someone still downloading doesn't hold the host up: Start goes without them (they watch,
+  // then take a free seat); everyone else still has to be ready
+  const notReady = lobby.members.some((m) => m.slot !== null && !m.bot && !m.ready && !m.download && m.user !== lobby.host);
+  // joined without the game on this computer: it downloads here, from the store (Bran, Dec 24)
+  const dstate = deviceState(p);
+  const myDl = useGames((s) => s.downloads?.[p.id]);
+  const fetching = !!myDl && !myDl.error;
+  useEffect(() => {
+    if ((dstate === "none" || dstate === "old") && !myDl) downloadGame(p);
+  }, [lobby.id, dstate]);
   const filled = lobby.members.filter((m) => m.slot !== null).length;
   const canStart = host && !playing && !tOn && filled >= (info?.slots?.min ?? 2) && !notReady;
   const inQueue = !!me?.queue;
@@ -915,8 +924,13 @@ function LobbySpace({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
                   {lobby.state === "ended" ? "Play again" : "Start"}
                 </button>
               ) : !host && me && me.slot !== null && !tOn ? (
-                <button className="btn primary" onClick={() => send({ op: "ready", on: !me.ready })}>
-                  {me.ready ? "Not ready" : "Ready"}
+                <button
+                  className="btn primary"
+                  disabled={fetching || dstate === "none" || dstate === "old"}
+                  title={fetching ? "You can be ready once the game has downloaded" : ""}
+                  onClick={() => send({ op: "ready", on: !me.ready })}
+                >
+                  {fetching ? `Downloading… ${myDl!.total ? Math.round((myDl!.done / myDl!.total) * 100) : 0}%` : me.ready ? "Not ready" : "Ready"}
                 </button>
               ) : null}
               {!playing && inFrame && (
@@ -1046,6 +1060,12 @@ function LobbySpace({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
 /** The seats: who plays, the open ones, and for the host "+ Computer" when the game has
  *  computer players (Bran Dec 20: Llamble's own lobby page had no way to add them, so Start
  *  with just you was a one-player game). On a phone this sits on the Lobby tab. */
+/** " · ready", " · not ready", or " · downloading 46%" (the game coming onto their device). */
+function readyText(m: LobbyMember): string {
+  if (m.download) return ` · downloading ${m.download.total ? Math.round((m.download.done / m.download.total) * 100) : 0}%`;
+  return m.ready ? " · ready" : " · not ready";
+}
+
 function LobbySeats({ lobby, info, send, host }: { lobby: Lobby; info?: GameInfo; send: (m: Record<string, any>) => void; host: boolean }) {
   const max = lobby.slots_max ?? info?.slots?.max ?? 2;
   const names = info?.slots?.names ?? [];
@@ -1077,7 +1097,7 @@ function LobbySeats({ lobby, info, send, host }: { lobby: Lobby; info?: GameInfo
                   {m.bot ? "Computer" : m.name}
                   {m.user === lobby.you ? " (you)" : ""}
                   {m.user === lobby.host ? " · host" : ""}
-                  {!m.bot && !playing && m.user !== lobby.host ? (m.ready ? " · ready" : " · not ready") : ""}
+                  {!m.bot && !playing && m.user !== lobby.host ? readyText(m) : ""}
                   {m.away ? " · away" : ""}
                 </span>
               ) : (
@@ -1825,7 +1845,7 @@ function TeamBoxes({ lobby, send, host, playing, levels }: { lobby: Lobby; send:
                         {m.name}
                         {m.user === lobby.you ? " (you)" : ""}
                         {m.user === lobby.host ? " · host" : ""}
-                        {!m.bot && !playing && m.user !== lobby.host ? (m.ready ? " · ready" : " · not ready") : ""}
+                        {!m.bot && !playing && m.user !== lobby.host ? readyText(m) : ""}
                         {m.away ? " · away" : ""}
                       </span>
                     ) : (
@@ -3110,6 +3130,53 @@ export function PlayGameButton({ channelId }: { channelId: string }) {
 
 // ---------------------------------------------------------------- staff settings
 
+/** Player files older installs left on this Llamble (Bran, Dec 24: a Llamble keeps only what it
+ *  runs; players get their build from the store). Nothing is removed until a manager presses it. */
+function FreeUpSpace() {
+  const [r, setR] = useState<{ bytes: number; games: { id: string; name: string; bytes: number }[] } | null>(null);
+  const [sure, setSure] = useState(false);
+  const load = () => api("/api/games/admin/space").then(setR).catch(() => setR(null));
+  useEffect(() => {
+    load();
+  }, []);
+  if (!r || !r.bytes) return null;
+  const free = async () => {
+    try {
+      const x = await api("/api/games/admin/space/free", { method: "POST" });
+      toast(`Freed ${sizeText(x.freed)}`);
+      setSure(false);
+      load();
+    } catch (e: any) {
+      toast(e?.message || "Couldn't free the space", "error");
+    }
+  };
+  return (
+    <div className="perm-row">
+      <div className="grow">
+        <div className="bold">Free up space</div>
+        <div className="muted small">
+          Older installs keep players' game files here ({sizeText(r.bytes)}: {r.games.map((g) => g.name).join(", ")}). Players now download their games from the Llamble Store, so this
+          Llamble only needs each game's server or referee. The games keep working.
+        </div>
+      </div>
+      {sure ? (
+        <span className="row gap">
+          <button className="btn small danger" onClick={free}>
+            Remove {sizeText(r.bytes)}
+          </button>
+          <button className="btn small secondary" onClick={() => setSure(false)}>
+            Cancel
+          </button>
+        </span>
+      ) : (
+        <button className="btn small" onClick={() => setSure(true)}>
+          Free up space
+        </button>
+      )}
+    </div>
+  );
+}
+
 /** Settings → Games on this Llamble: turning games on means linking this Llamble to your Llamble account. */
 export function GamesAdmin() {
   const [a, setA] = useState<any>(null);
@@ -3192,6 +3259,7 @@ export function GamesAdmin() {
             )}
           </div>
           {canToggle && <TRow on={a.enabled} onChange={(on) => put({ enabled: on })} label="Games" />}
+          <FreeUpSpace />
           {canToggle && <TRow on={a.autojoin} onChange={(on) => put({ autojoin: on })} label="When a seat frees up, the next person in line joins automatically" />}
           {canToggle && (
             <div className="perm-row lobby-reach-admin">
@@ -3689,11 +3757,23 @@ export function GetGames() {
               {i.tagline ? ` · ${i.tagline}` : ""}
             </div>
           </div>
+          {/* Bran, Dec 24: "Just for me" (your own copy: your devices only, nothing added here)
+              or "For everyone here". An admin's OK only when a server or referee would go on
+              this Llamble: anyone may add a free game with nothing to run. */}
+          {i.just_for_me && !r.kid && (
+            <button
+              className="btn secondary"
+              title="Your own copy: it plays on your devices from the Llamble Store. Nothing is added to this Llamble."
+              onClick={() => getJustForMe(i.slug, !!r.linked)}
+            >
+              Just for me
+            </button>
+          )}
           {i.installed ? (
-            <span className="muted small">Here</span>
-          ) : r.manager && i.free ? (
-            <button className="btn" onClick={() => installFromStore(i.slug).then(load)}>
-              Add
+            <span className="muted small">Here for everyone</span>
+          ) : i.free && (r.manager || (i.just_for_me && !r.kid)) ? (
+            <button className="btn" title="Everyone on this Llamble can play it. Only the game's description is kept here; players download it from the Llamble Store." onClick={() => installFromStore(i.slug).then(load)}>
+              For everyone here
             </button>
           ) : (
             <>
@@ -3711,6 +3791,27 @@ export function GetGames() {
       ))}
     </div>
   );
+}
+
+/** "Just for me": the game goes into your own Llamble account (free ones; a paid one opens its
+ *  store page), then its page opens here. Nothing is added to this Llamble. */
+async function getJustForMe(slug: string, linked: boolean) {
+  if (!linked) {
+    toast("Link your Llamble account first, so the game can be yours");
+    openModal({ kind: "userSettings", tab: "llamble" });
+    return;
+  }
+  try {
+    const r = await api("/api/games/store/mine", { body: { slug } });
+    if (r.buy) {
+      window.open(r.buy, "_blank", "noopener");
+      return;
+    }
+    await loadOwnGames();
+    await playOwnSlug(slug, undefined, "page");
+  } catch (e: any) {
+    toast(e?.message || "The game couldn't be added to your account", "error");
+  }
 }
 
 /** Your games here: the ones from your linked Llamble account (and older license files): lend a

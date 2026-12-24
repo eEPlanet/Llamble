@@ -278,6 +278,9 @@ struct Member {
     listen_team: Option<usize>,
     /// the extra voice channel they're in (game lobbies: "+ New voice channel"), if any
     channel: Option<String>,
+    /// still downloading the game onto their device (done, total bytes): everyone sees it, and
+    /// they can't be Ready until it's done (Bran, Dec 24). The host may start without them.
+    download: Option<(u64, u64)>,
 }
 
 impl Member {
@@ -880,6 +883,7 @@ impl Lobby {
             .map(|m| {
                 let mut o = json!({
                     "user": m.user, "name": m.name, "slot": m.slot, "spectator": m.spectator, "ready": m.ready,
+                    "download": m.download.map(|(d, t)| json!({ "done": d, "total": t })),
                     "away": m.offline_since.is_some(), "waiting": m.waiting, "sitting_out": m.sit_out,
                     "queue": self.queue.iter().position(|u| *u == m.user).map(|i| i + 1),
                     "moved": m.moved, "listen_team": m.listen_team, "channel": m.channel,
@@ -2104,7 +2108,7 @@ async fn add_member(state: &Shared, g: &mut Games, l_id: &str, uid: &str, specta
     let slot = if in_tournament { None } else { slot };
     l.members.push(Member {
         user: uid.to_string(), name, slot, spectator, ready: false, bot: None, seat, waiting,
-        offline_since: None, joined: now_ms(), watch: json!("public"), kick_votes: HashSet::new(), sit_out: in_tournament && !spectator, moved: false, listen_team: None, channel: None,
+        offline_since: None, joined: now_ms(), watch: json!("public"), kick_votes: HashSet::new(), sit_out: in_tournament && !spectator, moved: false, listen_team: None, channel: None, download: None,
     });
     g.by_user.insert(uid.to_string(), l_id.to_string());
     if waiting {
@@ -2673,6 +2677,19 @@ async fn start_game_inner(state: &Shared, l: &mut Lobby, m: &Value, cont: bool) 
         l.series = if l.tournament_on() { None } else { game_of(&m, &l.game).and_then(Series::from_manifest) };
     }
 
+    // someone still downloading the game: the host may start without them (Bran, Dec 24); they
+    // watch, and take a free seat once the game is on their device
+    let fetching = l.members.iter().filter(|x| x.slot.is_some() && x.download.is_some() && x.user != l.host).count();
+    if fetching > 0 && l.players().saturating_sub(fetching) < slots_min(&m, &l.game) {
+        return Err(err("downloading", "Waiting for players to finish downloading the game"));
+    }
+    if fetching > 0 {
+        for x in l.members.iter_mut().filter(|x| x.slot.is_some() && x.download.is_some() && x.user != l.host) {
+            x.slot = None;
+            x.spectator = true;
+            x.ready = false;
+        }
+    }
     if l.players() < slots_min(&m, &l.game) {
         return Err(err("not_enough", "Fill every slot first"));
     }
@@ -3709,7 +3726,7 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
             let hidden = hidden && seat.starts_with("personal");
             let l = Lobby {
                 id: id.clone(), package: package.to_string(), version: version.clone(), game: game.clone(), host: uid.to_string(), join, hidden, settings, options,
-                members: vec![Member { user: uid.to_string(), name: name.clone(), slot: Some(0), spectator: false, ready: true, bot: None, seat: Some(seat), waiting: false, offline_since: None, joined: now_ms(), watch: json!("public"), kick_votes: HashSet::new(), sit_out: false, moved: move_voice, listen_team: None, channel: None }],
+                members: vec![Member { user: uid.to_string(), name: name.clone(), slot: Some(0), spectator: false, ready: true, bot: None, seat: Some(seat), waiting: false, offline_since: None, joined: now_ms(), watch: json!("public"), kick_votes: HashSet::new(), sit_out: false, moved: move_voice, listen_team: None, channel: None, download: None }],
                 invited: HashSet::new(), state: "open".into(), table: None, session_n: 0, v: 0, origin, room_sig: String::new(), delayed: vec![], to_act: vec![], bot_due: None,
                 status: Value::Null, queue: vec![], rotation: "hold".into(), tournament: None, round: vec![], match_due: None,
                 rt: rtc, held, speech_lobby, speech_pre: None, highlights: vec![], seated: HashSet::new(),
@@ -3845,8 +3862,30 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
                 return Ok(());
             }
             let l = g.lobbies.get_mut(&id).unwrap();
+            let on = msg["on"].as_bool().unwrap_or(true);
+            if on && l.member(uid).is_some_and(|x| x.download.is_some()) {
+                return Err(err("downloading", "You can be ready once the game has downloaded"));
+            }
             if let Some(x) = l.member_mut(uid) {
-                x.ready = msg["on"].as_bool().unwrap_or(true);
+                x.ready = on;
+            }
+            push_lobby(state, l).await;
+        }
+        "download" => {
+            // their device is fetching the game from the store: {done, total}; no done = finished
+            let l = g.lobbies.get_mut(&id).unwrap();
+            let now = match (msg["done"].as_u64(), msg["total"].as_u64()) {
+                (Some(d), Some(t)) if t > 0 => Some((d.min(t), t)),
+                _ => None,
+            };
+            if let Some(x) = l.member_mut(uid) {
+                if x.download == now {
+                    return Ok(());
+                }
+                if now.is_some() {
+                    x.ready = false;
+                }
+                x.download = now;
             }
             push_lobby(state, l).await;
         }
@@ -4389,7 +4428,7 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
             let lname = names.get((lv - 1).max(0) as usize).and_then(|n| n.as_str()).unwrap_or("Computer").to_string();
             l.members.push(Member {
                 user: format!("bot{s}"), name: format!("Computer · {lname}"), slot: Some(s), spectator: false, ready: true, bot: Some(lv), seat: None,
-                waiting: false, offline_since: None, joined: now_ms(), watch: Value::Null, kick_votes: HashSet::new(), sit_out: false, moved: false, listen_team: None, channel: None,
+                waiting: false, offline_since: None, joined: now_ms(), watch: Value::Null, kick_votes: HashSet::new(), sit_out: false, moved: false, listen_team: None, channel: None, download: None,
             });
             push_lobby(state, l).await;
         }

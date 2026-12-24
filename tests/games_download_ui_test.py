@@ -111,6 +111,19 @@ with sync_playwright() as pw:
     poll(pg, "window.__rm.length === 1", "not uninstalled")
     assert pg.evaluate("window.__rm") == [PID]
     pg.locator("text=No games on this computer yet").wait_for()
+    # Get games: "Just for me" (your own copy) beside "For everyone here"
+    fake_store.products["little-solo"] = {"title": "Little Solo", "package": "studio.little-solo", "version": "1.0.0", "free": True, "min_seats": 1, "seats": 1,
+                                          "just_for_me": True, "server_part": True, "bytes": fake_store.signed_package({**M, "id": "studio.little-solo", "name": "Little Solo"}, FILES)}
+    pg.locator(".settings-close").first.click(); pg.wait_for_timeout(500)
+    pg.locator(".guild-logo").first.click(); pg.wait_for_timeout(500)
+    pg.eval_on_selector(".sidebar .channel:has-text('Games')", "e => e.click()")
+    pg.get_by_role("button", name="Get games").click()
+    row = pg.locator(".game-row", has_text="Little Solo")
+    row.wait_for()
+    assert row.get_by_role("button", name="Just for me").count() == 1 and row.get_by_role("button", name="For everyone here").count() == 1
+    assert "Here for everyone" in pg.locator(".game-row", has_text="Marble Run").inner_text()
+    pg.wait_for_timeout(300)
+    pg.screenshot(path=os.path.join(OUT, "download-6-get-games.png"))
     assert not errs, errs
     b.close()
 print("download: the game page shows Download with its size until the game is here (lobby buttons wait, no lobby made), progress from the store, then Launch game; Installed games lists it, Uninstall asks first")

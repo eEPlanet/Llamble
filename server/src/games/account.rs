@@ -90,7 +90,7 @@ pub fn member_id(state: &Shared, uid: &str) -> String {
     hex::encode(&mac.finalize().into_bytes()[..16])
 }
 
-async fn member_token(state: &Shared, uid: &str) -> Option<String> {
+pub(crate) async fn member_token(state: &Shared, uid: &str) -> Option<String> {
     sqlx::query_scalar("SELECT token FROM game_member_links WHERE user_id = ?").bind(uid).fetch_optional(&state.db).await.ok().flatten()
 }
 

@@ -381,7 +381,8 @@ pub async fn browse(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Js
             i
         })
         .collect();
-    Ok(Json(json!({ "items": items, "manager": manager(&state, &auth), "store_url": store_url() })))
+    let linked = super::account::member_token(&state, &auth.id).await.is_some();
+    Ok(Json(json!({ "items": items, "manager": manager(&state, &auth), "kid": auth.is_kid, "linked": linked, "store_url": store_url() })))
 }
 
 #[derive(Deserialize)]
@@ -393,8 +394,12 @@ pub struct InstallReq {
 /// and it's installed.
 pub async fn install(State(state): State<Shared>, auth: AuthUser, Json(r): Json<InstallReq>) -> ApiResult<Json<Value>> {
     require_enabled(&state)?;
-    if !manager(&state, &auth) {
-        return Err(AppError::forbidden_msg("Ask an admin to add this game"));
+    // Bran, Dec 24: an admin's OK is needed only when a server or referee goes on this Llamble.
+    // Anyone (not a kid account) may add a free game with nothing to run here for everyone:
+    // checked below on what the store sends (no files for this Llamble at all).
+    let is_manager = manager(&state, &auth);
+    if !is_manager && auth.is_kid {
+        return Err(AppError::forbidden_msg("Ask a parent or an admin to add this game"));
     }
     let t = token(&state).await?;
     let c = http();
@@ -411,6 +416,9 @@ pub async fn install(State(state): State<Shared>, auth: AuthUser, Json(r): Json<
         return Err(AppError::bad("The store didn't send the game"));
     }
     let bytes = pkg.bytes().await.map_err(|_| AppError::bad("The download didn't finish"))?;
+    if !is_manager && !nothing_to_run(&bytes) {
+        return Err(AppError::forbidden_msg("This game runs a server or referee on this Llamble, so an admin adds it. Suggest it to them."));
+    }
     let info = super::install_bytes(&state, &auth.id, &bytes).await?;
     // an instance license only comes with a beta it's in without anyone here owning the game;
     // free games need none, and paid ones are licensed to the people here who own them
@@ -423,6 +431,109 @@ pub async fn install(State(state): State<Shared>, auth: AuthUser, Json(r): Json<
     }
     let _ = sqlx::query("DELETE FROM game_suggestions WHERE slug = ?").bind(&r.slug).execute(&state.db).await;
     Ok(Json(info))
+}
+
+/// The part of a game the store sent this Llamble has no files at all: no server, no referee,
+/// no data (only the signed manifest). The manifest must agree: no game server named.
+fn nothing_to_run(bytes: &[u8]) -> bool {
+    use std::io::Read;
+    let Ok(mut z) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) else { return false };
+    if (0..z.len()).any(|i| z.by_index(i).map(|e| e.name().starts_with("files/") && !e.is_dir()).unwrap_or(true)) {
+        return false;
+    }
+    let mut buf = vec![];
+    let Ok(mut f) = z.by_name("llamble-game.json") else { return false };
+    if f.read_to_end(&mut buf).is_err() {
+        return false;
+    }
+    let Ok(m) = serde_json::from_slice::<Value>(&buf) else { return false };
+    let none = |v: &Value| v.is_null() || v.as_str() == Some("none") || v["type"].as_str() == Some("none");
+    m["kind"].as_str().is_none_or(|k| k == "game") && m.get("for").is_none() && none(&m["server"]) && m["games"].as_array().is_some_and(|g| g.iter().all(|g| g["server"].is_null() || g["server"].as_str() == Some("none")))
+}
+
+/// Player files older installs left on this Llamble (Bran, Dec 24: a Llamble keeps only what it
+/// runs). Only games the store knows (they play from the store now), never add-ons, apps, space
+/// types or a game with add-ons here (their files load beside the game's from this Llamble).
+async fn leftovers(state: &Shared) -> Vec<(String, String, String, std::path::PathBuf, u64)> {
+    let rows: Vec<(String, String, String)> = sqlx::query_as("SELECT id, version, manifest FROM game_packages").fetch_all(&state.db).await.unwrap_or_default();
+    let known: Vec<String> = sqlx::query_scalar("SELECT package FROM game_store_info").fetch_all(&state.db).await.unwrap_or_default();
+    let manifests: Vec<Value> = rows.iter().filter_map(|(_, _, m)| serde_json::from_str(m).ok()).collect();
+    let mut out = vec![];
+    for (id, version, m) in &rows {
+        let Ok(m) = serde_json::from_str::<Value>(m) else { continue };
+        if m["kind"].as_str().is_some_and(|k| k != "game") || m.get("for").is_some() || crate::spaces::is_space(&m) || !known.contains(id) {
+            continue;
+        }
+        if manifests.iter().any(|x| x["for"].as_str() == Some(id.as_str())) {
+            continue;
+        }
+        let dir = super::package_dir(state, id, version).join("files").join("client");
+        let bytes = dir_size(&dir);
+        if bytes > 0 {
+            out.push((id.clone(), version.clone(), m["name"].as_str().unwrap_or(id).to_string(), dir, bytes));
+        }
+    }
+    out
+}
+
+fn dir_size(d: &std::path::Path) -> u64 {
+    let Ok(rd) = std::fs::read_dir(d) else { return 0 };
+    rd.flatten().map(|e| match e.file_type() {
+        Ok(t) if t.is_dir() => dir_size(&e.path()),
+        Ok(t) if t.is_file() => e.metadata().map(|m| m.len()).unwrap_or(0),
+        _ => 0,
+    }).sum()
+}
+
+/// (managers) How much space player files from older installs take here.
+pub async fn space(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json<Value>> {
+    if !manager(&state, &auth) {
+        return Err(AppError::forbidden());
+    }
+    let l = leftovers(&state).await;
+    let total: u64 = l.iter().map(|x| x.4).sum();
+    Ok(Json(json!({ "bytes": total, "games": l.iter().map(|(id, v, name, _, b)| json!({ "id": id, "version": v, "name": name, "bytes": b })).collect::<Vec<_>>() })))
+}
+
+/// (managers) Free up space: removes those player files. The games keep working: players get
+/// their build from the store, like any game added since Dec 24.
+pub async fn space_free(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json<Value>> {
+    if !manager(&state, &auth) {
+        return Err(AppError::forbidden());
+    }
+    let mut freed = 0u64;
+    let mut games = vec![];
+    for (id, _, _, dir, bytes) in leftovers(&state).await {
+        if tokio::fs::remove_dir_all(&dir).await.is_ok() {
+            freed += bytes;
+            games.push(id);
+        }
+    }
+    tracing::info!("{} freed {} bytes of player files ({})", auth.id, freed, games.join(", "));
+    Ok(Json(json!({ "freed": freed, "games": games })))
+}
+
+#[derive(Deserialize)]
+pub struct MineReq {
+    pub slug: String,
+}
+
+/// "Just for me" in Get games (Bran, Dec 24): the game goes into your own Llamble account as your
+/// copy (free one-player games; a paid one opens its store page), and it plays from the store on
+/// your device. Nothing is added to this Llamble.
+pub async fn mine(State(state): State<Shared>, auth: AuthUser, Json(r): Json<MineReq>) -> ApiResult<Json<Value>> {
+    require_enabled(&state)?;
+    let Some(t) = super::account::member_token(&state, &auth.id).await else { return Err(AppError::bad("Link your Llamble account first (My Settings → Llamble account)")) };
+    let res = http().post(format!("{}/api/member/get", store_url())).bearer_auth(&t).json(&json!({ "slug": r.slug })).send().await.map_err(|_| AppError::bad("Couldn't reach the Llamble Store"))?;
+    let status = res.status();
+    let v: Value = res.json().await.unwrap_or(Value::Null);
+    if status.as_u16() == 402 {
+        return Ok(Json(json!({ "buy": v["url"] })));
+    }
+    if !status.is_success() {
+        return Err(AppError::bad(v["error"].as_str().unwrap_or("The store didn't add it to your account").to_string()));
+    }
+    Ok(Json(json!({ "slug": r.slug, "owned": true })))
 }
 
 #[derive(Deserialize)]
