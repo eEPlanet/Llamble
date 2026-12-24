@@ -25,6 +25,9 @@ def until(pred, what, timeout=8):
 assert ok(requests.get(B + "/api/info"))["play"] is True
 s = ok(requests.post(B + "/api/setup", json={"username": "boss", "password": "master-pass1", "server_name": "Llamble Play"}))
 A = s["token"]
+fake_store.start(8188)
+link = ok(requests.post(B + "/api/games/admin/link", headers=H(A), json={"server": B}))["url"]
+assert "Linked" in requests.get(requests.get(link, allow_redirects=False).headers["location"]).text
 
 # ---- sign-up: closed by default (testers need an invite from staff); open: no invite.
 # Always 18+, filtered names, 4 a day from one address here.
@@ -41,12 +44,33 @@ assert "18" in ok(reg("wren"), 400)["error"]
 assert "isn't allowed" in ok(reg("n4z1_boy", adult=True), 400)["error"]
 assert "isn't allowed" in ok(reg("wren", adult=True, display_name="add me on d1sc0rd"), 400)["error"]
 assert "isn't allowed" in ok(reg("LlambleStaff", adult=True), 400)["error"]
+me = lambda t: ok(requests.get(B + "/api/users/@me", headers=H(t)))
+# ---- sign in with a Llamble (store) account: a new player, then the same one again
+def store_signin(email, **kw):
+    fake_store.next_account["email"] = email
+    r = ok(requests.post(B + "/api/play/signin/start", json={"server": B, **kw}))
+    page = requests.get(r["url"])  # the store sends the browser back to /api/play/signin/done
+    return page.text
+ok(requests.post(B + "/api/play/signin/start", json={"server": B}), 400)  # 18+
+html = store_signin("sam@example.com", adult=True)
+assert "llamble.token" in html, html[:300]
+tok = html.split('"llamble.token", "')[1].split('"')[0]
+sam = me(tok)
+assert sam["display_name"].startswith("Player ") and "sam" not in sam["username"], sam
+assert "sam@example.com" not in json.dumps(sam)
+again = store_signin("sam@example.com", adult=True).split('"llamble.token", "')[1].split('"')[0]
+assert me(again)["id"] == sam["id"], "the same account the next time"
+assert "password" in ok(requests.post(B + "/api/auth/login", json={"username": sam["username"], "password": "!"}), 401)["error"]
+# closed sign-ups: a new account needs an invite, someone who signed in before doesn't
+ok(requests.put(B + "/api/play/settings", headers=H(A), json={"signups_open": False}))
+assert "invite only" in store_signin("tia@example.com", adult=True)
+store_signin("sam@example.com", adult=True)
+ok(requests.put(B + "/api/play/settings", headers=H(A), json={"signups_open": True}))
+print("sign in with a Llamble account: 18+, a new player with a plain name (no email shown), the same account next time, invite only while closed")
 W = ok(reg("wren", adult=True, display_name="Wren"))["token"]
 X = ok(reg("xena", adult=True))["token"]
-Y = ok(reg("yuri", adult=True))["token"]
-ok(reg("one_too_many", adult=True), 429)  # tester + 3
-me = lambda t: ok(requests.get(B + "/api/users/@me", headers=H(t)))
-w_id, x_id, y_id, z_id = me(W)["id"], me(X)["id"], me(Y)["id"], me(T)["id"]
+ok(reg("one_too_many", adult=True), 429)  # tester, sam (through the store), wren, xena
+w_id, x_id, z_id = me(W)["id"], me(X)["id"], me(T)["id"]
 assert not me(W).get("is_admin")
 print("sign-up: closed by default (staff invite), then open with no invite; 18+ only, names filtered, 4 accounts a day from one address")
 
@@ -79,9 +103,6 @@ ok(requests.put(f"{B}/api/blocks/{z_id}", headers=H(W))); ok(requests.delete(f"{
 print("closed for players: servers, DMs, parties, files, profile text, AI, discover, family, game admin; friends and block open")
 
 # ---- a game: lobbies and quick match work, lobby chat doesn't
-fake_store.start(8188)
-link = ok(requests.post(B + "/api/games/admin/link", headers=H(A), json={"server": B}))["url"]
-assert "Linked" in requests.get(requests.get(link, allow_redirects=False).headers["location"]).text
 PK = "play.test"
 ttt = {"id": "ttt", "name": "Tic-tac-toe", "slots": {"min": 2, "max": 2}, "kids_ok": True, "server": "referee", "options": []}
 m = {"id": PK, "name": "Play Games", "studio": "Test", "publisher": "Test", "version": "1.0.0", "protocol": 1, "games": [ttt],

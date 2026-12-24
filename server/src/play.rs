@@ -56,6 +56,11 @@ CREATE TABLE IF NOT EXISTS play_bans (
     by_id TEXT NOT NULL,
     at INTEGER NOT NULL
 );
+-- accounts made by signing in with a Llamble (store) account: the store's member ID for it
+CREATE TABLE IF NOT EXISTS play_store_members (
+    member TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS play_ip_bans (
     ip_hash TEXT PRIMARY KEY,
     until INTEGER NOT NULL
@@ -266,6 +271,146 @@ pub async fn bans(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json
     .fetch_all(&state.db)
     .await?;
     Ok(Json(json!({ "bans": rows.into_iter().map(|(id, username, reason, at, name)| json!({ "user_id": id, "username": username, "display_name": name, "reason": reason, "at": at })).collect::<Vec<_>>() })))
+}
+
+// ---------------------------------------------------------------- sign in with a Llamble account
+
+/// state nonce -> (the new account's ID if one gets made, the invite, when)
+static PENDING: once_cell::sync::Lazy<dashmap::DashMap<String, (String, String, i64)>> = once_cell::sync::Lazy::new(Default::default);
+
+#[derive(Deserialize)]
+pub struct SigninReq {
+    /// this site's address as the browser reaches it
+    pub server: String,
+    #[serde(default)]
+    pub adult: bool,
+    /// needed for a new account while sign-ups are closed
+    #[serde(default)]
+    pub invite: String,
+}
+
+/// "Sign in with your Llamble account" (POST /api/play/signin/start): where to send the browser.
+/// The store signs them in (or they make an account there), they confirm, and the store sends
+/// them back to /api/play/signin/done. Someone who signed in before gets the same account here.
+pub async fn signin_start(State(state): State<Shared>, Json(r): Json<SigninReq>) -> ApiResult<Json<Value>> {
+    use crate::games::store;
+    if !on() {
+        return Err(AppError::not_found());
+    }
+    if !r.adult {
+        return Err(AppError::bad("Llamble Play is for people 18 and over"));
+    }
+    if store::linked(&state).await.is_none() {
+        return Err(AppError::bad("Signing in with a Llamble account isn't set up here yet"));
+    }
+    let server = r.server.trim().trim_end_matches('/');
+    if !(server.starts_with("https://") || server.starts_with("http://")) || server.len() > 200 {
+        return Err(AppError::bad("bad server address"));
+    }
+    let invite: String = r.invite.trim().chars().take(64).collect();
+    let nonce = crate::error::random_token(18);
+    let uid = crate::error::new_id();
+    let now = now_ms();
+    PENDING.retain(|_, (_, _, t)| now - *t < 30 * 60 * 1000);
+    PENDING.insert(nonce.clone(), (uid.clone(), invite, now));
+    let me = crate::identity::get(&state).await;
+    let member = crate::games::account::member_id(&state, &uid);
+    let ret = format!("{server}/api/play/signin/done");
+    let sig = me.sign(&format!("llamble-play-signin\n{}\n{member}\n{ret}\n{nonce}", me.id));
+    let enc = store::percent_encode;
+    Ok(Json(json!({
+        "url": format!("{}/link/signin?id={}&member={}&sig={}&return={}&state={}", store::store_url(), enc(&me.id), enc(&member), enc(&sig), enc(&ret), enc(&nonce))
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct SigninDone {
+    pub code: String,
+    pub state: String,
+}
+
+/// The store sends the browser back with a one-time code: find (or make) their account here,
+/// sign them in, and open the app.
+pub async fn signin_done(State(state): State<Shared>, crate::state::ClientIp(ip): crate::state::ClientIp, axum::extract::Query(q): axum::extract::Query<SigninDone>) -> axum::response::Html<String> {
+    use crate::games::store::{self, done_page};
+    let Some((_, (new_uid, invite, at))) = PENDING.remove(&q.state) else {
+        return done_page("That didn't work", "This sign-in link is old or was already used. Start again.");
+    };
+    if now_ms() - at > 30 * 60 * 1000 {
+        return done_page("That took too long", "Start again.");
+    }
+    let Ok(t) = store::token(&state).await else { return done_page("That didn't work", "Signing in with a Llamble account isn't set up here right now.") };
+    let r = store::http().post(format!("{}/api/member/exchange", store::store_url())).bearer_auth(t).json(&json!({ "code": q.code })).send().await;
+    let Ok(r) = r else { return done_page("Couldn't reach the store", "Try again in a moment.") };
+    let Ok(v) = r.json::<Value>().await else { return done_page("That didn't work", "Try again.") };
+    let (Some(token), Some(member)) = (v["token"].as_str(), v["member"].as_str()) else {
+        return done_page("That didn't work", v["error"].as_str().unwrap_or("The store refused the sign-in. Try again."));
+    };
+    let known: Option<String> = sqlx::query_scalar("SELECT user_id FROM play_store_members WHERE member = ?").bind(member).fetch_optional(&state.db).await.ok().flatten();
+    let uid = match known {
+        Some(uid) => uid,
+        None => {
+            // a new player: the member ID must be the one made for this sign-in
+            if member != crate::games::account::member_id(&state, &new_uid) {
+                return done_page("That didn't work", "Start again from the sign-in page.");
+            }
+            if let Err(e) = new_store_player(&state, &new_uid, &invite, &ip).await {
+                return done_page("Can't make an account", &e.1);
+            }
+            let _ = sqlx::query("INSERT OR REPLACE INTO play_store_members (member, user_id) VALUES (?, ?)").bind(member).bind(&new_uid).execute(&state.db).await;
+            new_uid
+        }
+    };
+    if banned(&state, &uid).await {
+        return done_page("Banned", "This account is banned from Llamble Play.");
+    }
+    // their games come with them (the same link a member makes in My Settings); the store's
+    // account name stays with the store, nobody here sees it
+    let _ = sqlx::query("INSERT OR REPLACE INTO game_member_links (user_id, token, account, linked_at) VALUES (?, ?, '', ?)").bind(&uid).bind(token).bind(now_ms()).execute(&state.db).await;
+    let _ = crate::games::account::sync(&state, &uid).await;
+    let Ok(session) = crate::api::auth::create_session(&state, &uid, "Llamble Play (signed in with a Llamble account)").await else {
+        return done_page("That didn't work", "Try again.");
+    };
+    // into the app: the web app reads its sign-in from local storage
+    axum::response::Html(format!(
+        r#"<!doctype html><meta charset=utf-8><title>Signing in…</title><body style="font:17px system-ui;background:#192233;color:#eef1f7">Signing in…<script>localStorage.setItem("llamble.server", location.origin);localStorage.setItem("llamble.token", {tok});location.replace("/");</script>"#,
+        tok = serde_json::to_string(&session).unwrap_or_default()
+    ))
+}
+
+/// A player account made by signing in with a Llamble account: no password here (they sign in
+/// through the store), a plain player name they can change, the same sign-up rules as everyone.
+async fn new_store_player(state: &Shared, uid: &str, invite: &str, ip: &str) -> Result<(), AppError> {
+    let invited = !invite.is_empty() && crate::api::auth::check_invite(state, invite).await.is_ok();
+    if !state.s().play_signups_open && !invited {
+        return Err(AppError::forbidden_msg("Llamble Play is invite only while we test it. Ask for an invite, then sign in again with it."));
+    }
+    signup_check(state, ip).await?;
+    let mut username = String::new();
+    for _ in 0..20 {
+        let n = format!("player{:06}", rand::random::<u32>() % 1_000_000);
+        let taken: Option<i64> = sqlx::query_scalar("SELECT 1 FROM users WHERE username = ?").bind(&n).fetch_optional(&state.db).await?;
+        if taken.is_none() {
+            username = n;
+            break;
+        }
+    }
+    if username.is_empty() {
+        return Err(AppError::bad("Try again"));
+    }
+    let display = format!("Player {}", &username[6..]);
+    sqlx::query("INSERT INTO users (id, username, display_name, password_hash, is_admin, created_at) VALUES (?,?,?,'!',0,?)")
+        .bind(uid)
+        .bind(&username)
+        .bind(&display)
+        .bind(now_ms())
+        .execute(&state.db)
+        .await?;
+    signed_up(state, uid, ip).await;
+    if invited {
+        let _ = crate::api::auth::consume_invite(state, invite).await;
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]

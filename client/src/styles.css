@@ -2438,3 +2438,5 @@ label.perm-row select { width: auto; min-width: 180px; margin-top: 0; flex: 0 0 
 .lobby-slot .profile-safety { display: flex; gap: 2px; margin-left: 4px; }
 .play-list { padding-left: 20px; line-height: 1.6; }
 .check-row { display: flex; align-items: center; gap: 8px; flex-direction: row; }
+.play-store-signin { margin-top: 8px; }
+.play-or { text-align: center; margin: 6px 0; }

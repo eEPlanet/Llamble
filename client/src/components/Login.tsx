@@ -105,6 +105,19 @@ export function Login({ onDone }: { onDone: (token: string) => void }) {
     }
   };
 
+  // Llamble Play: sign in (or make an account) with a Llamble account on the store
+  const storeSignin = async () => {
+    setError("");
+    if (!adult) return setError("Tick \"I am 18 or over\" first");
+    const srv = normalizeServer(server);
+    try {
+      const r = await api("/api/play/signin/start", { server: srv, token: null, body: { server: srv, adult, invite } });
+      location.href = r.url;
+    } catch (err: any) {
+      setError(err.message);
+    }
+  };
+
   if (forgot) {
     return (
       <div className="login-bg">
@@ -133,7 +146,20 @@ export function Login({ onDone }: { onDone: (token: string) => void }) {
               ? "Sign in to your Llamble server."
               : "You'll need an invite from the server owner."}
         </p>
-        <label>
+        {play.on && !window.llambleNative && (
+          <>
+            {mode === "login" && (
+              <label className="check-row">
+                <input type="checkbox" checked={adult} onChange={(e) => setAdult(e.target.checked)} /> I am 18 or over
+              </label>
+            )}
+            <button type="button" className="btn wide play-store-signin" onClick={storeSignin}>
+              Sign in with your Llamble account
+            </button>
+            <div className="muted small play-or">or use a name and password just for Llamble Play</div>
+          </>
+        )}
+        <label hidden={play.on && !window.llambleNative} style={play.on && !window.llambleNative ? { display: "none" } : undefined}>
           Server address
           <input value={server} onChange={(e) => setServer(e.target.value)} placeholder="chat.example.com or 192.168.1.20:8080" autoFocus={!server} />
         </label>

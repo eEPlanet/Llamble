@@ -235,6 +235,30 @@ class H(BaseHTTPRequestHandler):
             self.send_response(303)
             self.send_header("Location", g("return") + "?" + urlencode({"code": code, "state": g("state")}))
             self.end_headers(); return
+        if u.path == "/link/signin":
+            # signing in to Llamble Play with a store account: like /link/member, but an account
+            # that's already a member there gets that member link again (same member ID)
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+            g = lambda k: q.get(k, [""])[0]
+            if not linked["on"] or g("id") != seen_link.get("id"):
+                return self.reply({"error": "That Llamble isn't linked"}, 400)
+            try:
+                Ed25519PublicKey.from_public_bytes(base64.b64decode(seen_link["key"])).verify(
+                    base64.b64decode(g("sig")), f"llamble-play-signin\n{g('id')}\n{g('member')}\n{g('return')}\n{g('state')}".encode())
+            except Exception:
+                return self.reply({"error": "bad signature"}, 400)
+            acct = next_account["email"]
+            member = next((m["member"] for m in members.values() if m["account"] == acct), g("member"))
+            for t, m in list(members.items()):
+                if m["member"] == member:
+                    del members[t]
+            tok = "member-" + hashlib.sha256((acct + member + g("state")).encode()).hexdigest()[:24]
+            members[tok] = {"member": member, "account": acct}
+            code = "mcode-" + tok[-12:]
+            codes[code] = tok
+            self.send_response(303)
+            self.send_header("Location", g("return") + "?" + urlencode({"code": code, "state": g("state")}))
+            self.end_headers(); return
         if u.path == "/api/member/own":
             m = members.get((self.headers.get("Authorization") or "")[7:])
             if not m or not linked["on"]: return self.reply({"error": "not linked"}, 401)

@@ -79,7 +79,11 @@ with sync_playwright() as p:
     assert r.get("ok"), r
     pg.wait_for_timeout(2000)
     if pg.locator(".lobby-space").count() == 0:
-        pg.get_by_role("button", name="Open").first.click(); pg.wait_for_timeout(2000)
+        pg.get_by_role("button", name="Open", exact=True).first.click()
+    try:
+        pg.locator(".lobby-space").wait_for(timeout=8000)
+    except Exception:
+        pg.screenshot(path=f"{OUT}/play-fail.png"); raise
     assert pg.locator(".lobby-space").count() == 1, "in the lobby"
     assert pg.locator(".lobby-chat").count() == 0, "no lobby chat on Llamble Play"
     seat = pg.locator(".lobby-slot", has_text="Xena")
