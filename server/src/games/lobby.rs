@@ -3878,16 +3878,49 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
                 (Some(d), Some(t)) if t > 0 => Some((d.min(t), t)),
                 _ => None,
             };
+            let playing = l.state == "playing";
+            let mut freed = false;
+            let mut wants_seat = false;
             if let Some(x) = l.member_mut(uid) {
                 if x.download == now {
                     return Ok(());
                 }
+                let was = x.download.is_some();
                 if now.is_some() {
                     x.ready = false;
+                    // a seat is taken only once the game is on their device (Bran, Dec 24): a
+                    // shared seat they hold goes back for others meanwhile (their own copy, a
+                    // free game, or one they play in now keeps it)
+                    let shared = x.seat.as_deref().is_some_and(|s| s != "free" && !s.starts_with("own:") && !s.starts_with("personal:"));
+                    if shared && !(playing && x.slot.is_some()) {
+                        x.seat = None;
+                        freed = true;
+                    }
+                } else if was && x.seat.is_none() && !x.spectator {
+                    wants_seat = true;
                 }
                 x.download = now;
             }
             push_lobby(state, l).await;
+            if freed {
+                offer_seats(state, &mut g, package).await;
+            }
+            if wants_seat {
+                // done downloading: now a seat, or the line for one
+                match acquire(state, &mut g, package, &m, uid, Some(&id)).await {
+                    Some(seat) => seat_waiter(state, &mut g, package, uid, &seat).await,
+                    None => {
+                        if let Some(x) = g.lobbies.get_mut(&id).and_then(|l| l.member_mut(uid)) {
+                            x.waiting = true;
+                            x.slot = None;
+                        }
+                        if let Some(l) = g.lobbies.get_mut(&id) {
+                            push_lobby(state, l).await;
+                        }
+                        enqueue(state, &mut g, package, uid, Some(id.clone()));
+                    }
+                }
+            }
         }
         "pick_slot" => {
             let max = slots_max(&m, &g.lobbies[&id].game);

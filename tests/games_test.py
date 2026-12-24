@@ -754,6 +754,18 @@ ex.wait(lambda m: m["op"] == "seat" and m["state"] == "held", "seat handed over"
 lob = ex.wait(lambda m: m["op"] == "lobby" and any(x["user"] == XID and not x["waiting"] for x in m["lobby"]["members"]), "xena seated")["lobby"]
 assert lob["host"] == YID or lob["host"] == XID
 assert next(m for m in lob["members"] if m["user"] == XID)["slot"] == 0
+# a seat is taken only once the game is on your device (Bran, Dec 24): while xena's app
+# downloads it, her shared seat goes back; done, she takes one again
+open_seats = lambda: next(p for p in ok(requests.get(B + "/api/games", headers=H(W)))["packages"] if p["id"] == PP)["seats"]["open"]
+assert open_seats() == 0
+assert call(X, {"op": "download", "done": 10, "total": 100}, PP)["ok"]
+assert open_seats() == 1, "the seat waits for someone ready to play"
+assert call(X, {"op": "ready", "on": True}, PP)["code"] == "downloading"
+ex.clear()
+assert call(X, {"op": "download"}, PP)["ok"]
+ex.wait(lambda m: m["op"] == "seat" and m["state"] == "held", "seat after the download")
+assert open_seats() == 0
+lob = ex.wait(lambda m: m["op"] == "lobby" and any(x["user"] == XID and not x["waiting"] and x["slot"] is not None for x in m["lobby"]["members"]), "xena seated again")["lobby"]
 # spectators hold no seat: xena watches, and wren can get a seat again
 call(X, {"op": "spectate", "on": True}, PP)
 ew.clear()
