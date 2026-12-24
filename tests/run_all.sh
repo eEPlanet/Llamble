@@ -20,7 +20,7 @@ run() { # name, extra env..., -- test args...
   local P=$!
   for _ in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:8099/api/info && break; sleep 0.25; done
   local INV=$(cat $D/ADMIN_INVITE.txt 2>/dev/null)
-  local args=(); for a in "$@"; do args+=("${a//@INV@/$INV}"); done
+  local args=(); for a in "$@"; do a="${a//@INV@/$INV}"; args+=("${a//@DATA@/$D}"); done
   if timeout 240 python3 "${args[@]}" >$D/out 2>&1; then echo "PASS $name"; else echo "FAIL $name (see $D)"; tail -5 $D/out; FAIL=1; fi
   kill $P 2>/dev/null; wait $P 2>/dev/null
 }
@@ -69,6 +69,7 @@ run games_native LLAMBLE_STORE_URL=http://127.0.0.1:8188 -- games_native_test.py
 run games_voice "${LK[@]}" LIVEKIT_INTERNAL_URL=http://127.0.0.1:8087 LLAMBLE_GAME_VOICE_MS=300 LLAMBLE_STORE_URL=http://127.0.0.1:8188 -- games_voice_test.py http://127.0.0.1:8099
 run voice_kick "${LK[@]}" LIVEKIT_INTERNAL_URL=http://127.0.0.1:8087 -- voice_kick_test.py http://127.0.0.1:8099
 run games_solo LLAMBLE_STORE_URL=http://127.0.0.1:8188 -- games_solo_test.py http://127.0.0.1:8099
+run games_store_parts LLAMBLE_STORE_URL=http://127.0.0.1:8188 -- games_store_parts_test.py http://127.0.0.1:8099 @DATA@
 run games_hosted LLAMBLE_GAME_HOST_PLATFORMS=linux-x64 LLAMBLE_GAME_TEST_NETWORK=1 LLAMBLE_GAME_GRACE_MS=3000 LLAMBLE_GAME_FORFEIT_MS=1500 LLAMBLE_STORE_URL=http://127.0.0.1:8188 -- games_hosted_test.py http://127.0.0.1:8099
 run games_idle "${LK[@]}" LIVEKIT_INTERNAL_URL=http://127.0.0.1:8087 LLAMBLE_LOBBY_IDLE_MS=1500 LLAMBLE_LOBBY_STILL_MS=1500 LLAMBLE_STORE_URL=http://127.0.0.1:8188 -- games_idle_test.py http://127.0.0.1:8099
 run games_lobby "${LK[@]}" LIVEKIT_INTERNAL_URL=http://127.0.0.1:8087 LLAMBLE_GAME_VOICE_MS=300 LLAMBLE_GAME_ROUND_PAUSE_MS=300 LLAMBLE_GAME_WARM_MS=1500 LLAMBLE_GAME_IDLE_S=1 LLAMBLE_STORE_URL=http://127.0.0.1:8188 -- games_lobby_test.py http://127.0.0.1:8099

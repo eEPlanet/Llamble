@@ -307,7 +307,7 @@ async fn install_update(state: &Shared, pkg: &str, slug: &str, channel: &str, bu
     let t = store::token(state).await.map_err(|_| "Link this Llamble to your Llamble account first".to_string())?;
     let r = store::http()
         .get(format!("{}/api/instance/package/{}", store::store_url(), slug))
-        .query(&[("channel", channel)])
+        .query(&[("channel", channel), ("parts", "server")])
         .bearer_auth(&t)
         .send()
         .await

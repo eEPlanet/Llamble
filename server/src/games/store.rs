@@ -19,6 +19,26 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 /// The store's address (LLAMBLE_STORE_URL changes it, for tests and staging).
+/// A player's download link for one build of a game this Llamble has, from the store (the
+/// Llamble signs in as itself; no player is named). Same shape as play_url's answer, plus
+/// `server`: the address the url and base are on.
+pub async fn player_link(state: &Shared, package: &str, version: &str, platform: &str) -> ApiResult<Value> {
+    let t = token(state).await?;
+    let r = http()
+        .post(format!("{}/api/instance/play", store_url()))
+        .bearer_auth(&t)
+        .json(&json!({ "package": package, "version": version, "platform": platform }))
+        .send()
+        .await
+        .map_err(|_| AppError::bad("Couldn't reach the Llamble Store for the game's files"))?;
+    let ok = r.status().is_success();
+    let v: Value = r.json().await.unwrap_or(Value::Null);
+    if !ok {
+        return Err(AppError::bad(v["error"].as_str().unwrap_or("The Llamble Store didn't send the game's files")));
+    }
+    Ok(json!({ "url": v["url"], "base": v["base"], "server": store_url(), "entry": v["entry"], "version": v["version"], "platform": v["platform"], "size": v["size"], "from": "store" }))
+}
+
 pub fn store_url() -> String {
     std::env::var("LLAMBLE_STORE_URL").unwrap_or_else(|_| "https://store.llamble.com".into()).trim_end_matches('/').to_string()
 }
@@ -384,7 +404,9 @@ pub async fn install(State(state): State<Shared>, auth: AuthUser, Json(r): Json<
     if !status.is_success() {
         return Err(AppError::bad(got["error"].as_str().unwrap_or("The store didn't add the game").to_string()));
     }
-    let pkg = c.get(format!("{}/api/instance/package/{}", store_url(), r.slug)).bearer_auth(&t).send().await.map_err(|_| AppError::bad("Couldn't download the game"))?;
+    // only what this Llamble runs (Bran, Dec 24): the signed manifest and any server or referee;
+    // players get their own build from the store (play_url)
+    let pkg = c.get(format!("{}/api/instance/package/{}?parts=server", store_url(), r.slug)).bearer_auth(&t).send().await.map_err(|_| AppError::bad("Couldn't download the game"))?;
     if !pkg.status().is_success() {
         return Err(AppError::bad("The store didn't send the game"));
     }

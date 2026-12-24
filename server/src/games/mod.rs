@@ -388,12 +388,19 @@ async fn open_package(state: &Shared, bytes: &[u8]) -> Result<(Value, String, BT
     }
     let listing = m["files"].as_object().ok_or("the manifest lists no files")?;
     for (name, info) in listing {
-        let data = files.get(name).ok_or(format!("missing file {name}"))?;
+        // a Llamble gets only its part of a game (the store leaves out client/): players
+        // download their build from the store, checked against the same signed manifest
+        let Some(data) = files.get(name) else {
+            if name.starts_with("client/") && m["kind"].as_str() != Some("app") && !crate::spaces::is_space(&m) && !licenses::is_addon(&m) {
+                continue;
+            }
+            return Err(format!("missing file {name}"));
+        };
         if sha_hex(data) != info["sha256"].as_str().unwrap_or("") {
             return Err(format!("file {name} was changed"));
         }
     }
-    if listing.len() != files.len() {
+    if files.keys().any(|k| !listing.contains_key(k)) {
         return Err("the package has files that aren't in its manifest".into());
     }
     let publisher = m["publisher"].as_str().unwrap_or("").to_string();
@@ -667,12 +674,20 @@ pub async fn play_url(State(state): State<Shared>, auth: AuthUser, Path(id): Pat
     let Some((entry, _)) = client_build(&m, &platform) else {
         return Err(AppError::bad(if platform == "web" { "This game has no web version" } else { "This game has no build for this computer" }));
     };
+    let build = build_tag(&state, &id).await;
+    // Bran, Dec 24: games come from the store, not from a Llamble. A Llamble added since then
+    // keeps only the server part, so the player's build is a store link this Llamble vouches for
+    // (no seat: a seat is the license to play, checked when they join).
+    if !package_dir(&state, &id, &version).join("files").join(&entry).exists() {
+        let mut v = store::player_link(&state, &id, &version, &platform).await?;
+        v["build"] = json!(build);
+        return Ok(Json(v));
+    }
     if platform != "web" && !package_dir(&state, &id, &version).join("llamble-game.sig").exists() {
         // installed before Llamble kept the signed manifest: add it again from the store
         return Err(AppError::bad("This game has no build for this computer"));
     }
     let token = play_token(&state, &auth.id, &id, &version, &platform);
-    let build = build_tag(&state, &id).await;
     Ok(Json(json!({ "url": format!("/games/play/{token}/{entry}"), "base": format!("/games/play/{token}/"), "entry": entry, "version": version, "platform": platform, "build": build })))
 }
 

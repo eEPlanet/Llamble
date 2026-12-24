@@ -926,7 +926,8 @@ async function openNative(p: GamePackage, game: string, ctx: Record<string, any>
     src ??
     (async () => {
       const r = await api(`/api/games/play/${encodeURIComponent(p.id)}?platform=${encodeURIComponent(nat.platform)}`, { method: "POST" });
-      return { server: session.server || location.origin, base: r.base, version: r.version };
+      // a game added since Dec 24 comes from the store (r.server); older installs from this Llamble
+      return { server: r.server || session.server || location.origin, base: r.base, version: r.version };
     });
   const failed = (error: string) => {
     console.error(`[native game] ${p.id} (${nat.platform}): ${error}`);
@@ -1079,7 +1080,7 @@ export async function openGame(packageId: string, game: string, lobby?: string, 
     // the apps (Windows, Android) load Llamble from their own files: the game comes from the server
     // b= (the install's build tag): a new build is never taken from a cache, in a browser, the
     // desktop app or the Android app's web view
-    const url = `${session.server}${r.url}?llamble=${encodeURIComponent(JSON.stringify(ctx))}${r.build ? "&b=" + encodeURIComponent(r.build) : ""}`;
+    const url = `${r.server || session.server}${r.url}?llamble=${encodeURIComponent(JSON.stringify(ctx))}${r.build ? "&b=" + encodeURIComponent(r.build) : ""}`;
     useGames.setState({ frame: { package: packageId, game, url, shown: true, inline } });
     // "Start games full screen" (desktop app): web builds too, the whole window
     if (!inline && desk() && startFullscreen()) setGameFullscreen(true);

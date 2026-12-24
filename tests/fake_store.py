@@ -37,6 +37,18 @@ if(m.op==='start'&&got.filter(function(x){return x.op==='start'}).length===1){wi
 window.__ctx=new URLSearchParams(location.search).get('llamble');parent.postMessage(JSON.stringify({op:'hello'}),'*');
 </script><body>own copy</body>""" 
 updates_on = {"on": False}
+inst_play_calls = []  # the bodies of each /api/instance/play (a Llamble vouching for a player)
+
+
+def server_part(data):
+    """The part of a package a Llamble keeps (store instances.rs ?parts=server): everything but
+    files/client/."""
+    zin = zipfile.ZipFile(io.BytesIO(data)); out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as z:
+        for n in zin.namelist():
+            if not n.startswith("files/client/"):
+                z.writestr(n, zin.read(n))
+    return out.getvalue()
 
 
 def client_builds(client, listing):
@@ -226,6 +238,20 @@ class H(BaseHTTPRequestHandler):
             m = members.get((self.headers.get("Authorization") or "")[7:])
             if not m or not linked["on"]: return self.reply({"error": "not linked"}, 401)
             return self.reply({"items": own_games.get(m["account"], [])})
+        if u.path.startswith("/own/inst-"):
+            # a player's build, on a link their Llamble vouched for: straight from the package
+            parts = u.path.split("/", 3)
+            slug, plat = parts[2][len("inst-"):].rsplit("~", 1)
+            p = products.get(slug)
+            if not p or len(parts) < 4: return self.reply({}, 404)
+            z = zipfile.ZipFile(io.BytesIO(p["bytes"])); path = parts[3]
+            m = json.loads(z.read("llamble-game.json"))
+            d = m["client_builds"][plat]["dir"]
+            name = path if (plat != "web" and path in ("llamble-game.json", "llamble-game.sig")) else ("files/" + path if path.startswith(d) else None)
+            if not name or name not in z.namelist(): return self.reply({}, 404)
+            b = z.read(name)
+            self.send_response(200); self.send_header("Content-Length", str(len(b))); self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Content-Type", "text/html; charset=utf-8" if path.endswith(".html") else "application/octet-stream"); self.end_headers(); self.wfile.write(b); return
         if u.path.startswith("/own/"):
             parts = u.path.split("/")
             if len(parts) < 4 or not parts[2].startswith("tkt-"): return self.reply({"error": "gone"}, 410)
@@ -290,6 +316,8 @@ class H(BaseHTTPRequestHandler):
         if u.path.startswith("/api/instance/package/"):
             p = products.get(u.path.rsplit("/", 1)[1])
             if not self.authed(): return self.reply({"error": "no"}, 401)
+            if p and p.get("server_part") and q.get("parts") == ["server"]:
+                return self.reply(None, 200, server_part(p["bytes"]))
             return self.reply(None, 200, p["bytes"]) if p else self.reply({}, 404)
         self.reply({}, 404)
 
@@ -369,6 +397,21 @@ class H(BaseHTTPRequestHandler):
             tok = codes.pop(body.get("code"), None)
             if not tok or tok not in members: return self.reply({"error": "That code is used up or too old"}, 404)
             return self.reply({"token": tok, "member": members[tok]["member"], "account": members[tok]["account"]})
+        if u.path == "/api/instance/play":
+            if not self.authed(): return self.reply({"error": "no"}, 401)
+            inst_play_calls.append(dict(body))
+            slug = next((sl for sl, p in products.items() if p["package"] == body.get("package")), None)
+            if not slug: return self.reply({"error": "No such game"}, 404)
+            p = products[slug]
+            if body.get("version") and body["version"] != p["version"]:
+                return self.reply({"error": "That version of the game is no longer on the store: update it on this Llamble"}, 409)
+            m = json.loads(zipfile.ZipFile(io.BytesIO(p["bytes"])).read("llamble-game.json"))
+            plat = body.get("platform") or "web"
+            b = m.get("client_builds", {}).get(plat)
+            if not b: return self.reply({"error": "This game has no build for this computer"}, 404)
+            base = f"/own/inst-{slug}~{plat}/"
+            size = sum(v["size"] for n, v in m["files"].items() if n.startswith(b["dir"]))
+            return self.reply({"url": base + b["entry"], "base": base, "entry": b["entry"], "platform": plat, "version": p["version"], "package": p["package"], "size": size})
         if u.path == "/api/instance/get":
             p = products.get(body.get("slug"))
             if not p: return self.reply({"error": "No such game"}, 404)
