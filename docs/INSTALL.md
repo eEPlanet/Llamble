@@ -147,10 +147,12 @@ It works, but the Docker-in-LXC setup is fragile and Llamble can't help much whe
    - the **admin account** (the owner; setup locks once it exists),
    - a **first server name** (optional),
    - an **AI model** (optional; pick one later in Settings → AI Model).
-3. Invite people from inside the app. Accounts are invite-only.
+   For safety, setup stays open for 10 minutes after the server starts. If the page says setup closed, restart Llamble (`sudo docker compose restart`, or Restart on Unraid's Docker page or in TrueNAS Apps) and open the page again.
+3. Invite people from inside the app (the server's menu → **Invite People**). Accounts are invite-only.
 4. For people outside your home: **Settings → Remote Access**. It walks you through either forwarding ports on your router (with a free DuckDNS name if you have no domain) or using your own relay on a small VPS so your home address stays hidden.
+5. Games are off on a new server. To turn them on: **Settings → Games on this Llamble → Link to your Llamble account** (a free account at the Llamble Store; the store checks and signs every game). Then add games from **Home → Games → Get games**.
 
-Apps: Windows (`Llamble-Setup.exe`) and Android (`Llamble.apk`) are on the [latest release](https://github.com/eEPlanet/Llamble/releases/latest). Any browser works too.
+Apps: Windows (`Llamble-Setup.exe`) and Android (`Llamble.apk`) are on the [latest release](https://github.com/eEPlanet/Llamble/releases/latest). Any browser works too, with one catch: browsers only allow the microphone and camera on a secure (`https://`) address. So at home over `http://THE-MACHINE-IP:8090`, chat works in a browser but **voice and video need the Windows or Android app**, or the `https://` address once Remote Access is on.
 
 ## Updates
 

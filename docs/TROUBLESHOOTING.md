@@ -52,3 +52,8 @@ Since Llamble (version after Dec 6, 2026), apps wait a random few seconds before
 
 ### "http" and "not secure" when opening the NAS by its address
 Expected. The secure address only works through your Llamble's domain name once its certificate exists.
+
+### Voice and video won't start in a browser at home
+**What you see:** "Voice and video need a secure (https://) connection in a browser" when joining a voice space, with Llamble open at `http://NAS_IP:8090`.
+
+Browsers only let a page use the microphone and camera on a secure (https://) address, so chat works over `http://` but calls don't. Use the Windows or Android app (they're fine over `http://` at home), or turn on **Settings → Remote Access** and open the `https://` address it gives you in the browser.
