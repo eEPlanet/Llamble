@@ -644,6 +644,13 @@ function fromGame(msg: any) {
     } catch {}
     return;
   }
+  if (msg.op === "exit") {
+    // the game's own way out ("Exit to Llamble", the SDK's exit_game()): like Close on the
+    // panel, the game closes and Llamble shows again; the lobby and the seat stay (a game that
+    // also leaves sends leave first)
+    closeGame();
+    return;
+  }
   if (msg.op === "invite") {
     // Llamble's own invite picker: games never see friend lists
     useGames.setState({ inviting: true });

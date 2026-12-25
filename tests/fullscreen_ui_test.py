@@ -1,7 +1,7 @@
 # Full-screen games and the way back to Llamble (browser): the middle of the game bar's Lobby
 # takes the click; "Full screen" really goes full screen, says how to get back, and hides the bar; the top edge shows a "Llamble" tab that opens the Llamble panel (back
 # to the game, Llamble, the lobby, leave full screen, mute/deafen, close the game); Esc closes the
-# panel. The desktop app's side (the window's own full screen, the Shift+F1 key) is in
+# panel; the game's own "Exit to Llamble" (op exit) closes it and keeps the lobby. The desktop app's side (the window's own full screen, the Shift+F1 key) is in
 # client/electron (hotkeys.test.cjs) and was checked by hand in Electron.
 import hashlib, io, json, os, sys, time, zipfile, requests
 from websocket import create_connection
@@ -166,4 +166,15 @@ with sync_playwright() as p:
     pg.get_by_role("button", name="Back to the game").first.wait_for()
     fr.wait_for_function("window.got.filter(m => m.op === 'fullscreen').pop().on === false", timeout=6000, polling=200)
     pg.screenshot(path="/tmp/shots/fs-5-back-at-lobby.png")
+    # the game's own way out (Exit to Llamble, the SDK's exit_game()): from full screen, the game
+    # closes, full screen ends, and the lobby (and the seat) stay
+    pg.get_by_role("button", name="Back to the game").first.click()
+    until(pg, "!document.querySelector('.game-frame').classList.contains('hidden')")
+    bar.get_by_role("button", name="Full screen").click()
+    until(pg, "!!document.fullscreenElement", 5000)
+    fr.evaluate("send({op: 'exit'})")
+    until(pg, "!document.querySelector('.game-frame iframe')", 6000)
+    until(pg, "!document.fullscreenElement", 5000)
+    pg.get_by_role("button", name="Open the game's own menu").wait_for(timeout=6000)
+    pg.screenshot(path="/tmp/shots/fs-6-exit-to-llamble.png")
     print("fullscreen ui ok")
