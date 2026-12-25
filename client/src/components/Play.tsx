@@ -1,11 +1,12 @@
 // Llamble Play: the app a player sees on a Llamble started with LLAMBLE_PLAY=1. Games, lobbies
 // with voice, quick match and friends (invites only). No servers, messages, files or pictures:
 // the server closes those too (server/src/play.rs), this just doesn't offer them.
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "../api";
 import { useStore } from "../store";
 import { toast } from "../ui";
-import { isGameHub } from "../gamehub";
+import { isGameHub, loadGames, openGameHub } from "../gamehub";
+import { atPlay, homeLlamble, leavePlay, takePlayOpen } from "../playlink";
 import type { Friend } from "../types";
 import { logout } from "../App";
 import { CallScreens } from "./Calls";
@@ -28,12 +29,23 @@ export function PlayShell() {
     // out of a game's page, back to the list
     if (hub) useStore.setState({ selectedGuild: "@home" });
   };
+  // moved here from your own Llamble by picking a game: straight to its page
+  useEffect(() => {
+    if (!ready) return;
+    const id = takePlayOpen();
+    if (id) loadGames().then(() => openGameHub(id));
+  }, [ready]);
   if (!ready) {
     return (
       <div className="loading-screen">
         <div className="titlebar-drag" />
         <div className="spinner" />
         <div className="muted">{conn === "closed" ? "Reconnecting…" : "Connecting…"}</div>
+        {atPlay() && (
+          <button className="btn secondary small" onClick={() => leavePlay()}>
+            {homeLlamble() ? "Back to your Llamble" : "Join a Llamble instead"}
+          </button>
+        )}
       </div>
     );
   }
@@ -41,6 +53,11 @@ export function PlayShell() {
     <div className="shell play-shell">
       <div className="titlebar">
         <span className="titlebar-name">Llamble Play</span>
+        {atPlay() && (
+          <button className="titlebar-home" onClick={() => leavePlay()}>
+            {homeLlamble() ? "Back to your Llamble" : "Join a Llamble"}
+          </button>
+        )}
         {conn !== "open" && <span className="conn-warn">Reconnecting…</span>}
       </div>
       <nav className="play-nav" role="tablist">

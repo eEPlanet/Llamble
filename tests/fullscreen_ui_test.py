@@ -70,7 +70,7 @@ with sync_playwright() as p:
     pg = p.chromium.launch().new_context(viewport={"width": 1280, "height": 860}).new_page()
     pg.goto(B + "/"); pg.evaluate(f"localStorage.setItem('llamble.token', '{M}')"); pg.goto(B + "/"); pg.wait_for_timeout(2000)
     # off: no Games on Home
-    assert pg.locator(".sidebar .channel", has_text="Games").count() == 0
+    assert pg.locator(".sidebar .channel", has_text="Play").count() == 0
     # the admin turns games on: Settings → Games on this Llamble → Link to your Llamble account
     pg.locator("button[title='User Settings']").first.click()
     pg.get_by_text("Games on this Llamble", exact=True).click()
@@ -95,13 +95,13 @@ with sync_playwright() as p:
     assert pg.get_by_text("Add a license file").count() == 0, "license files aren't added by hand"
     pg.keyboard.press("Escape"); pg.wait_for_timeout(500)
     # Home → Games → Get games → Add
-    pg.locator(".sidebar .channel", has_text="Games").click()
+    pg.locator(".sidebar .channel", has_text="Play").click()
     pg.get_by_role("button", name="Get games").click()
     pg.locator(".game-row", has_text="Test Games").get_by_role("button", name="For everyone here").click()
     pg.locator(".game-row", has_text="Test Games").get_by_text("Here").wait_for(timeout=8000)
-    pg.get_by_role("button", name="On this Llamble").click()
+    pg.get_by_role("button", name="Library").click()
     # the library tile: Open goes to the game's page (pick a lobby, or start one); New lobby
-    pg.locator(".sidebar .channel", has_text="Games").click()
+    pg.locator(".sidebar .channel", has_text="Play").click()
     tile = pg.locator(".game-tile", has_text="Tic-tac-toe")
     tile.wait_for()
     assert tile.get_by_role("button", name="Host").count() == 0, "the library launches; it isn't a lobby"

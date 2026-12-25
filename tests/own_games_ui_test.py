@@ -57,7 +57,7 @@ def frame_ops(pg):
 def run(pg, name, first):
     pg.goto(B + "/"); pg.evaluate(f"localStorage.setItem('llamble.token', '{W}')"); pg.goto(B + "/"); pg.wait_for_timeout(1500)
     # (a phone's sidebar is a slide-out: the same row, tapped)
-    pg.eval_on_selector(".sidebar .channel:has-text('Games')", "e => e.click()")
+    pg.eval_on_selector(".sidebar .channel:has-text('Play')", "e => e.click()")
     tile = pg.locator(".game-tile", has_text="Little Cat")
     tile.wait_for()
     # one tile, in the same grid as the games here, with Open like every game
@@ -136,7 +136,7 @@ with sync_playwright() as p:
     pg = ctx.new_page()
     pg.on("pageerror", lambda e: print("PAGEERR", e))
     pg.goto(B + "/"); pg.evaluate(f"localStorage.setItem('llamble.token', '{W}')"); pg.goto(B + "/"); pg.wait_for_timeout(2500)
-    pg.eval_on_selector(".sidebar .channel:has-text('Games')", "e => e.click()")
+    pg.eval_on_selector(".sidebar .channel:has-text('Play')", "e => e.click()")
     pg.locator(".game-tile", has_text="Little Cat").get_by_role("button", name="Open", exact=True).click()
     del fake_store.own_play_calls[:]
     pg.locator(".pick-lobby").get_by_role("button", name="Launch game").click()
@@ -165,7 +165,7 @@ with sync_playwright() as p:
     # someone without it: no "Your games"
     pg = b.new_context(viewport={"width": 1280, "height": 820}).new_page()
     pg.goto(B + "/"); pg.evaluate(f"localStorage.setItem('llamble.token', '{X}')"); pg.goto(B + "/"); pg.wait_for_timeout(1500)
-    pg.locator(".sidebar .channel", has_text="Games").first.click(); pg.wait_for_timeout(1200)
+    pg.locator(".sidebar .channel", has_text="Play").first.click(); pg.wait_for_timeout(1200)
     assert pg.locator(".own-game").count() == 0
     b.close()
 # nothing was installed on this Llamble: others don't see it, and no files are here

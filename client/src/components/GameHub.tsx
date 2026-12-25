@@ -1,6 +1,9 @@
-// Games in the app: Home → Games, each game's hub in the side panel, the lobby space (the
+// Games in the app: Home → Play, each game's hub in the side panel, the lobby space (the
 // same lobby the game shows inside itself), the game frame, Play a game from a call, the
 // invite picker, and the staff settings.
+import { usePlay } from "../play";
+import { checkPlay, goPlay, loadPlayGames, usePlayLink } from "../playlink";
+import { PlayAddress, PlayJoin, useTestTaps } from "./PlayStart";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { create } from "zustand";
@@ -120,7 +123,7 @@ export function joinText(join: JoinRule, origin?: LobbyOrigin | null): string {
   return "Invite only";
 }
 
-/** Where a lobby was started, in words ("" for Home → Games). */
+/** Where a lobby was started, in words ("" for Home → Play). */
 export function originText(o?: LobbyOrigin | null): string {
   if (!o) return "";
   if (o.kind === "voice_room") return `Started in 🔊 ${o.name ?? "a voice room"}`;
@@ -141,147 +144,243 @@ export function spectatorText(s: Record<string, any>, privacy: string, join?: Jo
   return `${p} · ${t}`;
 }
 
-// ---------------------------------------------------------------- Home → Games
+// ---------------------------------------------------------------- Home → Play
 
+/** The Play page: your games in one library. What's on this Llamble, what you own, and (once
+ *  you're signed in there) what's only on Llamble Play. */
 export function GamesPage({ play }: { play?: boolean } = {}) {
   const { enabled, packages, manager, held } = useGames();
-  const [tab, setTab] = useState<"here" | "get" | "mine">("here");
+  const [tab, setTab] = useState<"library" | "get" | "mine">("library");
   /** the game whose leaderboards and achievements are open: package + game */
   const [statsOf, setStatsOf] = useState<string>("");
   const [checking, setChecking] = useState(false);
+  const [find, setFind] = useState("");
   const hasOwn = useOwnCount((s) => s.n > 0);
+  const onPlay = usePlay((p) => p.on);
+  const kid = useStore((s) => !!s.me?.is_kid);
   useEffect(() => {
     // opening the page asks the store about updates (the server limits how often)
     loadGames().then(() => checkGameUpdates());
   }, []);
+  const tap = useTestTaps();
+  const title = <h1 className="library-title" onClick={tap}>🎲 Play</h1>;
+  // Llamble Play is for adults, and it's no use from Llamble Play itself
+  const net = !onPlay && !kid;
   if (!enabled) {
     return (
       <div className="library games-library">
-        <h1 className="library-title">
-          🎲 Games
-        </h1>
+        {title}
         <p className="muted">Games are turned off on this Llamble.</p>
+        {net && <OnlyOnPlay find="" known={[]} />}
       </div>
     );
   }
+  const shown = packages.filter((p) => matches(find, p.store?.title || p.name, p.studio, ...p.games.map((g) => g.name)));
+  const here = shown.filter((p) => !p.own);
+  const own = shown.filter((p) => p.own);
+  const tiles = (list: GamePackage[]) => list.map((p) => <GameTile key={p.id} p={p} statsOf={statsOf} setStatsOf={setStatsOf} />);
   return (
     <div className="library games-library">
-      <h1 className="library-title">
-        🎲 Games
-      </h1>
-      {/* Llamble Play: just the games here (staff add them; nothing to get or own here yet) */}
-      <div className="watch-tabs" style={play ? { display: "none" } : undefined}>
-        {([["here", "On this Llamble"], ["mine", "You own"], ["get", "Get games"]] as const).map(([k, v]) => (
-          <button key={k} className={"watch-tab" + (tab === k ? " on" : "")} onClick={() => setTab(k)}>
-            {v}
-          </button>
-        ))}
-      </div>
-      {tab === "get" && <GetGames />}
-      {tab === "mine" && (
-        <div className="apps-grid own-games">
-          <OwnGames />
-        </div>
-      )}
-      {tab === "mine" && <MyLicenses only="game" />}
-      {tab === "here" && manager && (
-        <div className="row gap center-v game-updates-bar">
-          <span className="muted small grow">Games here check the Llamble Store for updates every hour.</span>
-          <button
-            className="btn small secondary"
-            disabled={checking}
-            onClick={async () => {
-              setChecking(true);
-              await checkGameUpdates(true);
-              setChecking(false);
-            }}
-          >
-            {checking ? "Checking…" : "Check now"}
-          </button>
-        </div>
-      )}
-      {tab === "here" &&
-        (held || []).map((h) => (
-          <div key={h.id} className="game-card game-held">
-            <div className="game-card-head">
-              <Icon name="gamepad" size={26} />
-              <div className="grow">
-                <div className="bold">{h.name}</div>
-                <div className="muted small">
-                  Hidden: the store now rates it {ratingName(h.rating)}, above the highest rating allowed here. An admin can show it anyway.
-                </div>
-              </div>
-              <button className="btn secondary" onClick={() => okGameRating(h.id)}>
-                Show it at {ratingName(h.rating)}
-              </button>
-            </div>
-          </div>
-        ))}
-      {tab === "here" && packages.length === 0 && !hasOwn && <p className="muted">No games are here yet.{manager ? " Look in Get games." : " Ask an admin to add one."}</p>}
-      {tab === "here" && (
-        <div className="apps-grid">
-          {packages.map((p) => (
-            <div key={p.id} className="app-tile game-tile">
-              <button className="tile-art" onClick={() => openGameHub(p.id)} aria-label={`Open ${p.store?.title || p.name}`}>
-                {p.store?.cover ? <img className="tile-cover" src={p.store.cover} alt="" /> : <Icon name="gamepad" size={44} />}
-                {p.playing > 0 && <span className="tile-live">{p.playing} playing</span>}
-              </button>
-              <div>
-                <div className="bold">{p.store?.title || p.name}</div>
-                <div className="muted small">{[p.studio, seatText(p)].filter(Boolean).join(" · ")}</div>
-              </div>
-              {p.store?.tagline && <p className="small">{p.store.tagline}</p>}
-              <ul className="tile-games small">
-                {p.games.map((g) => (
-                  <li key={g.id} className="game-row">
-                    <span className="bold">{g.name}</span>
-                    {g.rating && <span className="game-rating" title="Age rating (rated by the publisher)"> {ratingName(g.rating)}</span>}
-                    {g.blurb && <span className="muted"> {g.blurb}</span>}
-                    {(g as any).hosting?.how === "unavailable" && <div className="muted hosting-unavailable">{(g as any).hosting.text}</div>}
-                    {(g as any).hosting?.how === "player" && <div className="muted">Hosted by a player on the Llamble Windows app</div>}
-                  </li>
-                ))}
-              </ul>
-              {p.update && (
-                <div className={"muted small game-update-note" + (p.update.status === "failed" ? " error" : "")}>
-                  {p.update.status === "available"
-                    ? `Update available: version ${p.update.version}.`
-                    : p.update.status === "queued"
-                      ? `Updating to version ${p.update.version} when the matches on this version end.`
-                      : `The update to version ${p.update.version} didn't install${p.update.error ? `: ${p.update.error}` : ""}.`}
-                </div>
-              )}
-              <div className="row gap wrap tile-actions">
-                <button className="btn primary small" onClick={() => openGameHub(p.id)}>
-                  Open
-                </button>
-                {(p.update?.status === "available" || p.update?.status === "failed") && (
-                  <button className="btn secondary small" onClick={() => updateGame(p.id)} title={`Version ${p.update.version} from the Llamble Store`}>
-                    Update
-                  </button>
-                )}
-                <button className={"btn secondary small" + (statsOf.startsWith(p.id + "/") ? " on" : "")} onClick={() => setStatsOf(statsOf.startsWith(p.id + "/") ? "" : p.id + "/" + (p.games[0]?.id ?? ""))}>
-                  Leaderboards
-                </button>
-              </div>
-              {statsOf.startsWith(p.id + "/") && (
-                <div className="tile-stats">
-                  {p.games.length > 1 && <Seg value={statsOf} onChange={setStatsOf} options={p.games.map((g) => [p.id + "/" + g.id, g.name] as [string, string])} />}
-                  {p.games.filter((g) => statsOf === p.id + "/" + g.id).map((g) => (
-                    <GameStats key={g.id} p={p} g={g} />
-                  ))}
-                </div>
-              )}
-              {p.store?.description && (
-                <details className="small muted">
-                  <summary>About</summary>
-                  <p className="game-description">{p.store.description}</p>
-                </details>
-              )}
-            </div>
+      {title}
+      {/* Llamble Play: just the library (staff add the games) */}
+      {!play && (
+        <div className="watch-tabs">
+          {([["library", "Library"], ["mine", "Licenses and seats"], ["get", "Get games"]] as const).map(([k, v]) => (
+            <button key={k} className={"watch-tab" + (tab === k ? " on" : "")} onClick={() => setTab(k)}>
+              {v}
+            </button>
           ))}
-          <OwnGames />
         </div>
+      )}
+      {tab === "get" && <GetGames />}
+      {tab === "mine" && <MyLicenses only="game" />}
+      {tab === "library" && (
+        <>
+          <input className="play-search" type="search" value={find} onChange={(e) => setFind(e.target.value)} placeholder="Search your games" aria-label="Search your games" />
+          {manager && (
+            <div className="row gap center-v game-updates-bar">
+              <span className="muted small grow">Games here check the Llamble Store for updates every hour.</span>
+              <button
+                className="btn small secondary"
+                disabled={checking}
+                onClick={async () => {
+                  setChecking(true);
+                  await checkGameUpdates(true);
+                  setChecking(false);
+                }}
+              >
+                {checking ? "Checking…" : "Check now"}
+              </button>
+            </div>
+          )}
+          {(held || []).map((h) => (
+              <div key={h.id} className="game-card game-held">
+                <div className="game-card-head">
+                  <Icon name="gamepad" size={26} />
+                  <div className="grow">
+                    <div className="bold">{h.name}</div>
+                    <div className="muted small">
+                      Hidden: the store now rates it {ratingName(h.rating)}, above the highest rating allowed here. An admin can show it anyway.
+                    </div>
+                  </div>
+                  <button className="btn secondary" onClick={() => okGameRating(h.id)}>
+                    Show it at {ratingName(h.rating)}
+                  </button>
+                </div>
+              </div>
+            ))}
+          <section className="play-group" data-group="here">
+            <h2 className="play-h">{onPlay ? "On Llamble Play" : "On this Llamble"}</h2>
+            {here.length > 0 ? (
+              <div className="apps-grid">{tiles(here)}</div>
+            ) : (
+              <p className="muted small">{find ? "Nothing here matches." : `No games are here yet.${manager ? " Look in Get games." : onPlay ? "" : " Ask an admin to add one."}`}</p>
+            )}
+          </section>
+          <section className="play-group" data-group="own" style={!own.length && !hasOwn ? { display: "none" } : undefined}>
+            <h2 className="play-h">You own</h2>
+            <div className="apps-grid">
+              {tiles(own)}
+              <OwnGames find={find} />
+            </div>
+          </section>
+          {net && <OnlyOnPlay find={find} known={packages.map((p) => p.id)} />}
+        </>
+      )}
+    </div>
+  );
+}
+
+const matches = (find: string, ...texts: (string | null | undefined)[]) => {
+  const f = find.trim().toLowerCase();
+  return !f || texts.some((t) => t?.toLowerCase().includes(f));
+};
+
+/** Games on Llamble Play that neither this Llamble nor you have. Opening one moves the app to
+ *  Llamble Play. Shows nothing but a testers' link while Llamble Play isn't there. */
+function OnlyOnPlay({ find, known }: { find: string; known: string[] }) {
+  const { state, token, games } = usePlayLink();
+  const ownGames = useOwnCount((s) => s.packages);
+  const [join, setJoin] = useState(false);
+  useEffect(() => {
+    checkPlay().then(loadPlayGames);
+  }, [token]);
+  if (state === "unknown" || state === "checking") return null;
+  if (state === "down") return <PlayAddress />;
+  const list = (games || []).filter((p) => !p.own && !known.includes(p.id) && !ownGames.includes(p.id));
+  const shown = list.filter((p) => matches(find, p.store?.title || p.name, p.studio, ...p.games.map((g) => g.name)));
+  return (
+    <section className="play-group" data-group="play">
+      <div className="row gap center-v wrap">
+        <h2 className="play-h grow">Only on Llamble Play</h2>
+        {token && (
+          <button className="btn secondary small" onClick={() => goPlay()}>
+            Go to Llamble Play
+          </button>
+        )}
+      </div>
+      {!token ? (
+        <div className="play-invite">
+          <p>Play with people outside this Llamble: games, quick matches and lobbies with voice. It's run by Llamble, and for people 18 and over.</p>
+          {join ? (
+            <PlayJoin onDone={() => setJoin(false)} />
+          ) : (
+            <button className="btn primary" onClick={() => setJoin(true)}>
+              Get started
+            </button>
+          )}
+        </div>
+      ) : shown.length ? (
+        <>
+          <p className="muted small">Opening one of these takes you to Llamble Play. Your Llamble's chats and voice wait here until you come back.</p>
+          <div className="apps-grid">
+            {shown.map((p) => (
+              <div key={p.id} className="app-tile game-tile">
+                <button className="tile-art" onClick={() => goPlay(p.id)} aria-label={`Open ${p.store?.title || p.name} on Llamble Play`}>
+                  {p.store?.cover ? <img className="tile-cover" src={p.store.cover} alt="" /> : <Icon name="gamepad" size={44} />}
+                  {p.playing > 0 && <span className="tile-live">{p.playing} playing</span>}
+                </button>
+                <div>
+                  <div className="bold">{p.store?.title || p.name}</div>
+                  <div className="muted small">{[p.studio, p.free ? "Free" : ""].filter(Boolean).join(" · ")}</div>
+                </div>
+                {p.store?.tagline && <p className="small">{p.store.tagline}</p>}
+                <div className="row gap wrap tile-actions">
+                  <button className="btn primary small" onClick={() => goPlay(p.id)}>
+                    Open on Llamble Play
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </>
+      ) : (
+        <p className="muted small">{games === null ? "Loading…" : find && list.length ? "Nothing here matches." : "Nothing there that you don't already have here."}</p>
+      )}
+      <PlayAddress />
+    </section>
+  );
+}
+
+/** One game in the library. */
+function GameTile({ p, statsOf, setStatsOf }: { p: GamePackage; statsOf: string; setStatsOf: (v: string) => void }) {
+  return (
+    <div className="app-tile game-tile">
+      <button className="tile-art" onClick={() => openGameHub(p.id)} aria-label={`Open ${p.store?.title || p.name}`}>
+        {p.store?.cover ? <img className="tile-cover" src={p.store.cover} alt="" /> : <Icon name="gamepad" size={44} />}
+        {p.playing > 0 && <span className="tile-live">{p.playing} playing</span>}
+      </button>
+      <div>
+        <div className="bold">{p.store?.title || p.name}</div>
+        <div className="muted small">{[p.studio, seatText(p)].filter(Boolean).join(" · ")}</div>
+      </div>
+      {p.store?.tagline && <p className="small">{p.store.tagline}</p>}
+      <ul className="tile-games small">
+        {p.games.map((g) => (
+          <li key={g.id} className="game-row">
+            <span className="bold">{g.name}</span>
+            {g.rating && <span className="game-rating" title="Age rating (rated by the publisher)"> {ratingName(g.rating)}</span>}
+            {g.blurb && <span className="muted"> {g.blurb}</span>}
+            {(g as any).hosting?.how === "unavailable" && <div className="muted hosting-unavailable">{(g as any).hosting.text}</div>}
+            {(g as any).hosting?.how === "player" && <div className="muted">Hosted by a player on the Llamble Windows app</div>}
+          </li>
+        ))}
+      </ul>
+      {p.update && (
+        <div className={"muted small game-update-note" + (p.update.status === "failed" ? " error" : "")}>
+          {p.update.status === "available"
+            ? `Update available: version ${p.update.version}.`
+            : p.update.status === "queued"
+              ? `Updating to version ${p.update.version} when the matches on this version end.`
+              : `The update to version ${p.update.version} didn't install${p.update.error ? `: ${p.update.error}` : ""}.`}
+        </div>
+      )}
+      <div className="row gap wrap tile-actions">
+        <button className="btn primary small" onClick={() => openGameHub(p.id)}>
+          Open
+        </button>
+        {(p.update?.status === "available" || p.update?.status === "failed") && (
+          <button className="btn secondary small" onClick={() => updateGame(p.id)} title={`Version ${p.update.version} from the Llamble Store`}>
+            Update
+          </button>
+        )}
+        <button className={"btn secondary small" + (statsOf.startsWith(p.id + "/") ? " on" : "")} onClick={() => setStatsOf(statsOf.startsWith(p.id + "/") ? "" : p.id + "/" + (p.games[0]?.id ?? ""))}>
+          Leaderboards
+        </button>
+      </div>
+      {statsOf.startsWith(p.id + "/") && (
+        <div className="tile-stats">
+          {p.games.length > 1 && <Seg value={statsOf} onChange={setStatsOf} options={p.games.map((g) => [p.id + "/" + g.id, g.name] as [string, string])} />}
+          {p.games.filter((g) => statsOf === p.id + "/" + g.id).map((g) => (
+            <GameStats key={g.id} p={p} g={g} />
+          ))}
+        </div>
+      )}
+      {p.store?.description && (
+        <details className="small muted">
+          <summary>About</summary>
+          <p className="game-description">{p.store.description}</p>
+        </details>
       )}
     </div>
   );
@@ -289,21 +388,23 @@ export function GamesPage({ play }: { play?: boolean } = {}) {
 
 // ---------------------------------------------------------------- your own copies
 
-const useOwnCount = create<{ n: number }>(() => ({ n: 0 }));
+const useOwnCount = create<{ n: number; packages: string[] }>(() => ({ n: 0, packages: [] }));
 
 /** Your own copies this Llamble doesn't know yet: tiles in the same grid, marked "Your copy".
  *  Open keeps the game's signed description here (never its files) and shows its page, like
  *  any game. Only you see them. */
-function OwnGames() {
+function OwnGames({ find = "" }: { find?: string }) {
   const [items, setItems] = useState<OwnGame[]>([]);
   const known = useGames((s) => s.packages);
   useEffect(() => {
     loadOwnGames().then((r) => {
       setItems(r.items);
-      useOwnCount.setState({ n: r.items.length });
+      useOwnCount.setState({ packages: r.items.map((g) => g.package).filter((x): x is string => !!x) });
     });
   }, []);
-  const rest = items.filter((g) => !known.some((p) => p.own === g.slug || p.id === g.package));
+  const mine = items.filter((g) => !known.some((p) => p.own === g.slug || p.id === g.package));
+  useEffect(() => useOwnCount.setState({ n: mine.length }), [mine.length]);
+  const rest = mine.filter((g) => matches(find, g.title, g.tagline));
   return (
     <>
       {rest.map((g) => (
@@ -2334,7 +2435,7 @@ function Seg<T extends string>({ value, options, onChange }: { value: T; options
   );
 }
 
-/** A game's leaderboards (this Llamble) and your achievements, on its card in Home → Games. */
+/** A game's leaderboards (this Llamble) and your achievements, on its card in Home → Play. */
 function GameStats({ p, g }: { p: GamePackage; g: GameInfo }) {
   const [tab, setTab] = useState<"board" | "ach">("board");
   const [stat, setStat] = useState<string>("");
@@ -3391,7 +3492,7 @@ export function GamesAdmin() {
           <OfferedSeats />
           <RunningServers />
           <h3>Installed games</h3>
-          {packages.length === 0 && <p className="muted small">None yet. Add them from Home → Games → Get games.</p>}
+          {packages.length === 0 && <p className="muted small">None yet. Add them from Home → Play → Get games.</p>}
           {packages.map((p) => (
             <div key={p.id} className="perm-row">
               <span className="grow">
@@ -3706,7 +3807,7 @@ function lendState(l: any): string {
   return typeof l.reserved === "number" && l.reserved ? `${l.reserved} reserved by its owner` : "shared, first come";
 }
 
-/** Home → Games → Get games: the store's games. Staff add them; everyone else suggests them. */
+/** Home → Play → Get games: the store's games. Staff add them; everyone else suggests them. */
 export function GetGames() {
   const [r, setR] = useState<any>(null);
   const load = () => api("/api/games/store").then(setR).catch(() => setR({ error: true }));
@@ -3790,7 +3891,7 @@ async function getJustForMe(slug: string, linked: boolean) {
 export function MyLicenses({ only }: { only?: "app" | "game" } = {}) {
   const apps = useApps((s) => s.apps);
   const [all, setList] = useState<any[]>([]);
-  // Home → Apps shows what you own for apps, Home → Games the rest
+  // Home → Apps shows what you own for apps, Home → Play the rest
   const isApp = (l: any) => apps.some((a) => a.id === l.package || a.id === l.addon_of);
   const list = only ? all.filter((l) => isApp(l) === (only === "app")) : all;
   const [acct, setAcct] = useState<any>(null);

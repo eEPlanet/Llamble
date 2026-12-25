@@ -69,7 +69,7 @@ pub struct ServerSettings {
     /// which Jellyfin libraries are shared (their ids)
     #[serde(default)]
     pub jellyfin_libraries: Vec<String>,
-    /// the Games module: installed games, lobbies, Home → Games (off until staff turn it on)
+    /// the Games module: installed games, lobbies, Home → Play (off until staff turn it on)
     #[serde(default)]
     pub games_enabled: bool,
     /// people the Master Admin names to help manage games (user ids)

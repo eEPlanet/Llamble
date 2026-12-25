@@ -1,3 +1,4 @@
+import { homeLlamble, leavePlay, listenHome, takeHomeLater } from "./playlink";
 import React from "react";
 import { applyTheme } from "./theme";
 applyTheme();
@@ -111,7 +112,13 @@ if (isAndroidApp && !isOverlay) {
   };
   useVoice.subscribe(sync);
   useGameVoice.subscribe(sync);
-  onAndroid((m) => {
+  const onApp = (m: { event: string; [k: string]: unknown }) => {
+    // on Llamble Play, but this is about your own Llamble (its notifications keep coming): go back
+    // to it first. A ring there shows as the phone's own notification.
+    if (homeLlamble() && ["open-channel", "answer-call", "ring-call", "rejoin-call"].includes(m.event)) {
+      if (m.event === "open-channel" || m.event === "answer-call") leavePlay(undefined, m);
+      return;
+    }
     if (m.event === "leave-voice") leaveVoice();
     if (m.event === "resume") checkGateway();
     // a tapped notification: open that chat (it waits until we're signed in and the chats have loaded)
@@ -133,9 +140,13 @@ if (isAndroidApp && !isOverlay) {
     // Android restarted the page mid-call (memory): straight back into the call
     // (lobby voice comes back by itself with the lobby; only voice rooms and calls are rejoined)
     if (m.event === "rejoin-call" && m.channel_id && !String(m.channel_id).startsWith("lobby:")) rejoinWhenReady(String(m.channel_id));
-  });
+  };
+  onAndroid(onApp);
+  const later = takeHomeLater();
+  if (later) onApp(later);
   // notifications while closed: tell the app's listener who's signed in (each time it opens)
   androidListener(session.server, session.token);
+  listenHome();
   // the phone's back button closes menus and windows first
   installBack(() => {
     const ui = useUI.getState();

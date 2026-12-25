@@ -2442,3 +2442,28 @@ label.perm-row select { width: auto; min-width: 180px; margin-top: 0; flex: 0 0 
 .check-row { display: flex; align-items: center; gap: 8px; flex-direction: row; }
 .play-store-signin { margin-top: 8px; }
 .play-or { text-align: center; margin: 6px 0; }
+
+/* the apps' first screen, and Llamble Play beside your own Llamble */
+.first-opt { display: block; width: 100%; text-align: left; background: var(--bg-1); border: 1px solid var(--bg-3); border-radius: 10px; padding: 14px 16px; margin-top: 10px; color: inherit; font: inherit; }
+button.first-opt, .first-opt-head { cursor: pointer; }
+.first-opt:hover, .first-opt.on { border-color: var(--accent); }
+.first-opt-head { display: block; width: 100%; background: none; border: 0; padding: 0; color: inherit; font: inherit; text-align: left; }
+.first-opt b { display: block; color: var(--text-strong); }
+.login-card .first-opt span.small { display: block; text-align: left; margin-top: 2px; }
+.play-join { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+.play-code { background: var(--bg-1); border-radius: 10px; padding: 14px; text-align: center; margin: 10px 0; }
+.play-code-n { font-size: 34px; font-weight: 700; letter-spacing: 0.15em; margin: 6px 0 10px; color: var(--text-strong); }
+.titlebar-home { -webkit-app-region: no-drag; background: var(--bg-3); color: var(--text-strong); border: 0; border-radius: 10px; padding: 3px 12px; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+.play-search { width: 100%; max-width: 420px; margin: 4px 0 8px; }
+.play-group { margin-bottom: 20px; }
+.play-group .play-h { color: var(--text-strong); }
+.play-invite { background: var(--bg-1); border-radius: 12px; padding: 14px 16px; max-width: 560px; }
+.play-invite p { margin: 0 0 12px; }
+.play-code .row { justify-content: center; }
+.play-join .btn.wide { width: 100%; margin: 0; }
+.play-invite-code, .play-address { display: flex; flex-direction: column; gap: 6px; }
+.play-address .row { align-items: stretch; }
+.play-invite-code input, .play-address input { min-width: 0; margin: 0; }
+.play-invite-code label, .play-address label { margin: 0; }
+.play-address { margin-top: 16px; max-width: 480px; }
+.login-card .play-have, .play-have { margin: 0; text-align: center; }

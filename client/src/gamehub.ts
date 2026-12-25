@@ -1253,7 +1253,7 @@ export function closeGame() {
 
 // ---------------------------------------------------------------- starting a game
 
-/** Host a lobby: from Home → Games, a hub, or a call (origin = the call's channel: a DM or
+/** Host a lobby: from Home → Play, a hub, or a call (origin = the call's channel: a DM or
  *  party call locks it to the call and, with `bring`, asks everyone in it to join; a voice
  *  room gives its people a Join button). `voice: "move"` uses the lobby's voice instead of the
  *  call (the people brought are asked about that too). */

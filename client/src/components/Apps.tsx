@@ -563,7 +563,7 @@ export function AppsPage() {
   return (
     <div className="library apps-page">
       <h1 className="library-title">🧩 Apps</h1>
-      {/* the same tabs, in the same order, as Home → Games */}
+      {/* the same tabs, in the same order, as Home → Play */}
       <div className="watch-tabs">
         {([["here", "On this Llamble"], ["mine", "You own"], ["get", "Get apps"]] as const).map(([k, v]) => (
           <button key={k} className={"watch-tab" + (tab === k ? " on" : "")} onClick={() => setTab(k)}>

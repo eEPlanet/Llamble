@@ -30,7 +30,7 @@ link = ok(requests.post(B + "/api/games/admin/link", headers=H(A), json={"server
 assert "Linked" in requests.get(requests.get(link, allow_redirects=False).headers["location"]).text
 
 # ---- sign-up: closed by default (testers need an invite from staff); open: no invite.
-# Always 18+, filtered names, 4 a day from one address here.
+# Always 18+, filtered names, 5 a day from one address here.
 reg = lambda n, **kw: requests.post(B + "/api/auth/register", json={"username": n, "password": "pass-word-123", **kw})
 assert ok(requests.get(B + "/api/info"))["play_signups_open"] is False
 assert "invite only" in ok(reg("tester", adult=True), 403)["error"]
@@ -61,18 +61,63 @@ assert "sam@example.com" not in json.dumps(sam)
 again = store_signin("sam@example.com", adult=True).split('"llamble.token", "')[1].split('"')[0]
 assert me(again)["id"] == sam["id"], "the same account the next time"
 assert "password" in ok(requests.post(B + "/api/auth/login", json={"username": sam["username"], "password": "!"}), 401)["error"]
+# from the app: it can't read the browser, so it asks with its own secret, and only after "Yes,
+# sign in the app" on a page showing the number the app shows
+def app_signin(email, **kw):
+    fake_store.next_account["email"] = email
+    r = ok(requests.post(B + "/api/play/signin/start", json={"server": B, "adult": True, "app": True, **kw}))
+    poll = lambda: requests.post(B + "/api/play/signin/poll", json={"poll": r["poll"]})
+    assert ok(poll()) == {"waiting": True}
+    return r, poll, requests.get(r["url"]).text
+r, poll, page = app_signin("sam@example.com")
+assert r["code"] in page and "llamble.token" not in page and r["poll"] not in page, page[:400]
+assert ok(poll()) == {"waiting": True}, "nothing until they say yes"
+conf = page.split('name="confirm" value="')[1].split('"')[0]
+assert "Go back to the Llamble app" in requests.post(B + "/api/play/signin/confirm", data={"confirm": conf}).text
+assert me(ok(poll())["token"])["id"] == sam["id"]
+ok(poll(), 400)  # handed over once
+assert "already used" in requests.post(B + "/api/play/signin/confirm", data={"confirm": conf}).text
+ok(requests.post(B + "/api/play/signin/poll", json={"poll": "nope"}), 400)
+print("sign in from the app: the browser shows the app's number, the app is signed in only after a yes, once")
+# is an invite code good? asked without an account
+code = ok(requests.post(B + "/api/admin/invites", headers=H(A), json={"max_uses": 1}))["code"]
+ok(requests.get(B + "/api/invites/" + code)); assert requests.get(B + "/api/invites/nope-nope").status_code in (400, 404)
+assert requests.post(B + "/api/invites/" + code, headers=H(T)).status_code == 403
+# "Log in" asks for no 18+ tick (the store's accounts are for adults)
+fake_store.next_account["email"] = "sam@example.com"
+assert "llamble.token" in requests.get(ok(requests.post(B + "/api/play/signin/start", json={"server": B, "login": True}))["url"]).text
 # closed sign-ups: a new account needs an invite, someone who signed in before doesn't
 ok(requests.put(B + "/api/play/settings", headers=H(A), json={"signups_open": False}))
 assert "invite only" in store_signin("tia@example.com", adult=True)
+r, poll, page = app_signin("uma@example.com")
+assert "invite only" in page and "invite only" in ok(poll(), 400)["error"], "the app hears why"
+# turned away once doesn't lock them out: with an invite (or open sign-ups) the same account gets in
+ok(requests.put(B + "/api/play/settings", headers=H(A), json={"signups_open": True}))
+token_in = lambda html: html.split('"llamble.token", "')[1].split('"')[0]
+uma = me(token_in(store_signin("uma@example.com", adult=True)))
+assert me(token_in(store_signin("uma@example.com", adult=True)))["id"] == uma["id"]
+ok(requests.put(B + "/api/play/settings", headers=H(A), json={"signups_open": False}))
+print("someone turned away for want of an invite can sign in once they may")
+# a name-and-password player who linked their Llamble account in My Settings is the same person
+# when they sign in with it; staff always use their password
+def link_account(tok, email):
+    fake_store.next_account["email"] = email
+    assert "Linked" in requests.get(ok(requests.post(B + "/api/games/account/link", headers=H(tok), json={"server": B}))["url"]).text
+link_account(T, "tess@example.com")
+assert me(token_in(store_signin("tess@example.com", adult=True)))["id"] == me(T)["id"]
+link_account(A, "boss@example.com")
+page = store_signin("boss@example.com", adult=True)
+assert "llamble.token" not in page and "name and password" in page, page[-300:]
+print("a linked Llamble account signs in the player who linked it; staff need their password")
 store_signin("sam@example.com", adult=True)
 ok(requests.put(B + "/api/play/settings", headers=H(A), json={"signups_open": True}))
 print("sign in with a Llamble account: 18+, a new player with a plain name (no email shown), the same account next time, invite only while closed")
 W = ok(reg("wren", adult=True, display_name="Wren"))["token"]
 X = ok(reg("xena", adult=True))["token"]
-ok(reg("one_too_many", adult=True), 429)  # tester, sam (through the store), wren, xena
+ok(reg("one_too_many", adult=True), 429)  # tester, sam and uma (through the store), wren, xena
 w_id, x_id, z_id = me(W)["id"], me(X)["id"], me(T)["id"]
 assert not me(W).get("is_admin")
-print("sign-up: closed by default (staff invite), then open with no invite; 18+ only, names filtered, 4 accounts a day from one address")
+print("sign-up: closed by default (staff invite), then open with no invite; 18+ only, names filtered, 5 accounts a day from one address")
 
 # ---- closed for players, open for staff
 closed = [

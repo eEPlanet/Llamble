@@ -345,6 +345,8 @@ pub fn router(state: Shared) -> Router<Shared> {
         .route("/api/play/bans", get(crate::play::bans))
         .route("/api/play/signin/start", post(crate::play::signin_start))
         .route("/api/play/signin/done", get(crate::play::signin_done))
+        .route("/api/play/signin/poll", post(crate::play::signin_poll))
+        .route("/api/play/signin/confirm", post(crate::play::signin_confirm))
         .route("/api/play/settings", get(crate::play::get_settings).put(crate::play::put_settings))
         .route("/api/play/bans/{uid}", post(crate::play::ban).delete(crate::play::unban))
         .route("/api/reports/{id}/resolve", post(safety::resolve))

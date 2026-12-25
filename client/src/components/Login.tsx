@@ -5,8 +5,10 @@ import { useStore } from "../store";
 import { openModal } from "../ui";
 import { ForgotPassword } from "./Recovery";
 import { usePlay } from "../play";
+import { atPlay, storePage } from "../playlink";
+import { PlayAccount, useAppSignin } from "./PlayStart";
 
-export function Login({ onDone }: { onDone: (token: string) => void }) {
+export function Login({ onDone, onBack, backLabel = "Back" }: { onDone: (token: string) => void; onBack?: () => void; backLabel?: string }) {
   const linked = sessionStorage.getItem("llamble.invite");
   const [mode, setMode] = useState<"login" | "register">(linked ? "register" : "login");
   const [forgot, setForgot] = useState(false);
@@ -22,7 +24,15 @@ export function Login({ onDone }: { onDone: (token: string) => void }) {
   const [inSetup, setInSetup] = useState(false);
   // Llamble Play: sign-up for adults, with no invite once sign-ups are open
   const play = usePlay();
-  const [adult, setAdult] = useState(false);
+  // everyone uses their Llamble account; a name and password there is for staff (and early testers)
+  const [byName, setByName] = useState(false);
+  // Play's own page signs in right here; from the app (or another server's page) the browser does
+  const ownPage = !window.llambleNative && normalizeServer(server) === location.origin;
+  const app = useAppSignin(normalizeServer(server), (t) => {
+    setSession(normalizeServer(server), t);
+    sessionStorage.removeItem("llamble.invite");
+    onDone(t);
+  });
 
   // detect a brand-new server that still needs first-run setup
   useEffect(() => {
@@ -78,6 +88,7 @@ export function Login({ onDone }: { onDone: (token: string) => void }) {
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (play.on && !byName) return;
     setError("");
     const srv = normalizeServer(server);
     if (!srv) return setError("Enter your server address");
@@ -88,7 +99,7 @@ export function Login({ onDone }: { onDone: (token: string) => void }) {
       const res =
         mode === "login"
           ? await api("/api/auth/login", { server: srv, token: null, body: { username, password, device_name: device } })
-          : await api("/api/auth/register", { server: srv, token: null, body: { invite, username, password, display_name: display || undefined, device_name: device, adult: play.on ? adult : undefined } });
+          : await api("/api/auth/register", { server: srv, token: null, body: { invite, username, password, display_name: display || undefined, device_name: device } });
       setSession(srv, res.token);
       sessionStorage.removeItem("llamble.invite");
       if (res.recovery_code) setTimeout(() => openModal({ kind: "recoveryCode", code: res.recovery_code }), 800);
@@ -105,14 +116,14 @@ export function Login({ onDone }: { onDone: (token: string) => void }) {
     }
   };
 
-  // Llamble Play: sign in (or make an account) with a Llamble account on the store
-  const storeSignin = async () => {
+  // Llamble Play: register or log in with a Llamble account on the store
+  const storeSignin = async (register: boolean, code: string) => {
     setError("");
-    if (!adult) return setError("Tick \"I am 18 or over\" first");
+    if (!ownPage) return app.start(register, code);
     const srv = normalizeServer(server);
     try {
-      const r = await api("/api/play/signin/start", { server: srv, token: null, body: { server: srv, adult, invite } });
-      location.href = r.url;
+      const r = await api("/api/play/signin/start", { server: srv, token: null, body: { server: srv, adult: register, login: !register, invite: code } });
+      location.href = storePage(r.url, register);
     } catch (err: any) {
       setError(err.message);
     }
@@ -134,32 +145,11 @@ export function Login({ onDone }: { onDone: (token: string) => void }) {
       <div className="titlebar-drag" />
       <form className="login-card" onSubmit={submit}>
         <img className="login-logo" src="./logo-banner.jpg" alt="Llamble" />
-        <h1>{mode === "login" ? "Welcome back!" : "Create your account"}</h1>
+        <h1>{play.on ? "Llamble Play" : mode === "login" ? "Welcome back!" : "Create your account"}</h1>
         <p className="muted">
-          {play.on
-            ? mode === "login"
-              ? "Sign in to Llamble Play."
-              : play.open
-                ? "Play games with voice. For people 18 and over."
-                : "Llamble Play is invite only while we test it."
-            : mode === "login"
-              ? "Sign in to your Llamble server."
-              : "You'll need an invite from the server owner."}
+          {play.on ? "Games, friends and lobbies with voice." : mode === "login" ? "Sign in to your Llamble server." : "You'll need an invite from the server owner."}
         </p>
-        {play.on && !window.llambleNative && (
-          <>
-            {mode === "login" && (
-              <label className="check-row">
-                <input type="checkbox" checked={adult} onChange={(e) => setAdult(e.target.checked)} /> I am 18 or over
-              </label>
-            )}
-            <button type="button" className="btn wide play-store-signin" onClick={storeSignin}>
-              Sign in with your Llamble account
-            </button>
-            <div className="muted small play-or">or use a name and password just for Llamble Play</div>
-          </>
-        )}
-        <label hidden={play.on && !window.llambleNative} style={play.on && !window.llambleNative ? { display: "none" } : undefined}>
+        <label style={play.on && (ownPage || atPlay()) ? { display: "none" } : undefined}>
           Server address
           <input value={server} onChange={(e) => setServer(e.target.value)} placeholder="chat.example.com or 192.168.1.20:8080" autoFocus={!server} />
         </label>
@@ -171,7 +161,26 @@ export function Login({ onDone }: { onDone: (token: string) => void }) {
             </button>
           </div>
         )}
-        {mode === "register" && !(play.on && play.open) && (
+        {play.on && !byName && (
+          <>
+            <PlayAccount server={normalizeServer(server)} open={play.open} busy={app.busy} error={error || app.error} invite={invite} start={storeSignin} code={app.code} cancel={app.cancel} />
+            <p className="muted small">
+              <a href="#" className="play-by-name" onClick={(e) => (e.preventDefault(), setMode("login"), setError(""), setByName(true))}>
+                Staff sign-in
+              </a>
+              {onBack && (
+                <>
+                  {" · "}
+                  <a href="#" className="login-back" onClick={(e) => (e.preventDefault(), onBack())}>
+                    {backLabel}
+                  </a>
+                </>
+              )}
+            </p>
+          </>
+        )}
+        {!(play.on && !byName) && (<>
+        {mode === "register" && (
           <>
             <label>
               Invite code or link
@@ -205,13 +214,8 @@ export function Login({ onDone }: { onDone: (token: string) => void }) {
           Password
           <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete={mode === "login" ? "current-password" : "new-password"} />
         </label>
-        {mode === "register" && play.on && (
-          <label className="check-row">
-            <input type="checkbox" checked={adult} onChange={(e) => setAdult(e.target.checked)} /> I am 18 or over
-          </label>
-        )}
         {error && <div className="form-error">{error}</div>}
-        <button className="btn primary wide" disabled={busy || (mode === "register" && play.on && !adult)}>
+        <button className="btn primary wide" disabled={busy}>
           {busy ? "…" : mode === "login" ? "Log In" : "Create Account"}
         </button>
         <p className="muted small">
@@ -221,10 +225,18 @@ export function Login({ onDone }: { onDone: (token: string) => void }) {
                 Forgot password?
               </a>
               {" · "}
-              {play.on && play.open ? "New here?" : "Have an invite?"}{" "}
-              <a href="#" onClick={(e) => (e.preventDefault(), setMode("register"))}>
-                Register
-              </a>
+              {play.on ? (
+                <a href="#" onClick={(e) => (e.preventDefault(), setError(""), setByName(false))}>
+                  Use a Llamble account
+                </a>
+              ) : (
+                <>
+                  Have an invite?{" "}
+                  <a href="#" onClick={(e) => (e.preventDefault(), setMode("register"))}>
+                    Register
+                  </a>
+                </>
+              )}
             </>
           ) : (
             <>
@@ -234,7 +246,16 @@ export function Login({ onDone }: { onDone: (token: string) => void }) {
               </a>
             </>
           )}
+          {onBack && (
+            <>
+              {" · "}
+              <a href="#" className="login-back" onClick={(e) => (e.preventDefault(), onBack())}>
+                {backLabel}
+              </a>
+            </>
+          )}
         </p>
+        </>)}
       </form>
     </div>
   );

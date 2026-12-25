@@ -1,5 +1,5 @@
-# Llamble Play in the app (LLAMBLE_PLAY=1): sign-up says invite only while sign-ups are closed,
-# then asks "I am 18 or over" with no invite; a player gets the Play app (Games, Friends, You)
+# Llamble Play in the app (LLAMBLE_PLAY=1): register (with an invite code while sign-ups are
+# closed) or log in with a Llamble account; a player gets the Play app (Games, Friends, You)
 # with no servers or messages; a lobby has no chat and Block / Report on every other player's
 # seat. Staff still get the normal app. Pictures go to $SHOTS.
 # Needs LLAMBLE_PLAY=1 LLAMBLE_STORE_URL=http://127.0.0.1:8188 LLAMBLE_WEB_DIR=client/dist.
@@ -37,27 +37,28 @@ def page(p, tok=None, phone=False):
     return pg
 
 with sync_playwright() as p:
-    # ---- sign-up: closed by default
+    # ---- everyone uses their Llamble account: Register needs an invite code while sign-ups are
+    # closed, Log in never does; staff can use their name and password
     pg = page(p)
-    pg.locator("a", has_text="Register").click(); pg.wait_for_timeout(700)
-    assert pg.get_by_text("invite only while we test").count(), pg.content()[:500]
-    assert pg.get_by_text("I am 18 or over").count()
+    reg = pg.get_by_role("button", name="Register a new account")
+    assert reg.count() == 1 and pg.get_by_label("Username").count() == 0 and not pg.get_by_label("Server address").is_visible()
     pg.screenshot(path=f"{OUT}/play-1-signup-closed.png")
-    # ---- open: no invite field, 18+ box
+    inv = ok(requests.post(B + "/api/admin/invites", headers=H(A), json={"max_uses": 1}))["code"]
+    pg.get_by_label("Invite code").fill(inv); pg.get_by_text("I am 18 or over").click()
+    fake_store.next_account["email"] = "rory@example.com"
+    reg.click(); pg.locator(".play-shell").wait_for(timeout=8000)
+    pg.evaluate("localStorage.clear()"); pg.goto(B + "/")
+    pg.get_by_role("button", name="Log in", exact=True).click(); pg.locator(".play-shell").wait_for(timeout=8000)
+    pg.evaluate("localStorage.clear()"); pg.goto(B + "/")
+    pg.locator(".play-by-name").click(); pg.get_by_label("Username").fill("boss"); pg.locator("input[type=password]").fill("master-pass1")
+    assert pg.locator("a", has_text="Register").count() == 0
+    pg.get_by_role("button", name="Log In", exact=True).click(); pg.locator(".guildbar").wait_for(timeout=8000)
+    # ---- open: no invite field
     ok(requests.put(B + "/api/play/settings", headers=H(A), json={"signups_open": True}))
-    pg.goto(B + "/"); pg.wait_for_timeout(1500)
-    pg.locator("a", has_text="Register").click(); pg.wait_for_timeout(700)
-    assert pg.get_by_text("Invite code or link").count() == 0
-    pg.get_by_label("Username").fill("wren")
-    pg.locator("input[type=password]").fill("pass-word-123")
-    assert pg.locator("button.btn.primary.wide").is_disabled(), "needs the 18+ box"
-    pg.get_by_text("I am 18 or over").click()
+    pg.evaluate("localStorage.clear()"); pg.goto(B + "/"); reg.wait_for(); pg.wait_for_timeout(800)
+    assert pg.get_by_label("Invite code").count() == 0
     pg.screenshot(path=f"{OUT}/play-2-signup-open.png")
-    pg.locator("button.btn.primary.wide").click(); pg.wait_for_timeout(3000)
-    for b in pg.locator(".modal button").all():
-        if b.is_visible():
-            b.click(); pg.wait_for_timeout(300); break
-    pg.keyboard.press("Escape"); pg.wait_for_timeout(500)
+    pg = page(p, ok(requests.post(B + "/api/auth/register", json={"username": "wren", "display_name": "Wren", "password": "pass-word-123", "adult": True}))["token"])
     # ---- the Play app: Games, Friends, You; no servers
     assert pg.locator(".play-shell").count() == 1, "player gets the Play app"
     assert pg.locator(".guild-bar, .guilds, .nav-pane").count() == 0

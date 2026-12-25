@@ -77,7 +77,7 @@ with sync_playwright() as p:
     pg = p.chromium.launch().new_context(viewport={"width": 1280, "height": 860}).new_page()
     pg.goto(B + "/"); pg.evaluate(f"localStorage.setItem('llamble.token', '{M}')"); pg.goto(B + "/"); pg.wait_for_timeout(2000)
     # off: no Games on Home
-    assert pg.locator(".sidebar .channel", has_text="Games").count() == 0
+    assert pg.locator(".sidebar .channel", has_text="Play").count() == 0
     # the admin turns games on: Settings → Games on this Llamble → Link to your Llamble account
     pg.locator("button[title='User Settings']").first.click()
     pg.get_by_text("Games on this Llamble", exact=True).click()
@@ -103,13 +103,13 @@ with sync_playwright() as p:
     pg.screenshot(path="/tmp/shots/games-account.png")
     pg.keyboard.press("Escape"); pg.wait_for_timeout(500)
     # Home → Games → Get games → Add
-    pg.locator(".sidebar .channel", has_text="Games").click()
+    pg.locator(".sidebar .channel", has_text="Play").click()
     pg.get_by_role("button", name="Get games").click()
     pg.locator(".game-row", has_text="Test Games").get_by_role("button", name="For everyone here").click()
     pg.locator(".game-row", has_text="Test Games").get_by_text("Here").wait_for(timeout=8000)
-    pg.get_by_role("button", name="On this Llamble").click()
+    pg.get_by_role("button", name="Library").click()
     # the library tile: Open goes to the game's page (pick a lobby, or start one); New lobby
-    pg.locator(".sidebar .channel", has_text="Games").click()
+    pg.locator(".sidebar .channel", has_text="Play").click()
     tile = pg.locator(".game-tile", has_text="Tic-tac-toe")
     tile.wait_for()
     assert tile.get_by_role("button", name="Host").count() == 0, "the library launches; it isn't a lobby"
@@ -220,7 +220,7 @@ with sync_playwright() as p:
     ok(requests.post(B + "/api/games/packages", headers=H(M), data=fake_store.signed_package(rm, rfiles)))
     rcall = lambda t, msg: ok(requests.post(B + "/api/games/call", headers=H(t), json={"package": R, "msg": msg}))
     pg.locator(".guildbar .guild-logo").first.click()
-    pg.locator(".sidebar .channel", has_text="Games").click()
+    pg.locator(".sidebar .channel", has_text="Play").click()
     rrow = pg.locator(".game-tile", has_text="Race")
     rrow.wait_for(timeout=8000)
     rrow.get_by_role("button", name="Open", exact=True).click()
@@ -477,8 +477,8 @@ with sync_playwright() as p:
     # the game page, every game the same (Bran, Dec 21): Quick match, Host a lobby, Launch game.
     # Quick match only joins (nothing open: it says so, no lobby made); Launch game puts you
     # straight in: a private lobby, the computer in the other seat, started.
-    pg.goto(B + "/"); pg.wait_for_timeout(1200)
-    pg.eval_on_selector(".sidebar .channel:has-text('Games')", "e => e.click()")
+    pg.goto(B + "/"); pg.locator(".sidebar .channel", has_text="Play").wait_for(timeout=10000)
+    pg.eval_on_selector(".sidebar .channel:has-text('Play')", "e => e.click()")
     pg.locator(".game-tile", has_text="Tic-tac-toe").get_by_role("button", name="Open", exact=True).click()
     top = pg.locator(".pick-top")
     top.wait_for()

@@ -1,3 +1,4 @@
+import { listenHome } from "../playlink";
 import { AppDevices, AppsAdmin, MyAppData } from "./Apps";
 import { ServerSpaceTypes, SpaceTypesAdmin } from "./SpaceTypes";
 import { WhatsRunning } from "./Running";
@@ -1368,7 +1369,7 @@ function NotifSettings() {
         on={localStorage.getItem("llamble." + k) !== "off"}
         onChange={(v) => {
           localStorage.setItem("llamble." + k, v ? "on" : "off");
-          if (k === "notifications") androidListener(session.server, session.token);
+          if (k === "notifications") (androidListener(session.server, session.token), listenHome());
           force((x) => x + 1);
         }}
       />

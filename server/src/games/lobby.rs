@@ -547,7 +547,7 @@ impl Origin {
 }
 
 /// Where the host is starting a lobby from: `origin` is a call's channel id (or `{channel}`),
-/// `{guild}` for Games inside a server, or nothing (Home → Games, a game's hub).
+/// `{guild}` for Games inside a server, or nothing (Home → Play, a game's hub).
 async fn origin_from(state: &Shared, uid: &str, o: &Value) -> Result<Origin, (String, String)> {
     if let Some(cid) = o.as_str().or(o["channel"].as_str()) {
         let here = state.hub.voice.get(uid).map(|v| v.channel_id == cid).unwrap_or(false);
@@ -3655,7 +3655,7 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
             // - a DM or party call: locked to the call; with "Bring everyone from this call"
             //   each person in it is asked to join (nobody is pulled in without saying yes)
             // - a server's voice room: its people get a Join button; nobody is pulled in
-            // - Home → Games or a hub: open, the server's members (inside a server) or invites
+            // - Home → Play or a hub: open, the server's members (inside a server) or invites
             let origin = origin_from(state, uid, &msg["origin"]).await?;
             let opts = origin.join_options();
             let privacy = msg["privacy"].as_str().filter(|p| ["open", "invite", "hidden"].contains(p)).unwrap_or("open");

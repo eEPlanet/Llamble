@@ -66,7 +66,7 @@ with sync_playwright() as pw:
     errs = []
     pg.on("pageerror", lambda e: errs.append(str(e)))
     pg.goto(B + "/"); pg.evaluate(f"localStorage.setItem('llamble.token', '{A}')"); pg.goto(B + "/"); pg.wait_for_timeout(2500)
-    pg.eval_on_selector(".sidebar .channel:has-text('Games')", "e => e.click()")
+    pg.eval_on_selector(".sidebar .channel:has-text('Play')", "e => e.click()")
     pg.locator(".game-tile", has_text="Marble Run").get_by_role("button", name="Open", exact=True).click()
     page = pg.locator(".pick-lobby"); page.wait_for()
     dl = page.get_by_role("button", name="Download")
@@ -116,7 +116,7 @@ with sync_playwright() as pw:
                                           "just_for_me": True, "server_part": True, "bytes": fake_store.signed_package({**M, "id": "studio.little-solo", "name": "Little Solo"}, FILES)}
     pg.locator(".settings-close").first.click(); pg.wait_for_timeout(500)
     pg.locator(".guild-logo").first.click(); pg.wait_for_timeout(500)
-    pg.eval_on_selector(".sidebar .channel:has-text('Games')", "e => e.click()")
+    pg.eval_on_selector(".sidebar .channel:has-text('Play')", "e => e.click()")
     pg.get_by_role("button", name="Get games").click()
     row = pg.locator(".game-row", has_text="Little Solo")
     row.wait_for()

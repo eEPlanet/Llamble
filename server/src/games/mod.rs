@@ -533,7 +533,7 @@ pub async fn announce(state: &Shared) {
     state.hub.send_users(&online, "GAMES_UPDATE", &json!({}));
 }
 
-/// Home → Games and the side panel's game hubs: installed games and what's happening in them.
+/// Home → Play and the side panel's game hubs: installed games and what's happening in them.
 pub async fn list(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json<Value>> {
     if !enabled(&state) {
         return Ok(Json(json!({ "enabled": false, "packages": [], "manager": manager(&state, &auth) })));

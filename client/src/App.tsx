@@ -14,6 +14,8 @@ import { Login } from "./components/Login";
 import { Shell } from "./components/Shell";
 import { PlayShell } from "./components/Play";
 import { loadPlay, usePlay } from "./play";
+import { atPlay, homeLlamble, isApp, keepPlaySession, leavePlay, playSignedOut } from "./playlink";
+import { FirstRun } from "./components/PlayStart";
 import { currentChannelId, homeOf, memberName, mentionsMe, onEvent, selectChannel, totalUnreadBadge, useStore } from "./store";
 import { openModal } from "./ui";
 import { toggleDeafen, toggleMute } from "./voice";
@@ -47,21 +49,34 @@ const emailReset = (() => {
 export default function App() {
   const [token, setToken] = useState(session.token);
   const [resetDone, setResetDone] = useState(false);
+  // the apps' first screen, until a server is picked (an invite link goes straight to joining)
+  const [first, setFirst] = useState(() => {
+    const join = sessionStorage.getItem("llamble.first") === "join";
+    sessionStorage.removeItem("llamble.first");
+    return !join && !sessionStorage.getItem("llamble.invite");
+  });
   // Llamble Play: players get the Play app, staff the normal one
   const playOn = usePlay((p) => p.on);
   const me = useStore((s) => s.me);
 
   // already signed in: offer to join right away
   useEffect(() => {
-    if (webInvite && token) {
+    // (a browser's invite link, or one opened in the app while it was on Llamble Play)
+    const code = webInvite || sessionStorage.getItem("llamble.invite")?.replace(/^invite\//, "");
+    if (code && token) {
       sessionStorage.removeItem("llamble.invite");
-      openModal({ kind: "joinInvite", code: webInvite });
+      openModal({ kind: "joinInvite", code });
     }
   }, []);
 
   useEffect(() => {
     const out = () => {
       disconnectGateway();
+      if (atPlay()) {
+        // signed out of Llamble Play: back to your own Llamble, if there is one
+        playSignedOut();
+        if (homeLlamble()) return leavePlay(undefined, undefined, false);
+      }
       setSession(session.server, "");
       setToken("");
       useStore.setState({ ready: false, me: null });
@@ -72,6 +87,7 @@ export default function App() {
 
   useEffect(() => {
     if (!token) return;
+    keepPlaySession();
     loadPlay();
     wireNotices();
     wireViewing();
@@ -96,7 +112,8 @@ export default function App() {
     });
     // the overlay panel's buttons (over a game's own window)
     const c = n.onGamePanelAction?.((a) => gamePanelAction(a));
-    const b = n.onInvite((code) => openModal({ kind: "joinInvite", code }));
+    // on Llamble Play an invite is for a Llamble: go there first
+    const b = n.onInvite((code) => (atPlay() ? leavePlay(code) : openModal({ kind: "joinInvite", code })));
     return () => {
       a();
       b();
@@ -159,7 +176,11 @@ export default function App() {
   );
 
   if (emailReset && !resetDone) return <EmailResetLanding server={location.origin} id={emailReset.id} secret={emailReset.secret} onDone={(t) => (setResetDone(true), setToken(t))} />;
-  if (!token || !session.server) return <Login onDone={(t) => setToken(t)} />;
+  if (!token || !session.server) {
+    if (atPlay()) return <Login onDone={(t) => setToken(t)} onBack={() => leavePlay()} backLabel={homeLlamble() ? "Back to your Llamble" : "Back"} />;
+    if (isApp() && first && !localStorage.getItem("llamble.server")) return <FirstRun onJoin={() => setFirst(false)} />;
+    return <Login onDone={(t) => setToken(t)} onBack={isApp() ? () => (localStorage.removeItem("llamble.server"), setFirst(true)) : undefined} />;
+  }
   return (
     <>
       {playOn && me && !me.is_admin ? <PlayShell /> : <Shell />}

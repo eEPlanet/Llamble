@@ -21,6 +21,7 @@ import { FriendsSidebar, PartiesSidebar } from "./Friends";
 import { useShallow } from "zustand/react/shallow";
 import { BOARD_NAME } from "../names";
 import { logout } from "../App";
+import { usePlayLink } from "../playlink";
 import { gameName, hubPackage, isGameHub, openGameHub, useGames } from "../gamehub";
 import { LobbySide, lobbyTitle } from "./GameHub";
 import { setGameVoiceWanted, useGameVoice } from "../gamevoice";
@@ -594,7 +595,10 @@ function HomeSidebar() {
   const filter = useStore((s) => (s.homePage === "board" ? s.boardFilter["@home"] ?? "all" : null));
   const unread = useStore((s) => notesForMe(s).filter((n) => !n.read).length);
   const notices = useUnreadNotices();
-  const gamesOn = useStore((s) => !!(s.config as any)?.games?.on);
+  // (with games off on this Llamble, Play is still the way to Llamble Play once you use it)
+  const onPlay = usePlayLink((p) => !!p.token);
+  const kid = useStore((s) => !!s.me?.is_kid);
+  const gamesOn = useStore((s) => !!(s.config as any)?.games?.on) || (onPlay && !kid);
   return (
     <>
       <div className="sidebar-header static">Home</div>
@@ -635,7 +639,7 @@ function HomeSidebar() {
         {gamesOn && (
           <div className={"channel" + (page === "games" ? " active" : "")} onClick={() => openGamesPage()} title="Games to play together">
             <span className="channel-emoji">🎲</span>
-            <span className="ellipsis">Games</span>
+            <span className="ellipsis">Play</span>
           </div>
         )}
       </div>
