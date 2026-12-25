@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Get Llamble</title>
+<meta name="description" content="Download Llamble for Windows or Android, open it in your browser, or run your own Llamble server." />
+<link rel="icon" href="../favicon.png" />
+<meta property="og:title" content="Get Llamble" />
+<meta property="og:description" content="Download Llamble for Windows or Android, open it in your browser, or run your own." />
+<meta property="og:image" content="https://llamble.com/logo.jpg" />
+<link rel="stylesheet" href="../style.css" />
+<style>
+  .get-hero { text-align: center; padding: 26px 0 48px; }
+  .get-hero > img { width: 88px; height: 88px; }
+  .get-hero h1 { font-size: clamp(32px, 6vw, 46px); line-height: 1.15; margin: 10px 0 8px; letter-spacing: -0.5px; }
+  .get-hero .lead { color: var(--muted); font-size: 19px; max-width: 600px; margin: 0 auto 26px; }
+  .get-dl { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+  .get .btn { min-height: 52px; justify-content: center; text-align: center; font-family: inherit; cursor: pointer; }
+  .get .btn:active { transform: scale(.98); }
+  .get a:focus-visible, .get button:focus-visible, .get input:focus-visible { outline: 3px solid #ffc27a; outline-offset: 2px; }
+  .get section { padding: 44px 0; }
+  .get .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .get .trio { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  .get .card { display: flex; flex-direction: column; border-top: 4px solid var(--c, var(--line)); }
+  .get .card p { margin-bottom: 14px; }
+  .get .card .btn { margin-top: auto; font-size: 16px; padding: 12px 16px; }
+  .get .card ol { margin: 4px 0 0; padding-left: 20px; }
+  .get .card li { margin: 6px 0; }
+  .get .soon { display: inline-block; vertical-align: middle; margin-left: 6px; font-size: 12px; font-weight: 700; padding: 3px 10px; border-radius: 999px; background: #24476a; color: #a9dcff; }
+  .get label { font-size: 15px; color: var(--muted); display: block; margin-bottom: 6px; }
+  .get input { width: 100%; min-height: 48px; padding: 10px 12px; border-radius: 10px; border: 1px solid #5a6784; background: #0f131c; color: var(--text); font: inherit; margin-bottom: 12px; }
+  .c-app { --c: var(--orange); } .c-play { --c: #5cc8ff; } .c-host { --c: var(--green); }
+  @media (max-width: 760px) {
+    .get .pair, .get .trio { grid-template-columns: 1fr; }
+    .get-dl .btn { width: 100%; }
+    .get-hero { padding: 10px 0 34px; }
+  }
+  @media (prefers-reduced-motion: reduce) { .get .btn { transition: none; } .get .btn:hover, .get .btn:active { transform: none; } }
+</style>
+</head>
+<body class="get">
+<div class="wrap">
+  <header class="top">
+    <a class="brand" href="../"><img src="../icon.png" alt="" />Llamble</a>
+    <nav>
+      <a href="../#tour">Tour</a>
+      <a href="../news.html">News</a>
+      <a href="https://store.llamble.com">Store</a>
+      <a href="https://github.com/eEPlanet/Llamble">GitHub</a>
+    </nav>
+  </header>
+
+  <div class="get-hero">
+    <img src="../icon.png" alt="" />
+    <h1>Get Llamble</h1>
+    <p class="lead">One app for chat, voice and games with your people.</p>
+    <div class="get-dl">
+      <a class="btn primary" id="dl-win" href="https://github.com/eEPlanet/Llamble/releases/latest/download/Llamble-Setup.exe">Download for Windows</a>
+      <a class="btn ghost" id="dl-apk" href="https://github.com/eEPlanet/Llamble/releases/latest/download/Llamble.apk">Download for Android</a>
+    </div>
+    <div class="version"><span id="ver">Free · updates itself</span><br />On a Mac, Linux or iPhone, <a href="#web">use it in your browser</a>.</div>
+  </div>
+</div>
+
+<section id="app">
+  <div class="wrap">
+    <h2>After you install</h2>
+    <p class="sub">Llamble connects you to a server that someone you know runs. We call that a Llamble.</p>
+    <div class="pair">
+      <div class="card c-app">
+        <h3>I was invited to a Llamble</h3>
+        <ol>
+          <li>Run the file you downloaded. Android asks you to allow installing from your browser first.</li>
+          <li>Open the invite link you were sent, or type your Llamble's address into the app.</li>
+          <li>Make your account, and you're in.</li>
+        </ol>
+      </div>
+      <!-- Llamble Play: when "Skip, just play" has shipped in the app and Play is open to
+           everyone, drop the "Coming soon" tag and say how to get there. -->
+      <div class="card c-play" id="play">
+        <h3>I don't have one, I just want to play <span class="soon">Coming soon</span></h3>
+        <p><b>Llamble Play</b> will let you find a game and people to play with, no server needed. It will be in this same app, so there's nothing else to download.</p>
+        <p>Until it opens, ask a friend for an invite to theirs, or <a href="#host">run your own</a>.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="web">
+  <div class="wrap split">
+    <div>
+      <h2>No install? Use your browser</h2>
+      <p class="sub">Every Llamble has its own web address, with chat, voice and video included. If you were sent an invite link, just open it. On a phone, choose <b>Add to Home Screen</b> and it opens like an app.</p>
+    </div>
+    <form class="card c-app" id="go">
+      <label for="addr">Your Llamble's address</label>
+      <input id="addr" name="addr" placeholder="chat.example.com" autocomplete="url" autocapitalize="none" spellcheck="false" inputmode="url" required />
+      <button class="btn primary" type="submit">Open</button>
+    </form>
+  </div>
+</section>
+
+<section id="host">
+  <div class="wrap">
+    <h2>Run your own Llamble</h2>
+    <p class="sub">Host it for your family, friends or community. It runs on your machine, and you decide who gets in.</p>
+    <div class="trio">
+      <div class="card c-host">
+        <h3>On a Windows PC</h3>
+        <p>One installer that lives in the tray. People can join while that PC is on.</p>
+        <a class="btn primary" href="https://github.com/eEPlanet/Llamble/releases/latest/download/LlambleServer-Setup.exe">Download Llamble Server</a>
+      </div>
+      <div class="card c-host">
+        <h3>On a NAS or Linux</h3>
+        <p>TrueNAS or any machine with Docker: copy, paste and start. Unraid and Proxmox have guides too.</p>
+        <a class="btn ghost" href="../#server">See how to install it</a>
+      </div>
+      <div class="card c-host">
+        <h3>Not sure yet?</h3>
+        <p>Take the tour of what Llamble does, or read the code yourself. It's all public.</p>
+        <a class="btn ghost" href="../">Visit llamble.com</a>
+      </div>
+    </div>
+  </div>
+</section>
+
+<div class="wrap">
+  <footer>
+    <span><a href="https://github.com/eEPlanet/Llamble/releases">All versions and release notes</a> · <a href="https://github.com/eEPlanet/Llamble/blob/main/LICENSE.md">License</a></span>
+    <span><a href="../privacy.html">Privacy</a> · <a href="https://github.com/eEPlanet/Llamble/issues">Report a problem</a></span>
+  </footer>
+</div>
+
+<script>
+  // on an Android phone, the Android download is the main button
+  if (/Android/i.test(navigator.userAgent)) {
+    const win = document.getElementById("dl-win"), apk = document.getElementById("dl-apk");
+    apk.className = "btn primary";
+    win.className = "btn ghost";
+    win.before(apk);
+  }
+  // show the newest version number
+  fetch("https://api.github.com/repos/eEPlanet/Llamble/releases/latest")
+    .then((r) => (r.ok ? r.json() : null))
+    .then((j) => {
+      if (j && j.tag_name) document.getElementById("ver").textContent = `Version ${j.tag_name.replace(/^v/, "")} · free · updates itself`;
+    })
+    .catch(() => {});
+  document.getElementById("go").addEventListener("submit", (e) => {
+    e.preventDefault();
+    let a = document.getElementById("addr").value.trim().replace(/\/+$/, "");
+    if (!a) return;
+    if (!/^https?:\/\//i.test(a)) a = "https://" + a;
+    location.href = a;
+  });
+</script>
+</body>
+</html>
