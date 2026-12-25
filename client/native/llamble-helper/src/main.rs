@@ -50,6 +50,16 @@ fn esc(s: &str) -> String {
 }
 
 fn main() {
+    // Screen pixels everywhere, before any window call. The app sends real screen pixels
+    // (Electron's dipToScreenRect); a helper that isn't DPI-aware has them scaled again by
+    // Windows in SetWindowPos, so at 125% a game in the Llamble window landed too far right and
+    // down and 1.25 times too big, and in full screen ran past the screen's edges (Bran, Dec 24).
+    // `record` and `covers`/`track` already asked for this themselves; now every mode has it.
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
     let args: Vec<String> = std::env::args().collect();
     if let Some(cmd @ ("covers" | "track")) = args.get(1).map(String::as_str) {
         #[cfg(windows)]

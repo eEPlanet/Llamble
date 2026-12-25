@@ -633,6 +633,7 @@ let tray = null;
 let quitting = false;
 let pendingInvite = null;
 let nativeGame = null;
+let edgeTab = null;
 let gameHost = null;
 let chosenScreen = null; // { id, audio }
 // "window:<hwnd>:<n>" — the trailing number differs between our game list and Electron's, so match on the window itself
@@ -860,13 +861,37 @@ app.whenReady().then(() => {
     },
   }, (a) => (a !== "replay" || !!replayOpts) && (a !== "llamble" || llambleKeyWanted || !!(win && !win.isDestroyed() && win.isFullScreen())));
   hotkeys.refresh();
+  // the "Llamble" tab at the top edge over a game's own window (the page's tab is under it)
+  if (process.platform !== "darwin") {
+    edgeTab = require("./edgetab.cjs").create({
+      BrowserWindow, screen: require("electron").screen,
+      wanted: () => {
+        if (!nativeGame || !nativeGame.running || !win || win.isDestroyed()) return null;
+        const r = nativeGame.running();
+        if (!r) return null;
+        const scr = require("electron").screen;
+        // in the Llamble window, made full screen: the screen that window is on
+        if (r.embedded && r.shown && win.isFullScreen()) return { area: scr.getDisplayMatching(win.getBounds()).bounds };
+        // started full screen in its own window: the screen the mouse is on
+        if (r.standalone) return { area: scr.getDisplayNearestPoint(scr.getCursorScreenPoint()).bounds };
+        return null;
+      },
+      // the same as the Llamble key: Llamble forward, its panel open
+      open: () => {
+        if (!win || win.isDestroyed()) return;
+        showWindow();
+        win.webContents.send("hotkey", "llamble");
+      },
+      label: () => (hotkeys && hotkeys.label("llamble")) || "",
+    });
+  }
 
   const link = process.argv.find((a) => a.startsWith("llamble://"));
   if (link) handleLink(link);
 });
 
 app.on("open-url", (e, url) => { e.preventDefault(); handleLink(url); });
-app.on("before-quit", () => { quitting = true; if (nativeGame) nativeGame.stop(); if (gameHost) gameHost.stop(); llm.stop(); games.stop(); pttStop(); appAudioStopAll(); nativeRecStop(); replayOpts = null; replayStop(); require("./helper.cjs").stop(); });
+app.on("before-quit", () => { quitting = true; if (edgeTab) edgeTab.stop(); if (nativeGame) nativeGame.stop(); if (gameHost) gameHost.stop(); llm.stop(); games.stop(); pttStop(); appAudioStopAll(); nativeRecStop(); replayOpts = null; replayStop(); require("./helper.cjs").stop(); });
 app.on("will-quit", () => globalShortcut.unregisterAll());
 app.on("window-all-closed", () => { if (process.platform !== "darwin") app.quit(); });
 

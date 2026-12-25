@@ -483,6 +483,7 @@ function init({ ipcMain, app, screen, getWin, send }) {
     // hidden with the Llamble window (minimized, or closed to the tray) and while the game
     // area isn't showing (the lobby page)
     const shown = s.shown && s.w > 0 && s.h > 0 && !!win && !win.isDestroyed() && win.isVisible() && !win.isMinimized();
+    g.shown = shown;
     if (PLATFORM === "windows-x64") {
       require("./helper.cjs").ask(`place ${g.proc.pid} ${g.handle} ${s.x} ${s.y} ${s.w} ${s.h} ${shown ? 1 : 0}`);
     } else if (PLATFORM === "linux-x64") {
@@ -661,7 +662,13 @@ function init({ ipcMain, app, screen, getWin, send }) {
     for (const ev of ["move", "resize", "minimize", "restore", "hide", "show", "enter-full-screen", "leave-full-screen"]) win.on(ev, follow);
   };
   attach();
-  return { stop, platform: PLATFORM };
+  /** What runs now, for the way back to Llamble (edgetab.cjs): null when no game runs. */
+  function running() {
+    const g = game;
+    if (!g) return null;
+    return { embedded: !!g.embedded, standalone: !!g.standalone, shown: !!g.shown && !!g.handle };
+  }
+  return { stop, running, platform: PLATFORM };
 }
 
 module.exports.init = init;
