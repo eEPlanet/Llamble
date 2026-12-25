@@ -3,6 +3,7 @@ from websocket import create_connection
 B=sys.argv[1]
 s=requests.post(B+"/api/setup",json={"username":"alex","password":"hunter2hunter2","server_name":"G"}).json(); T={"Authorization":"Bearer "+s["token"]}
 r=requests.get(B+"/api/admin/remote",headers=T).json(); assert r["status"]["tls_state"] in ("off",""), r
+assert r["ports"]["https"]==8444, r["ports"]  # published under another number (LLAMBLE_HTTPS_HOST_PORT): what the router forwards to
 assert requests.put(B+"/api/admin/remote",headers=T,json={"enabled":True,"domain":"not a domain"}).status_code==400
 # wrong password first
 requests.put(B+"/api/admin/remote",headers=T,json={"enabled":True,"domain":"https://Chat.Llamble.com/","ddns_password":"bad"}); time.sleep(1.5)

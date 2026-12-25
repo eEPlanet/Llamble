@@ -15,7 +15,8 @@ services:
     restart: unless-stopped
     ports:
       - "8090:8080"       # the app and web client on your home network (the left number can change)
-      - "8443:8443"       # remote access (HTTPS), only used if you turn it on (the left number can change)
+      - "8443:8443"       # remote access (HTTPS), only used if you turn it on (the left number can change:
+                          # then set LLAMBLE_HTTPS_HOST_PORT to it too, so the router steps show it)
       - "7881:7881"       # voice/video over TCP: keep both numbers 7881
       - "7882:7882/udp"   # voice/video: keep both numbers 7882
     volumes:

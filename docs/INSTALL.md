@@ -15,7 +15,7 @@ All of them end the same way: [first start](#first-start), then [updates](#updat
 - A 64-bit **x86** machine (Intel or AMD). ARM (Raspberry Pi, Apple Silicon Linux VMs) isn't built yet.
 - **2 GB of memory** for chat, voice and video. The AI bot needs more (the setup page shows each model's size and memory), and it's optional.
 - **A few GB of disk** for the image, plus your uploads and any AI models (a small model is 1 to 5 GB).
-- These ports free on the machine: **8090** (the app at home), **7881/tcp** and **7882/udp** (voice and video), and **8443** if you'll use remote access. 8090 and 8443 can be moved to other numbers; **7881 and 7882 can't**, because calls are told to use exactly those.
+- These ports free on the machine: **8090** (the app at home), **7881/tcp** and **7882/udp** (voice and video), and **8443** if you'll use remote access. 8090 and 8443 can be moved to other numbers (if you move 8443, also set `LLAMBLE_HTTPS_HOST_PORT` to the new number, so the router steps in Remote Access show it); **7881 and 7882 can't**, because calls are told to use exactly those.
 - A **fixed address** on your home network for the machine (a DHCP reservation in your router), so phones and PCs keep finding it.
 
 ---

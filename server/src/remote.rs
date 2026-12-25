@@ -22,6 +22,13 @@ use tokio::sync::{Mutex, RwLock};
 
 pub const HTTPS_PORT: u16 = 8443;
 
+/// The number HTTPS_PORT is published under on the machine, when an install gives it another one
+/// (LLAMBLE_HTTPS_HOST_PORT, e.g. TrueNAS's app catalog or Llamble Play beside your own Llamble).
+/// Only shown to the admin: it's the port their router has to forward to.
+fn https_host_port() -> u16 {
+    std::env::var("LLAMBLE_HTTPS_HOST_PORT").ok().and_then(|v| v.trim().parse().ok()).filter(|p| *p != 0).unwrap_or(HTTPS_PORT)
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct RemoteConfig {
     pub enabled: bool,
@@ -550,7 +557,7 @@ pub async fn get_remote(State(state): State<Shared>, auth: AuthUser) -> ApiResul
         "status": *state.remote.status.read().await,
         "voice": crate::voice_server::status_json(&state).await,
         "ports": {
-            "https": HTTPS_PORT,
+            "https": https_host_port(),
             "voice_tcp": crate::voice_server::tcp_port(),
             "voice_udp": crate::voice_server::udp_port(),
             "relay_control": crate::relay::CONTROL_PORT,

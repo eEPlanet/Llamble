@@ -33,7 +33,7 @@ print("voice join url", j["url"], "+ signaling proxy ok")
 # relay: grab the token from the command the admin would paste on the VPS
 rem=requests.get(B+"/api/admin/remote",headers=T).json()
 tok=re.search(r"LLAMBLE_RELAY_TOKEN=(\S+)",rem["relay_command"]).group(1)
-assert "llamble-server relay" in rem["relay_command"] and "443:8443" in rem["relay_command"]
+assert "llamble-server relay" in rem["relay_command"] and "443:8443" in rem["relay_command"] and rem["ports"]["https"]==8443
 env={**os.environ,"LLAMBLE_RELAY_PORT_SHIFT":"10000"}
 bad=subprocess.Popen([BIN,"relay"],env={**env,"LLAMBLE_RELAY_TOKEN":"wrong-token-wrong-token"}); time.sleep(1)
 requests.put(B+"/api/admin/remote",headers=T,json={"enabled":True,"mode":"relay","domain":"chat.example.com","relay_addr":"127.0.0.1"})

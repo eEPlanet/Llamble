@@ -19,6 +19,8 @@ services:
       # its own voice ports, so it doesn't collide with your Llamble's 7881/7882
       LLAMBLE_VOICE_TCP_PORT: "7891"
       LLAMBLE_VOICE_UDP_PORT: "7892"
+      # the left number of the 8443 line below, so Remote Access shows the right router steps
+      LLAMBLE_HTTPS_HOST_PORT: "8444"
     ports:
       - "8091:8080"       # the Play site and web app on your home network
       - "8444:8443"       # remote access (HTTPS), only if you turn it on (forward a port of your own to 8444)
