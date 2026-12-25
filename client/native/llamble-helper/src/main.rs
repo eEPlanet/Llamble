@@ -129,6 +129,10 @@ fn main() {
                     "false".to_string()
                 }
             }
+            _ if t.starts_with("focus ") => {
+                let v: Vec<i64> = t[6..].split_whitespace().filter_map(|p| p.parse().ok()).collect();
+                if v.len() == 2 { sys::focus(v[0] as u32, v[1] as isize).to_string() } else { "false".to_string() }
+            }
             _ if t.starts_with("mem ") => sys::mem(&t[4..].split_whitespace().filter_map(|p| p.parse().ok()).take(32).collect::<Vec<u32>>()),
             "windows" => sys::windows(),
             "gpus" => sys::gpus(),
@@ -250,6 +254,20 @@ mod sys {
         true
     }
 
+    /// Give a game's window (only one that belongs to process `pid`) the keyboard and mouse back
+    /// after the Llamble panel over it closes. The app is in front then (its panel had the focus),
+    /// so Windows lets it hand the focus on.
+    pub fn focus(pid: u32, hwnd: isize) -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
+        let hwnd = HWND(hwnd as _);
+        let mut owner = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut owner)) };
+        if owner == 0 || owner != pid {
+            return false;
+        }
+        unsafe { SetForegroundWindow(hwnd) }.as_bool()
+    }
+
     pub fn key_down(vk: i32) -> bool {
         // high bit = held right now; only this one key is checked
         unsafe { (windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(vk) as u16) & 0x8000 != 0 }
@@ -299,6 +317,9 @@ mod sys {
 
 #[cfg(not(windows))]
 mod sys {
+    pub fn focus(_pid: u32, _hwnd: isize) -> bool {
+        false
+    }
     pub fn key_down(_vk: i32) -> bool {
         false
     }

@@ -386,6 +386,8 @@ declare global {
       onFullscreen?: (cb: (on: boolean) => void) => () => void;
       fullscreenNote?: (text: string) => void;
       llambleKeyWanted?: (on: boolean) => void;
+      gameOverlayPanel?: (info: { name: string; leaveFull: boolean; key: string } | null) => void;
+      onGamePanelAction?: (cb: (a: string) => void) => () => void;
       onInvite: (cb: (code: string) => void) => () => void;
       onUpdateReady: (cb: (version: string) => void) => () => void;
       installUpdate: () => void;
@@ -440,6 +442,8 @@ declare global {
         ask?: (p: { id: string; text: string; yes: string; no: string } | null, id?: string) => void;
         /** overlay → answered on the box */
         askAnswer?: (a: { id: string; yes: boolean }) => void;
+        onPanel?: (cb: (p: { name: string; leaveFull: boolean; key: string } | null) => void) => () => void;
+        panelAction?: (a: string) => void;
         onAsk?: (cb: (p: { id: string; text: string; yes: string; no: string } | null) => void) => () => void;
         /** main window ← answered on the box over a game */
         onAskAction?: (cb: (a: { id: string; yes: boolean }) => void) => () => void;

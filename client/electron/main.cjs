@@ -634,6 +634,9 @@ let quitting = false;
 let pendingInvite = null;
 let nativeGame = null;
 let edgeTab = null;
+// the Llamble panel open in the overlay window over a game's own window: { name, leaveFull, key }
+let gamePanel = null;
+let gamePanelAck = null;
 let gameHost = null;
 let chosenScreen = null; // { id, audio }
 // "window:<hwnd>:<n>" — the trailing number differs between our game list and Electron's, so match on the window itself
@@ -678,6 +681,90 @@ function showWindow() {
   win.show();
   win.focus();
 }
+
+/** A game's own window (Windows or Linux build) runs right now. */
+function nativeRunning() {
+  return !!(nativeGame && nativeGame.running && nativeGame.running());
+}
+
+/** The Llamble key (or the top-edge tab). Over a game's own window that's showing, the page is
+ *  asked for the panel in the overlay window (it knows the game's name and whether full screen
+ *  can be left); pressed again, the panel closes and the game gets the keyboard and mouse back.
+ *  Otherwise the Llamble window comes forward with its own panel (web games are in the page). */
+function llambleKeyPressed() {
+  if (!win || win.isDestroyed()) return;
+  if (gamePanel) return closeGamePanel(true);
+  const r = nativeGame && nativeGame.running ? nativeGame.running() : null;
+  if (r && (r.shown || r.standalone)) {
+    win.webContents.send("hotkey", "llamble-over");
+    return;
+  }
+  showWindow();
+  win.webContents.send("hotkey", "llamble");
+}
+
+/** The screen the game is on: the Llamble window's, or for a game in its own full-screen window,
+ *  the one the mouse is on. */
+function gamePanelDisplay() {
+  const r = nativeGame && nativeGame.running ? nativeGame.running() : null;
+  if (r && r.standalone) return displays.getDisplayNearestPoint(displays.getCursorScreenPoint());
+  if (win && !win.isDestroyed()) return displays.getDisplayMatching(win.getBounds());
+  return displays.getPrimaryDisplay();
+}
+
+/** The panel over the game: the see-through window takes the mouse and keyboard for the screen,
+ *  so the game lets go of the mouse (it loses focus), and dims the game under the panel. */
+function openGamePanel(info) {
+  gamePanel = info;
+  if (edgeTab) edgeTab.refresh();
+  if (!overlay) makeOverlay();
+  syncOverlay();
+  overlay.setIgnoreMouseEvents(false);
+  overlay.setFocusable(true);
+  overlay.webContents.send("overlay-panel", gamePanel);
+  overlay.focus();
+  // like moving widgets: if the page never says the panel is up, the screen isn't kept locked
+  clearTimeout(gamePanelAck);
+  gamePanelAck = setTimeout(() => closeGamePanel(true), 5000);
+}
+
+/** Closed: click-through again; `toGame` gives the game its focus back (and so its mouse). */
+function closeGamePanel(toGame) {
+  if (!gamePanel) return;
+  gamePanel = null;
+  clearTimeout(gamePanelAck);
+  if (overlay && !overlay.isDestroyed()) {
+    overlay.webContents.send("overlay-panel", null);
+    overlay.setIgnoreMouseEvents(!(overlayEditing || overlayInteractive), { forward: true });
+    overlay.setFocusable(overlayEditing);
+    if (!overlayEditing) overlay.blur();
+  }
+  syncOverlay();
+  if (toGame && nativeGame && nativeGame.focus) nativeGame.focus();
+  if (edgeTab) edgeTab.refresh();
+}
+
+ipcMain.on("game-overlay-panel", (_e, info) => {
+  if (!info) return closeGamePanel(true);
+  if (!nativeRunning()) return;
+  openGamePanel({ name: String(info.name || "Game").slice(0, 120), leaveFull: !!info.leaveFull, key: String(info.key || "").slice(0, 40) });
+});
+ipcMain.on("overlay-panel-action", (_e, a) => {
+  a = String(a);
+  if (!gamePanel) return;
+  if (a === "shown") return clearTimeout(gamePanelAck);
+  if (a === "back") return closeGamePanel(true);
+  // voice: the panel stays open (it shows the new state)
+  if (a === "mute" || a === "deafen") {
+    if (win && !win.isDestroyed()) win.webContents.send("game-panel-action", a);
+    return;
+  }
+  if (!["llamble", "lobby", "leavefull", "close"].includes(a)) return;
+  // leaving full screen keeps playing in the window; the rest go to Llamble
+  closeGamePanel(a === "leavefull");
+  if (a !== "leavefull") showWindow();
+  if (win && !win.isDestroyed()) win.webContents.send("game-panel-action", a);
+});
 
 function createWindow() {
   win = new BrowserWindow({
@@ -833,6 +920,12 @@ app.whenReady().then(() => {
   // native game builds: downloaded, checked against the store's signature, run in the window
   nativeGame = require("./nativegame.cjs").init({
     ipcMain, app, screen: require("electron").screen, getWin: () => win,
+    // a game started or ended: the Llamble key is taken only while one runs (or full screen)
+    onChange: () => {
+      if (!nativeRunning() && gamePanel) closeGamePanel(false);
+      if (hotkeys) hotkeys.refresh();
+      if (edgeTab) edgeTab.refresh();
+    },
     send: (channel, payload) => { if (win && !win.isDestroyed()) win.webContents.send(channel, payload); },
   });
   // player-hosted games: this PC hosts a match, or links straight to a player's host
@@ -853,20 +946,17 @@ app.whenReady().then(() => {
     edit: () => setOverlayEdit(!overlayEditing),
     hide: () => setOverlayHidden(!overlayHidden),
     replay: () => replaySave(replayOpts && replayOpts.keep),
-    // over a full-screen game: bring the Llamble window forward and open its panel there
-    llamble: () => {
-      if (!win || win.isDestroyed()) return;
-      showWindow();
-      win.webContents.send("hotkey", "llamble");
-    },
-  }, (a) => (a !== "replay" || !!replayOpts) && (a !== "llamble" || llambleKeyWanted || !!(win && !win.isDestroyed() && win.isFullScreen())));
+    // over a game: the Llamble panel (over a game's own window: in the overlay window, like
+    // Steam's overlay; over a web game: the Llamble window's own panel)
+    llamble: () => llambleKeyPressed(),
+  }, (a) => (a !== "replay" || !!replayOpts) && (a !== "llamble" || llambleKeyWanted || nativeRunning() || !!(win && !win.isDestroyed() && win.isFullScreen())));
   hotkeys.refresh();
   // the "Llamble" tab at the top edge over a game's own window (the page's tab is under it)
   if (process.platform !== "darwin") {
     edgeTab = require("./edgetab.cjs").create({
       BrowserWindow, screen: require("electron").screen,
       wanted: () => {
-        if (!nativeGame || !nativeGame.running || !win || win.isDestroyed()) return null;
+        if (gamePanel || !nativeGame || !nativeGame.running || !win || win.isDestroyed()) return null;
         const r = nativeGame.running();
         if (!r) return null;
         const scr = require("electron").screen;
@@ -876,12 +966,8 @@ app.whenReady().then(() => {
         if (r.standalone) return { area: scr.getDisplayNearestPoint(scr.getCursorScreenPoint()).bounds };
         return null;
       },
-      // the same as the Llamble key: Llamble forward, its panel open
-      open: () => {
-        if (!win || win.isDestroyed()) return;
-        showWindow();
-        win.webContents.send("hotkey", "llamble");
-      },
+      // the same as the Llamble key: the panel over the game
+      open: () => llambleKeyPressed(),
       label: () => (hotkeys && hotkeys.label("llamble")) || "",
     });
   }
@@ -1075,9 +1161,10 @@ function makeOverlay() {
     // a window made just for "Move widgets" loads after we asked: tell it now
     if (overlayEditing && !overlayGameLayer) overlay.webContents.send("overlay-edit", true);
     overlay.webContents.send("overlay-state", { hidden: overlayHidden, editing: overlayEditing });
+    if (gamePanel) overlay.webContents.send("overlay-panel", gamePanel);
     if (Date.now() < overlayNoteUntil) overlay.webContents.send("overlay-note", overlayNoteText || "Overlay hidden" + (hotkeys && hotkeys.label("hide") ? ` (${hotkeys.label("hide")})` : ""));
   });
-  overlay.on("closed", () => { overlay = null; overlayEditing = false; overlayInteractive = false; });
+  overlay.on("closed", () => { overlay = null; overlayEditing = false; overlayInteractive = false; gamePanel = null; clearTimeout(gamePanelAck); });
 }
 
 function syncOverlay() {
@@ -1085,11 +1172,11 @@ function syncOverlay() {
   const note = Date.now() < overlayNoteUntil;
   const asks = (!!overlayAlarm || !!overlayAsk) && !mainInFront && !(overlayHidden && overlayHideAlarmsToo);
   const widgets = overlayWanted && !overlayHidden && !(overlayHideWhenFocused && mainInFront);
-  const show = (overlayEditing && !overlayGameLayer) || asks || widgets || (note && (!mainInFront || overlayNoteForce));
+  const show = !!gamePanel || (overlayEditing && !overlayGameLayer) || asks || widgets || (note && (!mainInFront || overlayNoteForce));
   if (show && !overlay) makeOverlay();
   if (!overlay) return;
   if (show) {
-    const d = displays.getPrimaryDisplay();
+    const d = gamePanel ? gamePanelDisplay() : displays.getPrimaryDisplay();
     overlay.setBounds(d.bounds);
     if (!overlay.isVisible()) overlay.showInactive();
     overlay.setAlwaysOnTop(true, "screen-saver");

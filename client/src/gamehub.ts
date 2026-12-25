@@ -756,11 +756,18 @@ useGames.subscribe((g) => {
   }
 });
 
-/** The Llamble key: the panel over a full-screen game; a game in its own full-screen window
- *  brings Llamble forward at its lobby instead (the game's window can't hold the panel). */
-export function llambleKey() {
+/** The Llamble key. Over a game's own window (`over`: the app saw it showing, in the window,
+ *  full screen or in its own full-screen window): the panel in the see-through overlay window,
+ *  right over the running game, like Steam's overlay. Over a web game: the page's panel (the
+ *  game is part of the page). Otherwise a game in its own window brings Llamble to its lobby. */
+export function llambleKey(over = false) {
   const f = useGames.getState().frame;
   if (!f) return;
+  if (over && f.native && window.llambleNative?.gameOverlayPanel) {
+    const p = pkg(f.package);
+    window.llambleNative.gameOverlayPanel({ name: p ? gameName(p.id, f.game) : "Game", leaveFull: !!f.full && !f.native.standalone, key: hotkeyLabel("llamble") });
+    return;
+  }
   if (f.native?.standalone) {
     showFrame(false);
     openGameHub(f.package);
@@ -774,6 +781,28 @@ export function setGamePanel(open: boolean) {
   const f = useGames.getState().frame;
   if (open && !f) return;
   useGames.setState({ panel: open });
+}
+
+/** One button of the Llamble panel: the page's own, or the overlay's over a game's window
+ *  (the overlay has already closed itself and given the game back its focus where it should). */
+export function gamePanelAction(a: string) {
+  const f = useGames.getState().frame;
+  if (a === "mute") return toggleMute();
+  if (a === "deafen") return toggleDeafen();
+  if (a === "back") return setGamePanel(false);
+  if (!f) return;
+  if (a === "close") return closeGame();
+  if (a === "leavefull") return void setGameFullscreen(false);
+  if (a === "llamble" || a === "lobby") {
+    if (f.native?.standalone) {
+      // its own full-screen window: Llamble comes forward, the game keeps running behind it
+      useGames.setState({ panel: false });
+      showFrame(false);
+      if (a === "lobby") openGameHub(f.package);
+      return;
+    }
+    return void backToLlamble(a === "lobby");
+  }
 }
 
 /** From the panel: Llamble, where you were (the game keeps running; the lobby can bring it back). */

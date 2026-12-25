@@ -17,7 +17,7 @@ import { loadPlay, usePlay } from "./play";
 import { currentChannelId, homeOf, memberName, mentionsMe, onEvent, selectChannel, totalUnreadBadge, useStore } from "./store";
 import { openModal } from "./ui";
 import { toggleDeafen, toggleMute } from "./voice";
-import { llambleKey } from "./gamehub";
+import { gamePanelAction, llambleKey } from "./gamehub";
 import { sounds } from "./sounds";
 import { autoEffect, playEffect } from "./effects";
 import { pushOverlayAlert, startOverlayFeed } from "./overlay";
@@ -89,13 +89,18 @@ export default function App() {
     const a = n.onHotkey((k) => {
       if (k === "mute") toggleMute();
       else if (k === "deafen") toggleDeafen();
-      // over a full-screen game: the Llamble panel (the app already came to the front)
+      // over a full-screen web game: the page's Llamble panel (the app already came to the front)
       else if (k === "llamble") llambleKey();
+      // over a game's own window: the panel in the overlay window, right over the game
+      else if (k === "llamble-over") llambleKey(true);
     });
+    // the overlay panel's buttons (over a game's own window)
+    const c = n.onGamePanelAction?.((a) => gamePanelAction(a));
     const b = n.onInvite((code) => openModal({ kind: "joinInvite", code }));
     return () => {
       a();
       b();
+      c?.();
     };
   }, []);
 

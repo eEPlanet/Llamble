@@ -1,8 +1,9 @@
 // Entry for the Windows app's transparent overlay window (index.html#overlay).
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ScreenOverlay } from "./components/Overlay";
 import { AlarmCard, type AlarmView } from "./components/Alarms";
 import { useOverlayPrefs, type OverlaySnapshot } from "./overlay";
+import { GamePanelCard } from "./components/GamePanelCard";
 
 type AlarmPayload = AlarmView & { kind: "alarm"; only?: boolean };
 
@@ -14,6 +15,9 @@ export function OverlayApp() {
   // hidden with the hide key; a short note when that happens
   const [hidden, setHidden] = useState(false);
   const [note, setNote] = useState("");
+  // the Llamble panel over a game's own window (the Llamble key), like Steam's overlay
+  const [panel, setPanel] = useState<{ name: string; leaveFull: boolean; key: string } | null>(null);
+  const panelOpen = useRef(false);
   const hideAlarmsToo = useOverlayPrefs((p) => p.hideAlarmsToo);
   useEffect(() => {
     document.body.classList.add("overlay-window");
@@ -35,7 +39,18 @@ export function OverlayApp() {
       clearTimeout(noteTimer);
       if (t) noteTimer = setTimeout(() => setNote(""), 5000);
     });
-    const key = (e: KeyboardEvent) => e.key === "Escape" && n.edit(false);
+    const g = n.onPanel?.((p) => {
+      setPanel(p);
+      panelOpen.current = !!p;
+      // the main process gives the screen back if this never says the panel is up
+      if (p) requestAnimationFrame(() => n.panelAction?.("shown"));
+    });
+    // Esc closes the panel (this window has the keyboard only while it's open) or ends moving widgets
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (panelOpen.current) n.panelAction?.("back");
+      else n.edit(false);
+    };
     window.addEventListener("keydown", key);
     return () => {
       a();
@@ -44,6 +59,7 @@ export function OverlayApp() {
       d?.();
       e?.();
       f?.();
+      g?.();
       clearTimeout(noteTimer);
       window.removeEventListener("keydown", key);
     };
@@ -76,6 +92,11 @@ export function OverlayApp() {
               </button>
             </div>
           </div>
+        </div>
+      )}
+      {panel && (
+        <div className="gp-ov">
+          <GamePanelCard name={panel.name} muted={!!snap?.muted} deafened={!!snap?.deafened} keyLabel={panel.key} leaveFull={panel.leaveFull} act={(a) => n.panelAction?.(a)} />
         </div>
       )}
       {alarm && !quiet && (

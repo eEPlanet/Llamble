@@ -107,6 +107,13 @@ contextBridge.exposeInMainWorld("llambleNative", {
   // the "how to get back" note over everything (native games' windows too)
   fullscreenNote: (text) => ipcRenderer.send("fullscreen-note", String(text || "")),
   llambleKeyWanted: (on) => ipcRenderer.send("llamble-key-wanted", !!on),
+  // the Llamble panel drawn over a game's own window (the overlay window), like Steam's overlay
+  gameOverlayPanel: (info) => ipcRenderer.send("game-overlay-panel", info ? { name: String(info.name || ""), leaveFull: !!info.leaveFull, key: String(info.key || "") } : null),
+  onGamePanelAction: (cb) => {
+    const h = (_e, a) => cb(String(a));
+    ipcRenderer.on("game-panel-action", h);
+    return () => ipcRenderer.removeListener("game-panel-action", h);
+  },
   onHotkey: (cb) => {
     const h = (_e, k) => cb(k);
     ipcRenderer.on("hotkey", h);
@@ -225,6 +232,13 @@ contextBridge.exposeInMainWorld("llambleNative", {
       return () => ipcRenderer.removeListener("alarm-action", h);
     },
     // a game lobby question (Join / Not now) shown over another game
+    // the Llamble panel over a game (sent by the main process); the panel's buttons
+    onPanel: (cb) => {
+      const h = (_e, p) => cb(p);
+      ipcRenderer.on("overlay-panel", h);
+      return () => ipcRenderer.removeListener("overlay-panel", h);
+    },
+    panelAction: (a) => ipcRenderer.send("overlay-panel-action", String(a)),
     ask: (p, id) => ipcRenderer.send("overlay-ask", p ? { ...p } : { clear: String(id || "") }),
     askAnswer: (a) => ipcRenderer.send("overlay-ask-action", { id: String(a.id), yes: !!a.yes }),
     onAsk: (cb) => {

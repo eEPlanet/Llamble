@@ -11,13 +11,14 @@ import { openModal, toast } from "../ui";
 import {
   enterSpace, loadPlaces, newLobby, playSolo, soloGame, launchGame, loadOwnGames, playOwnSlug, type OwnGame, type GameOption, type LobbyAccess, type LobbyChannel, type Places, type Reach,
   askToJoin, call, canPlay, checkGameUpdates, closeGame, okGameRating, updateGame, gameName, hostLobby, hubPackage, joinLobby, leaveLobby, lobbiesFrom, lobbyFilters, loadGames, myCall, openGame, openGameHub, openLauncher, passesFilters, pkg, RATINGS, ratingName, setLobbyFilters, reportGameArea, setFrameWindow, setGameFullscreen,
-  showFrame, shownHubs, startFromSheet, backToLlamble, nativeGame, retryNative, deviceState, downloadGame, uninstallGame, refreshDevice, sizeText, nativeFor, setGamePanel, useFullNote, startLobby, useGames, type GameInfo, type GamePackage, type GameStatus, type JoinRule, type Lobby, type LobbyListing, type LobbyMember, type LobbyOrigin, type Tournament,
+  showFrame, shownHubs, startFromSheet, backToLlamble, nativeGame, retryNative, deviceState, downloadGame, uninstallGame, refreshDevice, sizeText, nativeFor, setGamePanel, gamePanelAction, useFullNote, startLobby, useGames, type GameInfo, type GamePackage, type GameStatus, type JoinRule, type Lobby, type LobbyListing, type LobbyMember, type LobbyOrigin, type Tournament,
 } from "../gamehub";
 import { answerAsk, askButtons, askText, useAsks } from "../gameask";
 import { setGameVoiceWanted, useGameVoice } from "../gamevoice";
 import { leaveVoice, toggleDeafen, toggleMute, useVoice } from "../voice";
 import { hotkeyLabel } from "../overlay";
 import { useIsPhone } from "../phone";
+import { GamePanelCard } from "./GamePanelCard";
 import { useApps } from "../apps";
 import type { LobbySheet } from "../gamehub";
 import { Avatar, Icon, Toggle } from "./common";
@@ -2654,46 +2655,8 @@ function FullEdge() {
 function GamePanel({ name }: { name: string }) {
   const muted = useVoice((v) => v.muted);
   const deafened = useVoice((v) => v.deafened);
-  const first = useRef<HTMLButtonElement>(null);
-  useEffect(() => first.current?.focus(), []);
   const key = window.llambleNative?.fullscreen ? hotkeyLabel("llamble") : "";
-  return (
-    <div className="game-panel-back" onMouseDown={(e) => e.target === e.currentTarget && setGamePanel(false)}>
-      <div className="game-panel" role="dialog" aria-label="Llamble">
-        <div className="game-panel-head">
-          <Icon name="gamepad" size={20} />
-          <div className="grow">
-            <div className="bold">{name}</div>
-            <div className="muted small">The game keeps running while this is open.</div>
-          </div>
-        </div>
-        <button ref={first} className="btn primary game-panel-btn" onClick={() => setGamePanel(false)}>
-          Back to the game
-        </button>
-        <button className="btn secondary game-panel-btn" onClick={() => backToLlamble(false)}>
-          <Icon name="home" size={18} /> Go to Llamble
-        </button>
-        <button className="btn secondary game-panel-btn" onClick={() => backToLlamble(true)}>
-          <Icon name="users" size={18} /> Lobby
-        </button>
-        <button className="btn secondary game-panel-btn" onClick={() => setGameFullscreen(false)}>
-          <Icon name="screen" size={18} /> Leave full screen
-        </button>
-        <div className="game-panel-row">
-            <button className={"btn game-panel-btn " + (muted ? "red" : "secondary")} onClick={() => toggleMute()} aria-pressed={!!muted}>
-              <Icon name={muted ? "micOff" : "mic"} size={18} /> {muted ? "Unmute" : "Mute"}
-            </button>
-            <button className={"btn game-panel-btn " + (deafened ? "red" : "secondary")} onClick={() => toggleDeafen()} aria-pressed={!!deafened}>
-              <Icon name={deafened ? "headsetOff" : "headset"} size={18} /> {deafened ? "Undeafen" : "Deafen"}
-            </button>
-        </div>
-        <button className="btn link game-panel-close" onClick={() => closeGame()}>
-          Close the game
-        </button>
-        <div className="muted small game-panel-foot">{key ? `${key} opens this from inside the game. Esc closes it.` : "Esc closes this."}</div>
-      </div>
-    </div>
-  );
+  return <GamePanelCard name={name} muted={!!muted} deafened={!!deafened} keyLabel={key} leaveFull={true} act={gamePanelAction} />;
 }
 
 /** Where a native game draws: the app places the game's window over this area and follows it

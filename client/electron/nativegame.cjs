@@ -439,7 +439,8 @@ module.exports = {
  * Wires the native game into the app. `getWin` returns the Llamble window; `send(channel, v)`
  * talks to its page. One game runs at a time.
  */
-function init({ ipcMain, app, screen, getWin, send }) {
+function init({ ipcMain, app, screen, getWin, send, onChange }) {
+  const changed = () => { try { if (onChange) onChange(); } catch {} };
   const { spawn, execFile } = require("child_process");
   const PLATFORM = platformKey();
   let game = null; // { proc, pkg, embedded, standalone, handle, area, out }
@@ -450,6 +451,7 @@ function init({ ipcMain, app, screen, getWin, send }) {
     const g = game;
     game = null;
     if (!g) return;
+    changed();
     try { g.proc.stdin.end(); } catch {}
     try { g.proc.kill(); } catch {}
     if (g.embedded && PLATFORM === "linux-x64" && x11 && g.handle) x11.place(g.handle, { shown: false });
@@ -578,10 +580,12 @@ function init({ ipcMain, app, screen, getWin, send }) {
       if (game === g) {
         game = null;
         emit({ type: "exit", package: g.pkg, code });
+        changed();
       }
     };
     proc.on("exit", gone);
     proc.on("error", () => gone(-1));
+    changed();
     return { ok: true, platform: PLATFORM, embedded, standalone };
   }
 
@@ -668,7 +672,18 @@ function init({ ipcMain, app, screen, getWin, send }) {
     if (!g) return null;
     return { embedded: !!g.embedded, standalone: !!g.standalone, shown: !!g.shown && !!g.handle };
   }
-  return { stop, running, platform: PLATFORM };
+  /** The game gets the keyboard and mouse back (the Llamble panel over it closed). */
+  function focus() {
+    const g = game;
+    if (!g) return;
+    if (PLATFORM === "windows-x64" && g.handle) {
+      require("./helper.cjs").ask(`focus ${g.proc.pid} ${g.handle}`);
+    } else {
+      const win = getWin();
+      if (win && !win.isDestroyed() && g.embedded) win.focus();
+    }
+  }
+  return { stop, running, focus, platform: PLATFORM };
 }
 
 module.exports.init = init;
