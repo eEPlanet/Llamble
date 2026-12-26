@@ -4,156 +4,121 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Get Llamble</title>
-<meta name="description" content="Download Llamble for Windows or Android, open it in your browser, or run your own Llamble server." />
+<meta name="description" content="Join your group on Llamble, just play, or run your own Llamble instance. For Windows, Android and any browser." />
 <link rel="icon" href="../favicon.png" />
 <meta property="og:title" content="Get Llamble" />
-<meta property="og:description" content="Download Llamble for Windows or Android, open it in your browser, or run your own." />
+<meta property="og:description" content="Join your group on Llamble, just play, or run your own Llamble instance." />
 <meta property="og:image" content="https://llamble.com/logo.jpg" />
-<link rel="stylesheet" href="../style.css" />
+<!-- The store's Get Llamble button opens this page, so it wears the store's look: colors, top bar,
+     buttons and footer are copied from Llamble-Store src/pages.rs (CSS and layout). Change both together.
+     Words: the app is "Llamble"; what people join or run is a "Llamble instance". -->
 <style>
-  .get-hero { text-align: center; padding: 26px 0 48px; }
-  .get-hero > img { width: 88px; height: 88px; }
-  .get-hero h1 { font-size: clamp(32px, 6vw, 46px); line-height: 1.15; margin: 10px 0 8px; letter-spacing: -0.5px; }
-  .get-hero .lead { color: var(--muted); font-size: 19px; max-width: 600px; margin: 0 auto 26px; }
-  .get-dl { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
-  .get .btn { min-height: 52px; justify-content: center; text-align: center; font-family: inherit; cursor: pointer; }
-  .get .btn:active { transform: scale(.98); }
-  .get a:focus-visible, .get button:focus-visible, .get input:focus-visible { outline: 3px solid #ffc27a; outline-offset: 2px; }
-  .get section { padding: 44px 0; }
-  .get .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-  .get .trio { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
-  .get .card { display: flex; flex-direction: column; border-top: 4px solid var(--c, var(--line)); }
-  .get .card p { margin-bottom: 14px; }
-  .get .card .btn { margin-top: auto; font-size: 16px; padding: 12px 16px; }
-  .get .card ol { margin: 4px 0 0; padding-left: 20px; }
-  .get .card li { margin: 6px 0; }
-  .get .soon { display: inline-block; vertical-align: middle; margin-left: 6px; font-size: 12px; font-weight: 700; padding: 3px 10px; border-radius: 999px; background: #24476a; color: #a9dcff; }
-  .get label { font-size: 15px; color: var(--muted); display: block; margin-bottom: 6px; }
-  .get input { width: 100%; min-height: 48px; padding: 10px 12px; border-radius: 10px; border: 1px solid #5a6784; background: #0f131c; color: var(--text); font: inherit; margin-bottom: 12px; }
-  .c-app { --c: var(--orange); } .c-play { --c: #5cc8ff; } .c-host { --c: var(--green); }
-  @media (max-width: 760px) {
-    .get .pair, .get .trio { grid-template-columns: 1fr; }
-    .get-dl .btn { width: 100%; }
-    .get-hero { padding: 10px 0 34px; }
-  }
-  @media (prefers-reduced-motion: reduce) { .get .btn { transition: none; } .get .btn:hover, .get .btn:active { transform: none; } }
+:root{--bg:#1b1c20;--bg0:#111214;--bg2:#2b2d31;--bg3:#404249;--line:#3d3f45;--text:#f2f3f5;--muted:#b5bac1;--orange:#f0a24a}
+*{box-sizing:border-box}html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.6 Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+a{color:var(--orange);text-decoration:none}a:hover{color:#ffc27a;text-decoration:underline}
+a:focus-visible,button:focus-visible,input:focus-visible{outline:3px solid #ffc27a;outline-offset:2px}
+.wrap{max-width:1440px;margin:0 auto;padding:0 32px}
+header.top{background:var(--bg0);border-bottom:3px solid transparent;border-image:linear-gradient(90deg,#f0a24a,#ff5e9c 30%,#a06bff 60%,#4f7cff 85%,#3ccf8e) 1}
+.bar{max-width:1440px;margin:0 auto;min-height:64px;padding:10px 32px;display:flex;align-items:center;gap:12px 28px;flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:18px;color:var(--text);flex:none}
+.brand:hover{color:var(--text);text-decoration:none}.brand img{width:30px;height:30px}
+.sections{display:flex;gap:6px}
+.sections a{padding:10px 16px;border-radius:8px;color:var(--muted);font-weight:600;white-space:nowrap}
+.sections a:hover{color:var(--text);text-decoration:none;background:rgba(255,255,255,.06)}
+.search{flex:1 1 220px;max-width:420px;margin:0}
+input{width:100%;padding:11px 12px;border-radius:10px;border:1px solid var(--line);background:#1e1f22;color:inherit;font:inherit}
+.search input{height:40px;border:0;border-radius:8px;background:var(--bg2);padding:0 14px;font-size:14px}
+input::placeholder{color:var(--muted)}
+.me{margin-left:auto;display:flex;align-items:center;gap:8px 16px;flex-wrap:wrap}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:10px;padding:10px 16px;border-radius:12px;font:inherit;font-weight:700;font-size:15px;line-height:1.3;text-align:center;border:1px solid transparent;cursor:pointer;background:var(--orange);color:#1e1f22;transition:transform .1s,background .15s,filter .15s}
+.btn:hover{background:#ffb866;color:#1e1f22;transform:translateY(-1px);text-decoration:none}.btn:active{transform:scale(.98)}
+.btn.ghost{background:var(--bg2);color:var(--text);border-color:var(--line)}.btn.ghost:hover{background:var(--bg3);color:var(--text)}
+.btn.small{padding:7px 14px;font-size:14px;border-radius:10px}
+.me .here{background:linear-gradient(135deg,#f0a24a,#ff6f91);color:#1e1f22}.me .here:hover{filter:brightness(1.08)}
+main{max-width:1240px;margin:0 auto;padding:22px 0 40px}
+footer{border-top:1px solid var(--line);padding:30px 0 50px;color:var(--muted);font-size:14px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:10px}
+footer a{color:var(--muted)}footer a:hover{color:var(--text)}
+
+/* the page */
+.hero{display:flex;align-items:center;justify-content:center;gap:18px;margin:0 0 20px}
+.hero img{width:64px;height:64px}
+.hero h1{margin:0;font-size:34px;line-height:1.15;letter-spacing:-.5px}.hero p{margin:4px 0 0;color:#dfe1e6}
+.c-app{--c:#f0a24a}.c-play{--c:#5cc8ff}.c-host{--c:#3ccf8e}
+.ways{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;align-items:stretch}
+.way{scroll-margin-top:12px;border-radius:18px;padding:18px;border:1px solid color-mix(in srgb,var(--c) 45%,transparent);border-top:6px solid var(--c);background:linear-gradient(180deg,color-mix(in srgb,var(--c) 20%,var(--bg2)),var(--bg2) 190px);display:flex;flex-direction:column;gap:12px}
+.who{display:flex;align-items:center;gap:12px}
+.ic{width:44px;height:44px;flex:none;border-radius:12px;display:grid;place-items:center;font-size:22px;background:color-mix(in srgb,var(--c) 28%,transparent)}
+.who h2{margin:0;font-size:20px;line-height:1.25}.who span{color:var(--c);font-weight:700;font-size:14px}
+.lead{margin:0;color:#dfe1e6;font-size:14.5px;line-height:1.5}
+.opt{background:var(--bg);border-radius:12px;padding:12px 14px;display:flex;flex-direction:column;gap:6px}
+.opt h3{margin:0;font-size:15px;line-height:1.35}.opt p{margin:0;color:var(--muted);font-size:13.5px;line-height:1.45}
+.opt .btn{min-height:44px;margin-top:2px}.opt small{font-size:12.5px;color:var(--muted)}
+.opt .c{background:var(--c);color:#16171a}.opt .c:hover{background:var(--c);filter:brightness(1.1)}
+.opt .soon{background:var(--bg3);color:#d5d8dd;cursor:default}.opt .soon:hover{transform:none;background:var(--bg3)}
+.opt form{display:flex;gap:8px;margin:2px 0 0}.opt form input{min-height:44px;min-width:0}.opt form .btn{margin:0;flex:none}
+.pick{display:none}
+@media(max-width:900px){
+.ways{grid-template-columns:1fr}main{padding-top:16px}
+.hero{margin-bottom:14px}.hero img{display:none}.hero h1{font-size:30px;text-align:center}.hero p{text-align:center}
+.pick{display:grid;gap:10px;margin:0 0 22px}
+.pick a{display:flex;gap:14px;align-items:center;min-height:64px;padding:10px 14px;border-radius:14px;color:var(--text);border:1px solid color-mix(in srgb,var(--c) 45%,transparent);border-left:6px solid var(--c);background:color-mix(in srgb,var(--c) 14%,var(--bg2))}
+.pick a:hover{text-decoration:none;color:var(--text)}.pick a:active{transform:scale(.98)}
+.pick b{display:block;line-height:1.3}.pick span{color:#d5d8dd;font-size:13.5px}
+}
+@media(max-width:760px){.wrap{padding:0 16px}.bar{padding:10px 16px;gap:10px 14px}.sections{order:3;width:100%;overflow-x:auto}.search{order:4;max-width:none;flex-basis:100%}.me{gap:4px 10px}.me .btn{padding:7px 11px}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}.btn,.pick a{transition:none}.btn:hover,.btn:active,.pick a:active{transform:none}}
 </style>
 </head>
-<body class="get">
+<body>
+<header class="top"><div class="bar"><a class="brand" href="https://store.llamble.com/"><img src="../icon.png" alt="" />Llamble Store</a><nav class="sections" aria-label="Store sections"><a href="https://store.llamble.com/">Home</a><a href="https://store.llamble.com/browse?kind=game">Games</a><a href="https://store.llamble.com/browse?kind=app">Apps</a><a href="https://store.llamble.com/browse?kind=space">Spaces</a></nav><form class="search" action="https://store.llamble.com/browse" role="search"><input name="q" type="search" aria-label="Search the store" placeholder="Search games, apps and spaces" /></form><div class="me"><a class="btn small here" href="./" aria-current="page">Get Llamble</a><a class="btn small" href="https://store.llamble.com/">Go to the store</a></div></div></header>
 <div class="wrap">
-  <header class="top">
-    <a class="brand" href="../"><img src="../icon.png" alt="" />Llamble</a>
-    <nav>
-      <a href="../#tour">Tour</a>
-      <a href="../news.html">News</a>
-      <a href="https://store.llamble.com">Store</a>
-      <a href="https://github.com/eEPlanet/Llamble">GitHub</a>
-    </nav>
-  </header>
+<main>
+<div class="hero"><img src="../icon.png" alt="" /><div><h1>Get Llamble</h1><p>Chat, voice, games and apps with your people. Pick the one that sounds like you.</p></div></div>
 
-  <div class="get-hero">
-    <img src="../icon.png" alt="" />
-    <h1>Get Llamble</h1>
-    <p class="lead">One app for chat, voice and games with your people.</p>
-    <div class="get-dl">
-      <a class="btn primary" id="dl-win" href="https://github.com/eEPlanet/Llamble/releases/latest/download/Llamble-Setup.exe">Download for Windows</a>
-      <a class="btn ghost" id="dl-apk" href="https://github.com/eEPlanet/Llamble/releases/latest/download/Llamble.apk">Download for Android</a>
-    </div>
-    <div class="version"><span id="ver">Free · updates itself</span><br />On a Mac, Linux or iPhone, <a href="#web">use it in your browser</a>.</div>
-  </div>
+<nav class="pick" aria-label="Three ways to use Llamble">
+<a class="c-app" href="#app"><div class="ic" aria-hidden="true">💬</div><div><b>I was invited to an instance</b><span>Get the Llamble app</span></div></a>
+<a class="c-play" href="#play"><div class="ic" aria-hidden="true">🎮</div><div><b>I just want to play</b><span>No instance needed: Llamble Play</span></div></a>
+<a class="c-host" href="#host"><div class="ic" aria-hidden="true">🏠</div><div><b>I want to run my own</b><span>Host an instance for your people</span></div></a>
+</nav>
+
+<div class="ways">
+<section id="app" class="way c-app">
+<div class="who"><div class="ic" aria-hidden="true">💬</div><div><h2>I was invited</h2><span>Llamble, the full app</span></div></div>
+<p class="lead">For people who belong to a Llamble instance or were sent an invite. Chat, voice, video, screen sharing, games and apps on your group's own server.</p>
+<div class="opt"><h3>💻 Windows</h3><p>Push-to-talk hotkeys, screen sharing with sound, notifications, and your games from the store.</p><a class="btn c" href="https://github.com/eEPlanet/Llamble/releases/latest/download/Llamble-Setup.exe">Download for Windows</a></div>
+<div class="opt"><h3>📱 Android</h3><p>Calls with the screen off, notifications while it's closed, and your games on your phone.</p><a class="btn c" href="https://github.com/eEPlanet/Llamble/releases/latest/download/Llamble.apk">Download for Android</a><small>Open it and allow installing from your browser.</small></div>
+<div class="opt"><h3>🌐 In a browser</h3><p>No install. Open your invite link, or type your instance's address.</p><form id="go"><input name="a" aria-label="Your instance's address" placeholder="chat.example.com" autocomplete="url" autocapitalize="none" spellcheck="false" inputmode="url" required /><button class="btn ghost">Open</button></form><small>Mac, Linux and iPhone: use the browser for now.</small></div>
+</section>
+
+<!-- When Llamble Play opens to everyone: change "Coming soon" here, and turn the gray button into a link. -->
+<section id="play" class="way c-play">
+<div class="who"><div class="ic" aria-hidden="true">🎮</div><div><h2>I just want to play</h2><span>Llamble Play · Coming soon</span></div></div>
+<p class="lead">No instance to join? Llamble Play is where anyone can find a game, match with other players and talk on voice while you play. Games only: no servers to set up.</p>
+<div class="opt"><h3>💻 In the Llamble app</h3><p>The same app, so there's nothing extra to download. When Play opens, choose "Skip for now, just play" on its first screen.</p><a class="btn c" href="#app">Get the Llamble app</a></div>
+<div class="opt"><h3>🌐 In your browser</h3><p>Sign in with your store account and play. No install.</p><span class="btn soon">Coming soon</span></div>
+<div class="opt"><h3>🎲 See the games</h3><p>Look through what's on the store while you wait.</p><a class="btn ghost" href="https://store.llamble.com/browse?kind=game">Games on the store</a></div>
+</section>
+
+<section id="host" class="way c-host">
+<div class="who"><div class="ic" aria-hidden="true">🏠</div><div><h2>I want to run my own</h2><span>Your own Llamble instance</span></div></div>
+<p class="lead">Host the server for your family, friends or group. Everything stays on your machine, and you decide who gets in.</p>
+<div class="opt"><h3>🖥️ Windows server</h3><p>One installer. Runs on the PC that stays on in your house.</p><a class="btn c" href="https://github.com/eEPlanet/Llamble/releases/latest/download/LlambleServer-Setup.exe">Download Llamble Server</a></div>
+<div class="opt"><h3>🐳 Docker, TrueNAS, Unraid, Linux</h3><p>Step-by-step install guides for NAS boxes and Linux servers.</p><a class="btn ghost" href="../#server">Install guides</a></div>
+<div class="opt"><h3>📖 Learn more</h3><p>What Llamble is, how it works, the source code and release notes.</p><a class="btn ghost" href="../">Visit llamble.com</a><small><a href="https://github.com/eEPlanet/Llamble/releases">All versions and release notes</a></small></div>
+</section>
 </div>
-
-<section id="app">
-  <div class="wrap">
-    <h2>After you install</h2>
-    <p class="sub">Llamble connects you to a server that someone you know runs. We call that a Llamble.</p>
-    <div class="pair">
-      <div class="card c-app">
-        <h3>I was invited to a Llamble</h3>
-        <ol>
-          <li>Run the file you downloaded. Android asks you to allow installing from your browser first.</li>
-          <li>Open the invite link you were sent, or type your Llamble's address into the app.</li>
-          <li>Make your account, and you're in.</li>
-        </ol>
-      </div>
-      <!-- Llamble Play: when "Skip, just play" has shipped in the app and Play is open to
-           everyone, drop the "Coming soon" tag and say how to get there. -->
-      <div class="card c-play" id="play">
-        <h3>I don't have one, I just want to play <span class="soon">Coming soon</span></h3>
-        <p><b>Llamble Play</b> will let you find a game and people to play with, no server needed. It will be in this same app, so there's nothing else to download.</p>
-        <p>Until it opens, ask a friend for an invite to theirs, or <a href="#host">run your own</a>.</p>
-      </div>
-    </div>
-  </div>
-</section>
-
-<section id="web">
-  <div class="wrap split">
-    <div>
-      <h2>No install? Use your browser</h2>
-      <p class="sub">Every Llamble has its own web address, with chat, voice and video included. If you were sent an invite link, just open it. On a phone, choose <b>Add to Home Screen</b> and it opens like an app.</p>
-    </div>
-    <form class="card c-app" id="go">
-      <label for="addr">Your Llamble's address</label>
-      <input id="addr" name="addr" placeholder="chat.example.com" autocomplete="url" autocapitalize="none" spellcheck="false" inputmode="url" required />
-      <button class="btn primary" type="submit">Open</button>
-    </form>
-  </div>
-</section>
-
-<section id="host">
-  <div class="wrap">
-    <h2>Run your own Llamble</h2>
-    <p class="sub">Host it for your family, friends or community. It runs on your machine, and you decide who gets in.</p>
-    <div class="trio">
-      <div class="card c-host">
-        <h3>On a Windows PC</h3>
-        <p>One installer that lives in the tray. People can join while that PC is on.</p>
-        <a class="btn primary" href="https://github.com/eEPlanet/Llamble/releases/latest/download/LlambleServer-Setup.exe">Download Llamble Server</a>
-      </div>
-      <div class="card c-host">
-        <h3>On a NAS or Linux</h3>
-        <p>TrueNAS or any machine with Docker: copy, paste and start. Unraid and Proxmox have guides too.</p>
-        <a class="btn ghost" href="../#server">See how to install it</a>
-      </div>
-      <div class="card c-host">
-        <h3>Not sure yet?</h3>
-        <p>Take the tour of what Llamble does, or read the code yourself. It's all public.</p>
-        <a class="btn ghost" href="../">Visit llamble.com</a>
-      </div>
-    </div>
-  </div>
-</section>
-
-<div class="wrap">
-  <footer>
-    <span><a href="https://github.com/eEPlanet/Llamble/releases">All versions and release notes</a> · <a href="https://github.com/eEPlanet/Llamble/blob/main/LICENSE.md">License</a></span>
-    <span><a href="../privacy.html">Privacy</a> · <a href="https://github.com/eEPlanet/Llamble/issues">Report a problem</a></span>
-  </footer>
+</main>
+<footer><span>Llamble by eE Planet</span><span><a href="https://store.llamble.com/">Llamble Store</a> · <a href="https://store.llamble.com/redeem">Redeem a key</a> · <a href="https://store.llamble.com/studio">For developers</a> · <a href="../">llamble.com</a> · <a href="../privacy.html">Privacy</a></span></footer>
 </div>
-
 <script>
-  // on an Android phone, the Android download is the main button
-  if (/Android/i.test(navigator.userAgent)) {
-    const win = document.getElementById("dl-win"), apk = document.getElementById("dl-apk");
-    apk.className = "btn primary";
-    win.className = "btn ghost";
-    win.before(apk);
-  }
-  // show the newest version number
-  fetch("https://api.github.com/repos/eEPlanet/Llamble/releases/latest")
-    .then((r) => (r.ok ? r.json() : null))
-    .then((j) => {
-      if (j && j.tag_name) document.getElementById("ver").textContent = `Version ${j.tag_name.replace(/^v/, "")} · free · updates itself`;
-    })
-    .catch(() => {});
-  document.getElementById("go").addEventListener("submit", (e) => {
-    e.preventDefault();
-    let a = document.getElementById("addr").value.trim().replace(/\/+$/, "");
-    if (!a) return;
-    if (!/^https?:\/\//i.test(a)) a = "https://" + a;
-    location.href = a;
-  });
+document.getElementById("go").addEventListener("submit", (e) => {
+  e.preventDefault();
+  let a = e.target.a.value.trim().replace(/\/+$/, "");
+  if (!a) return;
+  if (!/^https?:\/\//i.test(a)) a = "https://" + a;
+  location.href = a;
+});
 </script>
 </body>
 </html>
