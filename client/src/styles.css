@@ -2212,6 +2212,9 @@ label.perm-row select { width: auto; min-width: 180px; margin-top: 0; flex: 0 0 
 .running-row ul { margin: 2px 0 0; padding-left: 18px; }
 .app-space-body { flex: 1; display: flex; min-height: 0; }
 .app-space-body .app-frame { flex: 1; }
+.device-saves-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 12px; }
+.device-saves-bar .grow { flex-basis: 240px; }
+.device-save { flex-wrap: wrap; gap: 8px; }
 .app-space-chat { width: 340px; max-width: 45%; border-left: 1px solid var(--border, #333); display: flex; flex-direction: column; min-height: 0; }
 .apps-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px; }
 .app-tile { background: var(--bg-2, rgba(255,255,255,0.04)); border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 8px; }

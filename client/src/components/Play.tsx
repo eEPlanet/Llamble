@@ -8,9 +8,11 @@ import { toast } from "../ui";
 import { isGameHub, loadGames, openGameHub } from "../gamehub";
 import { atPlay, homeLlamble, leavePlay, takePlayOpen } from "../playlink";
 import type { Friend } from "../types";
+import { deviceAppOf, isDeviceAppView } from "../deviceapps";
 import { logout } from "../App";
 import { CallScreens } from "./Calls";
 import { ContextMenu, Toasts } from "./common";
+import { DeviceAppView, DeviceSaves } from "./DeviceApps";
 import { GameAsks, GameFrame, GameHubView, GameInvitePicker, GameInvites, GameLauncher, GamesPage, StartLobbySheet } from "./GameHub";
 import { Modals } from "./Modals";
 import { SafetyLinks } from "./Safety";
@@ -24,10 +26,11 @@ export function PlayShell() {
   const conn = useStore((s) => s.conn);
   const [tab, setTab] = useState<Tab>("games");
   const hub = isGameHub(selectedGuild);
+  const app = isDeviceAppView(selectedGuild);
   const go = (t: Tab) => {
     setTab(t);
     // out of a game's page, back to the list
-    if (hub) useStore.setState({ selectedGuild: "@home" });
+    if (hub || app) useStore.setState({ selectedGuild: "@home" });
   };
   // moved here from your own Llamble by picking a game: straight to its page
   useEffect(() => {
@@ -68,12 +71,12 @@ export function PlayShell() {
             ["you", "You"],
           ] as const
         ).map(([k, v]) => (
-          <button key={k} role="tab" aria-selected={tab === k && !hub} className={"play-tab" + (tab === k && !hub ? " on" : "")} onClick={() => go(k)}>
+          <button key={k} role="tab" aria-selected={tab === k && !hub && !app} className={"play-tab" + (tab === k && !hub && !app ? " on" : "")} onClick={() => go(k)}>
             {v}
           </button>
         ))}
       </nav>
-      <main className="main play-main">{hub ? <GameHubView key={selectedGuild} scope={selectedGuild} /> : tab === "games" ? <GamesPage play /> : tab === "friends" ? <PlayFriends /> : <PlayYou />}</main>
+      <main className="main play-main">{hub ? <GameHubView key={selectedGuild} scope={selectedGuild} /> : app ? <DeviceAppView key={selectedGuild} slug={deviceAppOf(selectedGuild)} /> : tab === "games" ? <GamesPage play /> : tab === "friends" ? <PlayFriends /> : <PlayYou />}</main>
       <div className="play-voice">
         <LobbyVoicePanel />
       </div>
@@ -198,6 +201,9 @@ function PlayYou() {
           Save name
         </button>
       </form>
+      <div className="play-saves">
+        <DeviceSaves />
+      </div>
       <h2 className="play-h">How Llamble Play works</h2>
       <ul className="play-list">
         <li>Lobbies have voice and no text chat. Nobody here can send you files or pictures.</li>

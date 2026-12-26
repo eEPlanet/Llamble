@@ -14,6 +14,7 @@ import { Avatar, Icon } from "./common";
 import { joinVoice, leaveVoice, useVoice } from "../voice";
 import { useIsPhone } from "../phone";
 import { memberName } from "../store";
+import { DeviceAppTiles } from "./DeviceApps";
 import { MyLicenses } from "./GameHub";
 
 /** Doors that lead to a place: a space in a server, or a lobby. */
@@ -590,6 +591,7 @@ export function AppsPage() {
           ))}
         </div>
       )}
+      {tab === "here" && <DeviceAppTiles />}
     </div>
   );
 }

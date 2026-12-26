@@ -1,6 +1,8 @@
 import { SpaceTypeView } from "./SpaceTypes";
 import { AppLobbyView, AppPlacePicker, AppRail, AppSpaceView, AppsPage, AppView } from "./Apps";
 import { appOf, isAppView, openStartupLink } from "../apps";
+import { deviceAppOf, isDeviceAppView } from "../deviceapps";
+import { DeviceAppView } from "./DeviceApps";
 import { RecordingBar } from "./RecordingBar";
 import { StageView } from "./StageView";
 import { ForumView } from "./ForumView";
@@ -171,6 +173,8 @@ export function Shell() {
             )
           ) : isGameHub(selectedGuild) ? (
             <GameHubView key={selectedGuild} scope={selectedGuild} />
+          ) : isDeviceAppView(selectedGuild) ? (
+            <DeviceAppView key={selectedGuild} slug={deviceAppOf(selectedGuild)} />
           ) : isAppView(selectedGuild) ? (
             <AppView key={selectedGuild} app={appOf(selectedGuild)} />
           ) : guildView ? (

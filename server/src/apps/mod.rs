@@ -240,6 +240,9 @@ pub fn check_manifest(m: &Value, platform: &str) -> Result<(), String> {
     if m["type"].as_str() == Some("addon") {
         return Err("Add-ons for apps aren't supported yet".into());
     }
+    if m["server"].as_str() == Some("none") {
+        return Err("This app runs on each person's own device, so there's nothing to add here. People get it from its store page".into());
+    }
     if !safe_id(m["id"].as_str().unwrap_or("")) || !safe_id(m["version"].as_str().unwrap_or("")) {
         return Err("The app's id or version isn't valid".into());
     }

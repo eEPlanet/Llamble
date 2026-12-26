@@ -1,6 +1,7 @@
 // Games in the app: Home → Play, each game's hub in the side panel, the lobby space (the
 // same lobby the game shows inside itself), the game frame, Play a game from a call, the
 // invite picker, and the staff settings.
+import { DeviceAppTiles } from "./DeviceApps";
 import { usePlay } from "../play";
 import { checkPlay, goPlay, loadPlayGames, usePlayLink } from "../playlink";
 import { PlayAddress, PlayJoin, useTestTaps } from "./PlayStart";
@@ -244,6 +245,7 @@ export function GamesPage({ play }: { play?: boolean } = {}) {
               <OwnGames find={find} />
             </div>
           </section>
+          <DeviceAppTiles find={find} />
           {net && <OnlyOnPlay find={find} known={packages.map((p) => p.id)} />}
         </>
       )}
@@ -561,6 +563,11 @@ function PickLobby({ p, current }: { p: GamePackage; current?: Lobby | null }) {
           >
             Host a lobby
           </button>
+          {!solo && gi?.solo === "device" && !current && (
+            <button className="btn secondary big" disabled={!ready} onClick={() => playSolo(p.id, g, true)} title={needs ? "Download the game first" : "Just you, on this device"}>
+              Play solo
+            </button>
+          )}
           {needs || busy ? (
             <button className="btn primary big" disabled={busy || !canPlay(p)} onClick={() => downloadGame(p)} title="Get the game onto this computer from the Llamble Store. No lobby is made.">
               {busy ? "Downloading…" : dstate === "old" ? "Update" : "Download"}

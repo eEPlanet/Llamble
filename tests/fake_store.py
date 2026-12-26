@@ -8,7 +8,7 @@
 # each package and the store's details; off until a test sets updates_on["on"] (so other
 # suites' installs never get "updated" back to the store's build).
 # Start it with start(port).
-import base64, hashlib, io, json, threading, zipfile
+import base64, hashlib, io, json, mimetypes, os, threading, zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlparse
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -30,6 +30,7 @@ members = {}  # member token -> {member, account}
 codes = {}  # one-time code -> member token
 next_account = {"email": ""}  # who "signs in" at the next /link/member
 own_play_calls = []  # the platform of each /api/member/play
+own_apps = {}  # store account -> [{slug, title, package, version, manifest, dir}]: apps with no server part (own.rs), served from `dir`
 own_games = {}  # store account (email) -> [{slug, title, package, version, games}] (own.rs: single-player, played from the store)
 OWN_GAME_HTML = b"""<!doctype html><title>own</title><script>
 var got=[];window.addEventListener('message',function(e){if(e.source!==parent)return;var m=JSON.parse(e.data);got.push(m);document.title=JSON.stringify(got.map(function(x){return x.op}));
@@ -262,7 +263,8 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/api/member/own":
             m = members.get((self.headers.get("Authorization") or "")[7:])
             if not m or not linked["on"]: return self.reply({"error": "not linked"}, 401)
-            return self.reply({"items": own_games.get(m["account"], [])})
+            return self.reply({"items": own_games.get(m["account"], []), "apps": [{k: v for k, v in a.items() if k not in ("manifest", "dir")} for a in own_apps.get(m["account"], [])],
+                               "account": hashlib.sha256(m["account"].encode()).hexdigest()[:32]})
         if u.path.startswith("/own/inst-"):
             # a player's build, on a link their Llamble vouched for: straight from the package
             parts = u.path.split("/", 3)
@@ -277,6 +279,14 @@ class H(BaseHTTPRequestHandler):
             b = z.read(name)
             self.send_response(200); self.send_header("Content-Length", str(len(b))); self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Content-Type", "text/html; charset=utf-8" if path.endswith(".html") else "application/octet-stream"); self.end_headers(); self.wfile.write(b); return
+        if u.path.startswith("/own/app-"):
+            _, _, tkt, path = u.path.split("/", 3)
+            a = next((a for l in own_apps.values() for a in l if tkt == "app-" + a["slug"]), None)
+            f = os.path.join(a["dir"], path) if a and ".." not in path else ""
+            if not os.path.isfile(f): return self.reply({}, 404)
+            b = open(f, "rb").read()
+            self.send_response(200); self.send_header("Content-Length", str(len(b))); self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Content-Type", mimetypes.guess_type(f)[0] or "application/octet-stream"); self.end_headers(); self.wfile.write(b); return
         if u.path.startswith("/own/"):
             parts = u.path.split("/")
             if len(parts) < 4 or not parts[2].startswith("tkt-"): return self.reply({"error": "gone"}, 410)
@@ -366,6 +376,11 @@ class H(BaseHTTPRequestHandler):
                     mine.append({"slug": sl, "title": p["title"], "package": p["package"], "version": p["version"], "cover": None,
                                  "games": [{"id": g["id"], "name": g["name"], "slots": g.get("slots"), "rating": g.get("rating", "e")} for g in man["games"]]})
                 return self.reply({"slug": sl, "owned": True})
+            if u.path == "/api/member/play" and any(a["slug"] == body.get("slug") for a in own_apps.get(m["account"], [])):
+                a = next(a for a in own_apps[m["account"]] if a["slug"] == body["slug"])
+                mb = json.dumps({**a["manifest"], "format": "llgame/1", "signed_by": "store"}).encode()
+                return self.reply({"platform": "web", "url": f"/own/app-{a['slug']}/client/web/index.html", "version": a["version"], "package": a["package"], "slug": a["slug"],
+                                   "manifest": base64.b64encode(mb).decode(), "sig": KEY.sign(mb).hex()})
             if u.path == "/api/member/play":
                 g = next((x for x in own_games.get(m["account"], []) if x["slug"] == body.get("slug")), None)
                 if not g: return self.reply({"error": "You don't own this game"}, 403)

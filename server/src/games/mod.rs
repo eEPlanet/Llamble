@@ -135,6 +135,23 @@ pub fn package_dir(state: &Shared, id: &str, version: &str) -> PathBuf {
 
 static MANIFESTS: Lazy<DashMap<String, Value>> = Lazy::new(Default::default);
 
+/// An own copy of a game with a solo mode (`"solo": "device"`, GAMES: "Where your game or app
+/// runs"): nothing of it is installed here, so only that mode plays, as a one-player game with
+/// nothing to run. Its online matches need the game added to an instance.
+fn solo_only(m: &mut Value) {
+    for g in m["games"].as_array_mut().into_iter().flatten() {
+        if g["solo"].as_str() != Some("device") {
+            continue;
+        }
+        g["server"] = json!("none");
+        g["hosting"] = json!(["none"]);
+        g["slots"] = json!({ "min": 1, "max": 1 });
+        for k in ["bots", "teams", "competitive", "lobby_world", "always_on"] {
+            g.as_object_mut().map(|o| o.remove(k));
+        }
+    }
+}
+
 pub async fn manifest_of(state: &Shared, id: &str, version: &str) -> Option<Value> {
     let k = referee::key(id, version);
     if let Some(m) = MANIFESTS.get(&k) {
@@ -142,11 +159,15 @@ pub async fn manifest_of(state: &Shared, id: &str, version: &str) -> Option<Valu
     }
     let raw: Option<String> = sqlx::query_scalar("SELECT manifest FROM game_packages WHERE id = ? AND version = ?").bind(id).bind(version).fetch_optional(&state.db).await.ok().flatten();
     // someone's own copy (not installed here): its signed manifest only
+    let own_only = raw.is_none();
     let raw = match raw {
         Some(r) => Some(r),
         None => sqlx::query_scalar("SELECT manifest FROM game_own WHERE package = ? AND version = ? ORDER BY seen_at DESC LIMIT 1").bind(id).bind(version).fetch_optional(&state.db).await.ok().flatten(),
     };
     let mut m: Value = serde_json::from_str(&raw?).ok()?;
+    if own_only {
+        solo_only(&mut m);
+    }
     // game add-ons bring whole games into their base: they're listed with the base's own,
     // marked with the add-on they come from (a lobby for one turns that add-on on)
     if !licenses::is_addon(&m) {
@@ -587,6 +608,9 @@ pub async fn list(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json
                     "achievements": g["achievements"].as_array().map(|a| a.len()).unwrap_or(0), "levels": g["levels"].is_object(),
                     // how it's hosted here (Llamble-run, a player's PC, or not available here)
                     "hosting": hosting::library_state(&hmode, hosting::exception(&state, &id, g["id"].as_str().unwrap_or("")), &hosting::hosting_of(&m, g["id"].as_str().unwrap_or("")), false),
+                    // a mode for one player that runs on their device alone, and whether the
+                    // game keeps its saves there
+                    "solo": g["solo"].as_str().filter(|x| *x == "device"), "saves": g["saves"].as_str().or(m["saves"].as_str()).filter(|x| *x == "device"),
                     // a game an add-on brings
                     "addon": g["addon"],
                 })

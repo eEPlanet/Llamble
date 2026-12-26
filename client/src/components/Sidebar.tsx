@@ -1,4 +1,5 @@
 import { isAppView } from "../apps";
+import { isDeviceAppView } from "../deviceapps";
 import { LobbySidebar, ServerLobbies } from "./Apps";
 import { useEffect, useState } from "react";
 import { useStages } from "../stage";
@@ -32,7 +33,7 @@ export function Sidebar() {
   const gid = useStore((s) => s.selectedGuild);
   return (
     <aside className="sidebar">
-      {gid === "@home" ? <HomeSidebar /> : isMessages(gid) ? <MessagesSidebar tab={gid as MsgTab} /> : gid === "@friends" ? <FriendsSidebar /> : isGameHub(gid) ? <GameHubSidebar scope={gid} /> : isAppView(gid) ? <HomeSidebar /> : gid === "@lobby" ? <LobbySidebar /> : <ChannelList guildId={gid} />}
+      {gid === "@home" ? <HomeSidebar /> : isMessages(gid) ? <MessagesSidebar tab={gid as MsgTab} /> : gid === "@friends" ? <FriendsSidebar /> : isGameHub(gid) ? <GameHubSidebar scope={gid} /> : isAppView(gid) || isDeviceAppView(gid) ? <HomeSidebar /> : gid === "@lobby" ? <LobbySidebar /> : <ChannelList guildId={gid} />}
       <VoicePanel />
       <UserPanel />
     </aside>

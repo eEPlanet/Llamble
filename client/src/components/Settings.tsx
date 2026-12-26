@@ -660,7 +660,7 @@ export function UserSettings({ tab: initial }: { tab?: string }) {
         { id: "voicemail", label: "Voicemail" },
         { id: "schedule", label: "Schedule & alarms" },
         { id: "overlay", label: "Overlay & replay" },
-        { id: "games", label: "Games", hidden: !window.llambleNative?.games && !window.llambleNative?.nativeGame },
+        { id: "games", label: "Games" },
         { id: "llamble", label: "Llamble account", hidden: !!me.is_kid },
         { id: "performance", label: "Performance", hidden: !window.llambleNative?.metrics },
         { id: "recordings", label: "Recordings" },

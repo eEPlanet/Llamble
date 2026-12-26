@@ -9,6 +9,7 @@
 // In the desktop apps a game with a build for this computer runs natively instead (checked
 // against the store's signature by the app first, see electron/nativegame.cjs): its messages
 // come and go over its stdout and stdin, through the same code as the frame's.
+import { answerSave, isSaveOp, rememberAccount } from "./saves";
 import { create } from "zustand";
 import { api, session } from "./api";
 import { binaryHandler, sendGateway, sendGatewayBinary } from "./gateway";
@@ -79,6 +80,10 @@ export type GameInfo = {
   presets?: GamePreset[];
   series?: SeriesDef | null;
   voice?: { in_game?: string } | null;
+  /** "device": it has a mode for one player that runs on their device alone */
+  solo?: "device" | null;
+  /** "device": its saves stay on the device */
+  saves?: "device" | null;
 };
 export type GamePackage = {
   id: string; version: string; name: string; studio?: string; publisher?: string; web: boolean; free: boolean;
@@ -624,6 +629,12 @@ function fromGame(msg: any) {
     setGameVoiceWanted(msg.op === "voice_join" ? lobby : null);
     return;
   }
+  // the game's saves, kept on this device (saves.ts). The answer goes only to the game that asked
+  if (isSaveOp(msg.op)) {
+    const p = post;
+    answerSave({ package: f.package, name: pkg(f.package)?.store?.title || pkg(f.package)?.name || f.package, version: pkg(f.package)?.version }, msg).then((r) => post === p && toFrame(r));
+    return;
+  }
   // the game draws Llamble's overlay itself (the SDK's LlambleOverlay layer): see gameoverlay.ts
   if (msg.op === "overlay" || msg.op.startsWith("overlay_")) {
     gameOverlayHook.msg?.(msg);
@@ -1128,7 +1139,9 @@ export type OwnGame = { slug: string; title: string; tagline?: string; package: 
 
 export async function loadOwnGames(): Promise<{ items: OwnGame[]; linked: boolean }> {
   try {
-    return await api("/api/games/own");
+    const r = await api<{ items: OwnGame[]; linked: boolean; account?: string | null }>("/api/games/own");
+    rememberAccount(r.account);
+    return r;
   } catch {
     return { items: [], linked: false };
   }
@@ -1312,7 +1325,8 @@ export function soloGame(g?: GameInfo | null): boolean {
   return !!g && g.slots?.max === 1;
 }
 
-export async function playSolo(packageId: string, game: string) {
+/** `mode`: an online game's solo mode ("Play solo"): it runs on this device alone. */
+export async function playSolo(packageId: string, game: string, mode = false) {
   const l = useGames.getState().lobby;
   if (l && l.package === packageId) {
     if (l.state === "playing") return openGame(packageId, l.game, l.id);
@@ -1320,7 +1334,7 @@ export async function playSolo(packageId: string, game: string) {
     if (!r.ok) openGameHub(packageId);
     return;
   }
-  const h = await call(packageId, { op: "host", game, access: "invited" });
+  const h = await call(packageId, { op: "host", game, access: "invited", ...(mode ? { solo: true } : {}) });
   if (!h.ok) return;
   const r = await call(packageId, { op: "start" });
   // it couldn't start (the reason was shown): the lobby page says what's missing

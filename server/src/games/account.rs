@@ -522,7 +522,8 @@ pub async fn own(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json<
             i["games"].as_array().map(|gs| gs.iter().all(|g| { let r = super::rating_rank(super::rating_of(g)); r <= max_rank && r <= kid_rank })).unwrap_or(false)
         })
         .collect();
-    Ok(Json(json!({ "items": items, "linked": true })))
+    // (the store's steady tag for you: this device keeps your saves under it, saves.ts)
+    Ok(Json(json!({ "items": items, "linked": true, "account": v["account"] })))
 }
 
 #[derive(Deserialize)]
@@ -539,6 +540,79 @@ pub struct OwnPlay {
     /// either way the files go from the store to the device, never to this Llamble
     #[serde(default)]
     pub platform: String,
+}
+
+/// The signed manifest in the store's play answer, checked with the store's key: (manifest,
+/// package, version).
+async fn signed_answer(state: &Shared, v: &Value) -> ApiResult<(Value, String, String)> {
+    use base64::Engine;
+    use ed25519_dalek::{Signature, Verifier};
+    let mb = base64::engine::general_purpose::STANDARD.decode(v["manifest"].as_str().unwrap_or("")).map_err(|_| AppError::bad("The store's answer wasn't readable"))?;
+    let sig = hex::decode(v["sig"].as_str().unwrap_or("")).ok().and_then(|b| Signature::from_slice(&b).ok()).ok_or_else(|| AppError::bad("This isn't signed by the Llamble Store"))?;
+    let key = store::key(state).await.ok_or_else(|| AppError::bad("This instance isn't linked to the Llamble Store"))?;
+    key.verify(&mb, &sig).map_err(|_| AppError::bad("This isn't signed by the Llamble Store"))?;
+    let m: Value = serde_json::from_slice(&mb).map_err(|_| AppError::bad("The store's answer wasn't readable"))?;
+    let package = m["id"].as_str().unwrap_or("").to_string();
+    let version = m["version"].as_str().unwrap_or("").to_string();
+    if package.is_empty() || version.is_empty() || v["package"].as_str() != Some(package.as_str()) {
+        return Err(AppError::bad("The store's answer wasn't readable"));
+    }
+    Ok((m, package, version))
+}
+
+// ---- apps that run on the person's device (APP_PROTOCOL, "Apps that run on the device")
+
+/// Your own apps with no server part: they run in the Llamble app on your device and keep their
+/// data there. Nothing of them is stored here (Llamble Play included): this only asks the store
+/// what you own and passes on its link. `account` is the store's steady tag for you, which your
+/// device keeps your saves under.
+///   GET /api/own/apps -> {apps: [{slug, title, package, ...}], linked, account}
+pub async fn own_apps(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json<Value>> {
+    let Some(t) = member_token(&state, &auth.id).await else { return Ok(Json(json!({ "apps": [], "linked": false, "account": null }))) };
+    let r = store::http().get(format!("{}/api/member/own", store::store_url())).bearer_auth(&t).send().await.map_err(|_| AppError::bad("Couldn't reach the Llamble Store"))?;
+    if !r.status().is_success() {
+        return Ok(Json(json!({ "apps": [], "linked": false, "account": null })));
+    }
+    let v: Value = r.json().await.unwrap_or(Value::Null);
+    let mut apps = vec![];
+    for a in v["apps"].as_array().cloned().unwrap_or_default() {
+        if (auth.is_kid && a["kids"].as_bool() != Some(true)) || !super::rating_allowed(&state, &auth.id, &a).await {
+            continue;
+        }
+        apps.push(a);
+    }
+    Ok(Json(json!({ "apps": apps, "linked": true, "account": v["account"] })))
+}
+
+#[derive(Deserialize)]
+pub struct OwnApp {
+    pub slug: String,
+}
+
+/// Open one: a link for you only (12 hours) that loads its screens from the store.
+///   POST /api/own/apps/open {slug} -> {url, package, version, name, permissions}
+pub async fn own_app_open(State(state): State<Shared>, auth: AuthUser, Json(r): Json<OwnApp>) -> ApiResult<Json<Value>> {
+    let Some(t) = member_token(&state, &auth.id).await else { return Err(AppError::bad("Link your Llamble account first (My Settings → Llamble account)")) };
+    let res = store::http().post(format!("{}/api/member/play", store::store_url())).bearer_auth(&t).json(&json!({ "slug": r.slug, "platform": "web" })).send().await.map_err(|_| AppError::bad("Couldn't reach the Llamble Store"))?;
+    let ok = res.status().is_success();
+    let v: Value = res.json().await.unwrap_or(Value::Null);
+    if !ok {
+        return Err(AppError::bad(v["error"].as_str().unwrap_or("The store didn't open the app").to_string()));
+    }
+    let (m, package, version) = signed_answer(&state, &v).await?;
+    if m["kind"].as_str() != Some("app") || m["server"].as_str() != Some("none") {
+        return Err(AppError::bad("This app runs on an instance: an admin adds it there"));
+    }
+    let perms = m["permissions"].as_array().cloned().unwrap_or_default();
+    if auth.is_kid && !perms.iter().any(|p| p == "kids") {
+        return Err(AppError::bad("This app isn't available for kids."));
+    }
+    if !super::rating_allowed(&state, &auth.id, &m).await {
+        return Err(AppError::bad("This app is above your rating limit."));
+    }
+    let Some(rel) = v["url"].as_str().filter(|u| u.starts_with("/own/")) else { return Err(AppError::bad("The store's answer wasn't readable")) };
+    let url = format!("{}{rel}", store::store_url().trim_end_matches('/'));
+    Ok(Json(json!({ "url": url, "package": package, "version": version, "name": m["name"], "permissions": perms })))
 }
 
 /// Your own copy: the store makes a link for you only (12 hours) and the game's files go from the
@@ -559,18 +633,7 @@ pub async fn own_play(State(state): State<Shared>, auth: AuthUser, Json(r): Json
     let rel = |k: &str| v[k].as_str().filter(|u| u.starts_with("/own/")).map(|u| format!("{base}{u}"));
     let (Some(url), Some(root)) = (rel("url"), rel("base")) else { return Err(AppError::bad("The store's answer wasn't readable")) };
     // the signed manifest: checked with the store's key, kept for your lobby
-    use base64::Engine;
-    use ed25519_dalek::{Signature, Verifier};
-    let mb = base64::engine::general_purpose::STANDARD.decode(v["manifest"].as_str().unwrap_or("")).map_err(|_| AppError::bad("The store's answer wasn't readable"))?;
-    let sig = hex::decode(v["sig"].as_str().unwrap_or("")).ok().and_then(|b| Signature::from_slice(&b).ok()).ok_or_else(|| AppError::bad("The game isn't signed by the Llamble Store"))?;
-    let key = store::key(&state).await.ok_or_else(|| AppError::bad("This Llamble isn't linked to the Llamble Store"))?;
-    key.verify(&mb, &sig).map_err(|_| AppError::bad("The game isn't signed by the Llamble Store"))?;
-    let m: Value = serde_json::from_slice(&mb).map_err(|_| AppError::bad("The store's answer wasn't readable"))?;
-    let package = m["id"].as_str().unwrap_or("").to_string();
-    let version = m["version"].as_str().unwrap_or("").to_string();
-    if package.is_empty() || version.is_empty() || v["package"].as_str() != Some(package.as_str()) {
-        return Err(AppError::bad("The store's answer wasn't readable"));
-    }
+    let (m, package, version) = signed_answer(&state, &v).await?;
     sqlx::query("INSERT OR REPLACE INTO game_own (user_id, package, version, slug, manifest, seen_at) VALUES (?, ?, ?, ?, ?, ?)")
         .bind(&auth.id).bind(&package).bind(&version).bind(&r.slug).bind(m.to_string()).bind(now_ms())
         .execute(&state.db).await?;

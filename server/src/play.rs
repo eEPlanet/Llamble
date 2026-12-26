@@ -94,7 +94,7 @@ pub fn allowed(method: &axum::http::Method, path: &str) -> bool {
         return true;
     }
     let get = method == Method::GET || method == Method::HEAD;
-    const OPEN: [&str; 16] = [
+    const OPEN: [&str; 17] = [
         "/api/health",
         "/api/info",
         "/api/instance",
@@ -110,6 +110,9 @@ pub fn allowed(method: &axum::http::Method, path: &str) -> bool {
         "/api/notifications",
         "/api/notify/stream",
         "/api/voice/",
+        // your own apps that run on your device: only the store's link passes through here,
+        // nothing of the app or its data is kept on Llamble Play
+        "/api/own/",
         "/api/play/",
     ];
     if OPEN.iter().any(|p| path == p.trim_end_matches('/') || path.starts_with(p)) {

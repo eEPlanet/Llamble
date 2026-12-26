@@ -111,3 +111,27 @@ assert r["ok"], r
 r = call(W, {"op": "start"}, "duo.broken")
 assert not r["ok"], r
 print("PASS games_solo")
+
+# an online game's solo mode ("solo": "device"): the host asks for it and it starts at once on
+# their device alone; without it the game still needs its players and its server
+DUO = solo("duo.withsolo")
+DUO["games"][0].update({"slots": {"min": 2, "max": 4}, "server": "referee", "solo": "device", "saves": "device"})
+ok(requests.post(B + "/api/games/packages", headers=H(A), data=fake_store.signed_package(DUO, WEB)))
+g = next(p for p in ok(requests.get(B + "/api/games", headers=H(W)))["packages"] if p["id"] == "duo.withsolo")["games"][0]
+assert g["solo"] == "device" and g["saves"] == "device" and g["slots"]["max"] == 4, g
+assert call(W, {"op": "host", "game": "cat", "access": "invited"}, "duo.withsolo")["ok"]
+assert not call(W, {"op": "start"}, "duo.withsolo")["ok"], "online: one player isn't enough"
+call(W, {"op": "leave"}, "duo.withsolo")
+ear.ev.clear()
+assert call(W, {"op": "host", "game": "cat", "access": "invited", "solo": True}, "duo.withsolo")["ok"]
+r = call(W, {"op": "start"}, "duo.withsolo"); assert r["ok"], r
+st = ear.wait(lambda m: m.get("op") == "start", "solo start")
+assert st["local"] is True and st["slot"] == 0, st
+assert call(W, {"op": "game_ended", "session": st["session"], "outcome": {"winners": [0]}}, "duo.withsolo")["ok"]
+call(W, {"op": "leave"}, "duo.withsolo")
+# asking for it on a game that has none changes nothing
+assert call(W, {"op": "host", "game": "cat", "access": "invited", "solo": True}, "duo.broken")["ok"]
+r = call(W, {"op": "start"}, "duo.broken"); assert not r["ok"], r
+call(W, {"op": "leave"}, "duo.broken")
+print("ok: a solo mode beside online play")
+print("PASS games_solo_modes")

@@ -3,6 +3,7 @@ import { setShowPlaying, showPlaying, useGames } from "../games";
 import { refreshDevice, setStartFullscreen, sizeText, startFullscreen, uninstallGame, useGames as useHub } from "../gamehub";
 import { hotkeyLabel } from "../overlay";
 import { Toggle } from "./common";
+import { DeviceSaves } from "./DeviceApps";
 import { api } from "../api";
 
 /** Installed games (desktop app): what's kept on this computer, its size, and Uninstall. The
@@ -112,6 +113,7 @@ export function GamesSettings() {
         {startFull}
         {relayRow}
         <InstalledGames />
+        <DeviceSaves />
         <p className="muted">Game detection needs the Windows app.</p>
       </div>
     );
@@ -131,6 +133,7 @@ export function GamesSettings() {
       {startFull}
       {relayRow}
       <InstalledGames />
+      <DeviceSaves />
       <p className="muted small">
         Llamble notices games you have open (Steam, Epic, GOG, Xbox, EA, Ubisoft, Riot, Roblox, Minecraft and more). That lets you stream a game in one
         click from a call, and it's picked first when you share your screen or record a show. It checks every 15 seconds and nothing leaves this PC

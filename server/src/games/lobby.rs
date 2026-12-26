@@ -379,6 +379,8 @@ struct Lobby {
     reconnect_ms: Option<i64>,
     /// this match is hosted by a player (its results are marked so, even after its host is gone)
     by_player: bool,
+    /// a game's solo mode (`"solo": "device"`): one person, the game runs on their device alone
+    solo: bool,
     /// this match has nothing running for it here or on a player's PC (hosting `none`): the
     /// player's own game is the whole game, and reports its own end (`game_ended`)
     local: bool,
@@ -2690,7 +2692,11 @@ async fn start_game_inner(state: &Shared, l: &mut Lobby, m: &Value, cont: bool) 
             x.ready = false;
         }
     }
-    if l.players() < slots_min(&m, &l.game) {
+    if l.solo {
+        if l.players() > 1 {
+            return Err(err("solo", "The solo mode is for one player. Host a lobby to play together"));
+        }
+    } else if l.players() < slots_min(&m, &l.game) {
         return Err(err("not_enough", "Fill every slot first"));
     }
     if l.members.iter().any(|x| x.slot.is_some() && x.human() && !x.ready && x.user != l.host) {
@@ -2700,7 +2706,7 @@ async fn start_game_inner(state: &Shared, l: &mut Lobby, m: &Value, cont: bool) 
     // add-ons: on only if everyone playing is covered (checked here, never by the game)
     let addons = addons_for_match(state, l, &m).await?;
     // where it runs: this Llamble, a player's PC, or (later) someone else's server
-    let (plan, relay_only) = plan_for(state, l, &m).await?;
+    let (plan, relay_only) = if l.solo { (hosting::Plan::Local, false) } else { plan_for(state, l, &m).await? };
     if plan.player() && l.tournament_on() {
         return Err(err("needs_llamble", "Tournaments need a Llamble-run server"));
     }
@@ -3702,7 +3708,9 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
             let move_voice = origin.call().is_some() && msg["voice"].as_str() == Some("move");
             let id = new_id();
             let name = display_name(state, uid).await;
-            let rtc = rt::conf_for(&m, &game);
+            // the game's solo mode: it runs on the person's device, nothing of it runs here
+            let solo = msg["solo"].as_bool() == Some(true) && gi["solo"].as_str() == Some("device");
+            let rtc = if solo { None } else { rt::conf_for(&m, &game) };
             // game hosting here (the server it starts in may narrow it): a game that can't run
             // here, on a player's PC or on someone else's server can't start a lobby
             let (hmode, _) = hosting::for_guild(state, origin.guild.as_deref()).await;
@@ -3710,7 +3718,7 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
             let exception = hosting::exception(state, package, &game);
             let local_ok = hl.iter().any(|h| h == "dedicated") && (hmode != "players" || exception);
             let elsewhere = hl.iter().any(|h| h != "dedicated") || hosting::external_server(state, package, &game).await.is_some();
-            if !local_ok && !elsewhere {
+            if !local_ok && !elsewhere && !solo {
                 return Err(err("needs_dedicated", hosting::NEEDS_DEDICATED));
             }
             if local_ok && rtc.is_some() && rt::disabled(package) && !elsewhere {
@@ -3744,6 +3752,7 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
                 forfeit_due: None,
                 reconnect_ms: gi["reconnect_s"].as_i64().map(|x| x.clamp(10, 600) * 1000),
                 by_player: false,
+                solo,
                 local: false,
                 addons: {
                     // a game an add-on brings: that add-on is on
