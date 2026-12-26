@@ -12,18 +12,8 @@
 <link rel="stylesheet" href="style.css" />
 </head>
 <body>
+<header class="top"><div class="bar"><a class="brand" href="./"><img src="icon.png" alt="" />Llamble</a><nav class="sections" aria-label="Main"><a href="#tour">Tour</a><a href="#features">What's inside</a><a href="#server">Run your own</a><a href="news.html">News</a><a href="https://github.com/eEPlanet/Llamble">GitHub</a></nav><div class="me"><a class="btn small here" href="get/">Get Llamble</a><a class="btn small primary" href="https://store.llamble.com/">Go to the store</a></div></div></header>
 <div class="wrap">
-  <header class="top">
-    <a class="brand" href="#"><img src="icon.png" alt="" />Llamble</a>
-    <nav>
-      <a href="#tour">Tour</a>
-      <a href="#download">Download</a>
-      <a href="#web">Web app</a>
-      <a href="#server">Run a server</a>
-      <a href="news.html">News</a>
-      <a href="https://github.com/eEPlanet/Llamble">GitHub</a>
-    </nav>
-  </header>
 
   <div class="hero">
     <img class="logo" src="logo.jpg" alt="Llamble: Chat, Show &amp; Voice Platform" />
@@ -85,40 +75,19 @@
 </section>
 
 <section id="download">
-  <div class="wrap split">
-    <div>
-      <div class="step-tag">1 · The app</div>
-      <h2>Get Llamble for Windows and Android</h2>
-      <p class="sub">The desktop app is the full experience: push-to-talk hotkeys, game-friendly screen sharing with sound, and notifications. The Android app has calls with the screen off and notifications while it's closed.</p>
-      <ol class="steps">
-        <li>Download and run <b>Llamble-Setup.exe</b>. On Android, download <b>Llamble.apk</b> and open it (allow installing from your browser when asked).</li>
-        <li>Open the invite link you were sent, or type your server's address.</li>
-        <li>That's it. The app keeps itself up to date.</li>
-      </ol>
-    </div>
-    <div class="cards" style="grid-template-columns:1fr">
-      <a class="btn primary" style="justify-content:center" href="https://github.com/eEPlanet/Llamble/releases/latest/download/Llamble-Setup.exe">Download for Windows</a>
-      <a class="btn primary" style="justify-content:center" href="https://github.com/eEPlanet/Llamble/releases/latest/download/Llamble.apk">Download for Android (APK)</a>
-      <a class="btn ghost" style="justify-content:center" href="https://github.com/eEPlanet/Llamble/releases">All versions &amp; release notes</a>
-    </div>
-  </div>
-</section>
-
-<section id="web">
-  <div class="wrap split">
-    <div>
-      <div class="step-tag">2 · No install</div>
-      <h2>Use it in your browser</h2>
-      <p class="sub">On a phone, Chromebook or any computer, Llamble runs right in the browser: chat, voice and video included. On a phone, choose <b>Add to Home Screen</b> and it opens like an app.</p>
-      <div class="note">Every Llamble server has its own web address. If someone invited you, just open their invite link; it takes you to the right place.</div>
-    </div>
-    <div class="cards" style="grid-template-columns:1fr">
-      <form class="card" onsubmit="event.preventDefault();var a=this.addr.value.trim().replace(/\/+$/,'');if(!a)return;if(!/^https?:\/\//i.test(a))a='https://'+a;location.href=a;">
-        <h3 style="margin-top:0">Go to your server</h3>
-        <p>Type the address your server's owner gave you.</p>
-        <input name="addr" placeholder="chat.example.com" autocomplete="url" style="width:100%;padding:10px 12px;border-radius:8px;border:1px solid #444;background:#111;color:#fff;font-size:16px;box-sizing:border-box">
-        <button class="btn primary" style="justify-content:center;width:100%;margin-top:10px" type="submit">Open</button>
-      </form>
+  <div class="wrap" id="web">
+    <h2>Get Llamble</h2>
+    <p class="sub">Three ways to use it. Pick the one that sounds like you.</p>
+    <div class="ways">
+      <div class="way c-app"><div class="who"><div class="ic" aria-hidden="true">💬</div><div><h3>I was invited</h3><span>Llamble, the full app</span></div></div>
+        <p>Join your group's Llamble instance from Windows, Android or any browser.</p>
+        <a class="btn" href="get/#app">Get the app</a></div>
+      <div class="way c-play"><div class="who"><div class="ic" aria-hidden="true">🎮</div><div><h3>I just want to play</h3><span>Llamble Play · Coming soon</span></div></div>
+        <p>No instance to join? Find a game and people to play with, in the same app.</p>
+        <a class="btn" href="get/#play">About Llamble Play</a></div>
+      <div class="way c-host"><div class="who"><div class="ic" aria-hidden="true">🏠</div><div><h3>I want to run my own</h3><span>Your own Llamble instance</span></div></div>
+        <p>Host it for your family, friends or group, on a Windows PC, a NAS or Linux.</p>
+        <a class="btn" href="#server">See how</a></div>
     </div>
   </div>
 </section>
@@ -151,8 +120,8 @@
 
 <section id="server">
   <div class="wrap">
-    <div class="step-tag">3 · Host it yourself</div>
-    <h2>Run your own Llamble server</h2>
+    <div class="step-tag">Host it yourself</div>
+    <h2>Run your own Llamble instance</h2>
     <p class="sub">One container with everything inside: the server, the web app, voice and video (and the optional AI). It sets up its own storage. Create the admin account the first time you open it.</p>
     <p><b>No NAS? Run it on a Windows PC.</b> Llamble Server for Windows is the same server in a small tray app: install it, and it opens the setup page in your browser. Everyone else joins at the address it shows, while that PC is on.</p>
     <a class="btn primary" href="https://github.com/eEPlanet/Llamble/releases/latest/download/LlambleServer-Setup.exe" style="margin:6px 0 22px">Download Llamble Server for Windows</a>
@@ -200,7 +169,7 @@ volumes:
 <div class="wrap">
   <footer>
     <span>Llamble · free to self-host · <a href="https://github.com/eEPlanet/Llamble/blob/main/LICENSE.md">License: PolyForm Shield 1.0.0</a> (<a href="https://github.com/eEPlanet/Llamble/blob/main/LICENSING.md">what's allowed</a>) · <a href="https://github.com/eEPlanet/Llamble">github.com/eEPlanet/Llamble</a></span>
-    <span><a href="privacy.html">Privacy</a> · <a href="https://github.com/eEPlanet/Llamble/issues">Report a problem</a></span>
+    <span><a href="https://store.llamble.com/">Llamble Store</a> · <a href="privacy.html">Privacy</a> · <a href="https://github.com/eEPlanet/Llamble/issues">Report a problem</a></span>
   </footer>
 </div>
 
