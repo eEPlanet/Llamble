@@ -3,7 +3,7 @@
 //!   detects the IP itself — no third-party "what's my IP" service).
 //! - Gets and renews a Let's Encrypt certificate automatically (TLS-ALPN-01 on the
 //!   forwarded 443 port, so no extra ports are needed for certificates).
-//! - Serves Llamble over HTTPS on container port 8443 and proxies voice signaling
+//! - Serves Llamble over HTTPS on port 8443 (LLAMBLE_HTTPS_PORT) and proxies voice signaling
 //!   (wss://domain/livekit) to the LiveKit server, so one TCP port covers web + calls.
 use crate::error::{ApiResult, AppError};
 use crate::state::{AuthUser, Shared};
@@ -20,13 +20,26 @@ use std::sync::OnceLock;
 use std::time::Duration;
 use tokio::sync::{Mutex, RwLock};
 
-pub const HTTPS_PORT: u16 = 8443;
+/// The HTTPS port unless LLAMBLE_HTTPS_PORT says otherwise. A relay on a rented server always uses
+/// this one: it runs in its own container, and only the outside port (443) is seen there.
+pub const DEFAULT_HTTPS_PORT: u16 = 8443;
 
-/// The number HTTPS_PORT is published under on the machine, when an install gives it another one
+fn env_port(name: &str) -> Option<u16> {
+    std::env::var(name).ok().and_then(|v| v.trim().parse().ok()).filter(|p| *p != 0)
+}
+
+/// The port this Llamble listens on for HTTPS (LLAMBLE_HTTPS_PORT). Worth changing when the
+/// container shares the machine's network and something else already has 8443.
+pub fn https_port() -> u16 {
+    static P: OnceLock<u16> = OnceLock::new();
+    *P.get_or_init(|| env_port("LLAMBLE_HTTPS_PORT").unwrap_or(DEFAULT_HTTPS_PORT))
+}
+
+/// The number https_port() is published under on the machine, when an install gives it another one
 /// (LLAMBLE_HTTPS_HOST_PORT, e.g. TrueNAS's app catalog or Llamble Play beside your own Llamble).
 /// Only shown to the admin: it's the port their router has to forward to.
 fn https_host_port() -> u16 {
-    std::env::var("LLAMBLE_HTTPS_HOST_PORT").ok().and_then(|v| v.trim().parse().ok()).filter(|p| *p != 0).unwrap_or(HTTPS_PORT)
+    env_port("LLAMBLE_HTTPS_HOST_PORT").unwrap_or_else(https_port)
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -381,7 +394,8 @@ async fn start_https(state: &Shared, c: &RemoteConfig) {
     });
     let handle = axum_server::Handle::new();
     *state.remote.server.lock().await = Some(handle.clone());
-    let addr = std::net::SocketAddr::from(([0, 0, 0, 0], HTTPS_PORT));
+    let port = https_port();
+    let addr = std::net::SocketAddr::from(([0, 0, 0, 0], port));
     tokio::spawn(async move {
         // the listener being replaced may still hold the port for a moment while it closes
         let mut tries = 0;
@@ -391,7 +405,7 @@ async fn start_https(state: &Shared, c: &RemoteConfig) {
                 Err(e) if tries < 60 => {
                     tries += 1;
                     if tries == 1 {
-                        tracing::info!("waiting for port {HTTPS_PORT}: {e}");
+                        tracing::info!("waiting for port {port}: {e}");
                     }
                     tokio::time::sleep(Duration::from_millis(250)).await;
                 }
@@ -407,7 +421,7 @@ async fn start_https(state: &Shared, c: &RemoteConfig) {
             tracing::error!("https listener failed: {e}");
         }
     });
-    tracing::info!("HTTPS listening on :{HTTPS_PORT} for {}", names.join(", "));
+    tracing::info!("HTTPS listening on :{port} for {}", names.join(", "));
 }
 
 /// Called once at startup with the full app router (so HTTPS serves the same routes).
@@ -532,7 +546,7 @@ pub async fn get_remote(State(state): State<Shared>, auth: AuthUser) -> ApiResul
     let image = std::env::var("LLAMBLE_IMAGE").unwrap_or_else(|_| "ghcr.io/eeplanet/llamble:latest".into());
     let relay_command = format!(
         "docker run -d --name llamble-relay --restart unless-stopped -p 443:{https} -p {ctl}:{ctl} -p {tcp}:{tcp} -p {udp}:{udp}/udp -e LLAMBLE_RELAY_TOKEN={tok}{ports} {image} llamble-server relay",
-        https = HTTPS_PORT,
+        https = DEFAULT_HTTPS_PORT,
         ctl = crate::relay::CONTROL_PORT,
         tcp = crate::voice_server::tcp_port(),
         udp = crate::voice_server::udp_port(),

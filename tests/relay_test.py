@@ -1,7 +1,8 @@
-# Built-in voice server + relay mode end to end. Args: base_url server_binary
-import requests, time, sys, socket, subprocess, re, os, json
+# Built-in voice server + relay mode end to end. Args: base_url server_binary [home HTTPS port]
+import requests, time, sys, socket, ssl, subprocess, re, os, json
 from websocket import create_connection
 B, BIN = sys.argv[1], sys.argv[2]
+HP=int(sys.argv[3]) if len(sys.argv)>3 else 8443
 def wait(f, t=15):
     end=time.time()+t
     while time.time()<end:
@@ -33,7 +34,7 @@ print("voice join url", j["url"], "+ signaling proxy ok")
 # relay: grab the token from the command the admin would paste on the VPS
 rem=requests.get(B+"/api/admin/remote",headers=T).json()
 tok=re.search(r"LLAMBLE_RELAY_TOKEN=(\S+)",rem["relay_command"]).group(1)
-assert "llamble-server relay" in rem["relay_command"] and "443:8443" in rem["relay_command"] and rem["ports"]["https"]==8443
+assert "llamble-server relay" in rem["relay_command"] and "443:8443" in rem["relay_command"] and rem["ports"]["https"]==HP  # the relay keeps 8443 whatever the home port is
 env={**os.environ,"LLAMBLE_RELAY_PORT_SHIFT":"10000"}
 bad=subprocess.Popen([BIN,"relay"],env={**env,"LLAMBLE_RELAY_TOKEN":"wrong-token-wrong-token"}); time.sleep(1)
 requests.put(B+"/api/admin/remote",headers=T,json={"enabled":True,"mode":"relay","domain":"chat.example.com","relay_addr":"127.0.0.1"})
@@ -50,7 +51,12 @@ try:
     for i in range(5):
         u.sendto(f"pkt{i}".encode(),("127.0.0.1",17882)); assert u.recvfrom(2000)[0]==f"lk:pkt{i}".encode()
     print("voice TCP + UDP flow through the relay")
-    h=socket.create_connection(("127.0.0.1",18443),timeout=3); h.close(); print("HTTPS port reachable through the relay")
+    # no certificate in a test, so Llamble refuses the handshake: that refusal is a TLS answer from the home port
+    ctx=ssl.create_default_context(); h=socket.create_connection(("127.0.0.1",18443),timeout=5)
+    try: ctx.wrap_socket(h,server_hostname="chat.example.com"); raise SystemExit("unexpected certificate")
+    except ssl.SSLEOFError: raise SystemExit("nothing answered HTTPS through the relay")
+    except ssl.SSLError as e: assert "alert" in str(e).lower(), e
+    print(f"HTTPS answers through the relay (home port {HP})")
     requests.put(B+"/api/admin/remote",headers=T,json={"enabled":False,"domain":""})
     wait(lambda: "node_ip: 192.168.1.50" in open("/tmp/fake_lk.yaml").read())
     print("remote off -> voice back to home address")

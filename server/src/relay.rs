@@ -5,7 +5,7 @@
 //! relay token (HMAC challenge-response; the token itself never crosses the wire).
 //! Both ends then share one multiplexed connection (yamux). Each visitor connection to
 //! the VPS becomes a stream that the home server connects to its own local ports:
-//!   VPS :8443/tcp (map 443 to it) -> home :8443  (HTTPS web, app, voice signaling)
+//!   VPS :8443/tcp (map 443 to it) -> home :8443  (HTTPS web, app, voice signaling; LLAMBLE_HTTPS_PORT at home)
 //!   VPS :7881/tcp                 -> home :7881  (voice over TCP fallback)
 //!   VPS :7882/udp                 -> home :7882  (voice media, framed over a stream)
 //! TLS is end-to-end: the VPS only moves encrypted bytes and has no certificate or keys.
@@ -32,7 +32,7 @@ const KIND_RTC_UDP: u8 = 3;
 
 fn local_port(kind: u8) -> Option<u16> {
     match kind {
-        KIND_HTTPS => Some(crate::remote::HTTPS_PORT),
+        KIND_HTTPS => Some(crate::remote::https_port()),
         KIND_RTC_TCP => Some(crate::voice_server::tcp_port()),
         KIND_RTC_UDP => Some(crate::voice_server::udp_port()),
         _ => None,
@@ -108,7 +108,7 @@ pub async fn run_relay_server() -> anyhow::Result<()> {
         });
     }
     // public TCP ports -> streams
-    for (port, kind) in [(crate::remote::HTTPS_PORT, KIND_HTTPS), (crate::voice_server::tcp_port(), KIND_RTC_TCP)] {
+    for (port, kind) in [(crate::remote::DEFAULT_HTTPS_PORT, KIND_HTTPS), (crate::voice_server::tcp_port(), KIND_RTC_TCP)] {
         let l = TcpListener::bind(("0.0.0.0", port + shift)).await?;
         let current = current.clone();
         tokio::spawn(async move {
@@ -133,7 +133,7 @@ pub async fn run_relay_server() -> anyhow::Result<()> {
     let mut peers: HashMap<SocketAddr, (mpsc::Sender<Vec<u8>>, Instant)> = HashMap::new();
     let mut buf = vec![0u8; 65535];
     let mut last_sweep = Instant::now();
-    tracing::info!("Llamble relay: public ports {} (https), {}/tcp, {}/udp", crate::remote::HTTPS_PORT, crate::voice_server::tcp_port(), crate::voice_server::udp_port());
+    tracing::info!("Llamble relay: public ports {} (https), {}/tcp, {}/udp", crate::remote::DEFAULT_HTTPS_PORT, crate::voice_server::tcp_port(), crate::voice_server::udp_port());
     loop {
         let (n, from) = udp.recv_from(&mut buf).await?;
         if last_sweep.elapsed() > Duration::from_secs(30) {
