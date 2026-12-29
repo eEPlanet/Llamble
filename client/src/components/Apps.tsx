@@ -747,7 +747,7 @@ function StoreApps() {
   );
 }
 
-/** Add an app's space to a server (also "Start with an app" when making a server). */
+/** Add an app's space to a server (from the app's own page). */
 export function AddAppSpace({ app }: { app: string }) {
   const a = appInfo(app);
   const servers = Object.values(useStore((s) => s.guilds)).filter((g) => can(g.id, P.MANAGE_CHANNELS));
@@ -794,7 +794,7 @@ export function AddAppSpace({ app }: { app: string }) {
   );
 }
 
-/** Apps that can be a space in a server (for adding a space, and "Start with an app"). */
+/** Apps that can be a space in a server (for adding a space, and "Start with" when making a server). */
 export function useSpaceApps() {
   const apps = useApps((s) => s.apps);
   useEffect(() => {

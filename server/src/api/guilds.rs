@@ -74,7 +74,23 @@ pub async fn add_member(state: &Shared, guild_id: &str, user_id: &str) -> ApiRes
 #[derive(Deserialize)]
 pub struct CreateGuild {
     pub name: String,
+    /// the spaces it starts with ("Start with" when making a server), in order; left out: a chat
+    /// and a voice room. An empty list makes a server with no spaces yet.
+    #[serde(default)]
+    pub spaces: Option<Vec<StartSpace>>,
 }
+
+#[derive(Deserialize)]
+pub struct StartSpace {
+    pub kind: String,
+    pub name: String,
+    /// the app (kind "app") or the game's package (kind "game")
+    #[serde(default)]
+    pub app_id: Option<String>,
+    #[serde(default)]
+    pub game: Option<String>,
+}
+const MAX_START_SPACES: usize = 30;
 
 pub async fn create_guild(State(state): State<Shared>, auth: AuthUser, Json(req): Json<CreateGuild>) -> ApiResult<Json<Value>> {
     if state.s().guild_create != "all" && !auth.is_admin {
@@ -83,6 +99,34 @@ pub async fn create_guild(State(state): State<Shared>, auth: AuthUser, Json(req)
     let name: String = req.name.trim().chars().take(100).collect();
     if name.is_empty() {
         return Err(AppError::bad("name required"));
+    }
+    // every space is checked before anything is made, so a refusal never leaves half a server
+    let start = req.spaces.unwrap_or_else(|| {
+        [("text", "general"), ("voice", "General")].map(|(k, n)| StartSpace { kind: k.into(), name: n.into(), app_id: None, game: None }).into()
+    });
+    if start.len() > MAX_START_SPACES {
+        return Err(AppError::bad("That's too many spaces to start with. Add the rest once the server is made."));
+    }
+    let mut spaces = vec![];
+    let mut apps: Vec<&str> = vec![];
+    for s in &start {
+        if !["text", "voice", "watch", "forum", "stage", "app", "game"].contains(&s.kind.as_str()) {
+            return Err(AppError::bad("A server can start with text, voice, watch, forum, stage, app or game spaces"));
+        }
+        let cname = clean_channel_name(&s.kind, &s.name);
+        if cname.is_empty() {
+            return Err(AppError::bad("every space needs a name"));
+        }
+        if s.kind == "app" {
+            // each one may use a server seat, and seats are counted one at a time
+            let app = s.app_id.as_deref().unwrap_or_default();
+            if apps.contains(&app) {
+                return Err(AppError::bad("Start with one space for each app. Add more once the server is made."));
+            }
+            apps.push(app);
+        }
+        let (app_id, game) = check_space_kind(&state, &s.kind, s.app_id.as_deref(), s.game.as_deref()).await?;
+        spaces.push((s.kind.as_str(), cname, app_id, game));
     }
     let id = new_id();
     let now = now_ms();
@@ -95,12 +139,9 @@ pub async fn create_guild(State(state): State<Shared>, auth: AuthUser, Json(req)
     sqlx::query("INSERT INTO members (guild_id, user_id, joined_at) VALUES (?,?,?)")
         .bind(&id).bind(&auth.id).bind(now).execute(&mut *tx).await?;
     // no groups to start: spaces sort under their type (Chat, Voice & Video) by themselves
-    for (cid, kind, cname, parent, pos) in [
-        (new_id(), "text", "general", None::<String>, 0),
-        (new_id(), "voice", "General", None::<String>, 0),
-    ] {
-        sqlx::query("INSERT INTO channels (id, guild_id, kind, name, parent_id, position, created_at) VALUES (?,?,?,?,?,?,?)")
-            .bind(cid).bind(&id).bind(kind).bind(cname).bind(parent).bind(pos).bind(now)
+    for (pos, (kind, cname, app_id, game)) in spaces.into_iter().enumerate() {
+        sqlx::query("INSERT INTO channels (id, guild_id, kind, name, position, created_at, app_id, game) VALUES (?,?,?,?,?,?,?,?)")
+            .bind(new_id()).bind(&id).bind(kind).bind(cname).bind(pos as i64).bind(now).bind(app_id).bind(game)
             .execute(&mut *tx).await?;
     }
     tx.commit().await?;
@@ -338,45 +379,48 @@ pub fn clean_channel_name(kind: &str, name: &str) -> String {
     }
 }
 
+/// Can a new space of this kind be made on this Llamble: the app or game it's of (installed
+/// here, with a seat left), and whether that kind is turned on. Gives back what the space
+/// keeps: (app_id, game).
+async fn check_space_kind(state: &Shared, kind: &str, app_id: Option<&str>, game: Option<&str>) -> ApiResult<(Option<String>, Option<String>)> {
+    let app_id = app_id.unwrap_or_default();
+    match kind {
+        // a game space: an installed game (the same place every time for it)
+        "game" => {
+            let (_, m) = crate::games::active(state, app_id).await.ok_or_else(|| AppError::bad("That game isn't installed here"))?;
+            let game = game.or_else(|| m["games"][0]["id"].as_str()).unwrap_or_default().to_string();
+            if crate::games::game_of(&m, &game).is_none() {
+                return Err(AppError::bad("No such game in that package"));
+            }
+            Ok((Some(app_id.to_string()), Some(game)))
+        }
+        // an app space: an installed app that has spaces, that this person may use
+        "app" => {
+            let (_, m) = crate::apps::active(state, app_id).await.ok_or_else(|| AppError::bad("That app isn't installed here"))?;
+            if !crate::apps::has_surface(&m, "space") {
+                return Err(AppError::bad("This app has no space. Add a bookmark instead."));
+            }
+            crate::apps::seat_for_new_space(state, app_id, &m).await.map_err(AppError::forbidden_msg)?;
+            Ok((Some(app_id.to_string()), None))
+        }
+        "watch" if !state.s().watch_party => Err(AppError::forbidden_msg("Watch Party is turned off on this Llamble")),
+        _ => Ok((None, None)),
+    }
+}
+
 pub async fn create_channel(State(state): State<Shared>, auth: AuthUser, Path(gid): Path<String>, Json(req): Json<CreateChannel>) -> ApiResult<Json<Channel>> {
     require_guild(&state.db, &gid, &auth.id, perms::MANAGE_CHANNELS).await?;
     if !["text", "voice", "category", "watch", "forum", "stage", "app", "game", "space_type"].contains(&req.kind.as_str()) {
         return Err(AppError::bad("kind must be text, voice, watch, forum, stage, app, game or category"));
     }
-    // a game space: an installed game (the same place every time for it)
-    let game = if req.kind == "game" {
-        let pkg = req.app_id.clone().unwrap_or_default();
-        let (_, m) = crate::games::active(&state, &pkg).await.ok_or_else(|| AppError::bad("That game isn't installed here"))?;
-        let gid_ = req.game.clone().or_else(|| m["games"][0]["id"].as_str().map(String::from)).unwrap_or_default();
-        if crate::games::game_of(&m, &gid_).is_none() {
-            return Err(AppError::bad("No such game in that package"));
-        }
-        Some(gid_)
-    } else {
-        None
-    };
-    // an app space: an installed app that has spaces, that this person may use
-    let app_id = if req.kind == "app" {
-        let app = req.app_id.clone().unwrap_or_default();
-        let (_, m) = crate::apps::active(&state, &app).await.ok_or_else(|| AppError::bad("That app isn't installed here"))?;
-        if !crate::apps::has_surface(&m, "space") {
-            return Err(AppError::bad("This app has no space. Add a bookmark instead."));
-        }
-        crate::apps::seat_for_new_space(&state, &app, &m).await.map_err(AppError::forbidden_msg)?;
-        Some(app)
-    } else if req.kind == "game" {
-        req.app_id.clone()
-    } else if req.kind == "space_type" {
+    let (app_id, game) = if req.kind == "space_type" {
         // a space type from the store (spaces.rs): added to this server first
         let id = req.app_id.clone().unwrap_or_default();
         crate::spaces::check_new_space(&state, &gid, &id).await?;
-        Some(id)
+        (Some(id), None)
     } else {
-        None
+        check_space_kind(&state, &req.kind, req.app_id.as_deref(), req.game.as_deref()).await?
     };
-    if req.kind == "watch" && !state.s().watch_party {
-        return Err(AppError::forbidden_msg("Watch Party is turned off on this Llamble"));
-    }
     let name = clean_channel_name(&req.kind, &req.name);
     if name.is_empty() {
         return Err(AppError::bad("name required"));

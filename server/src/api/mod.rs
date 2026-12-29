@@ -410,7 +410,7 @@ async fn setup(State(state): State<Shared>, Json(req): Json<SetupReq>) -> ApiRes
     let mut guild_id = None;
     if let Some(name) = req.server_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         let auth_user = AuthUser { id: id.clone(), is_admin: true, is_master: true, is_kid: false, token_hash: String::new() };
-        let g = guilds::create_guild(State(state.clone()), auth_user, Json(guilds::CreateGuild { name: name.to_string() })).await?;
+        let g = guilds::create_guild(State(state.clone()), auth_user, Json(guilds::CreateGuild { name: name.to_string(), spaces: None })).await?;
         let gid = g.0["guild"]["id"].as_str().unwrap_or_default().to_string();
         sqlx::query("INSERT OR REPLACE INTO bot_settings (guild_id, enabled, system_prompt, always_channels) VALUES (?,1,'','[]')")
             .bind(&gid).execute(&state.db).await?;

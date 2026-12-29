@@ -513,6 +513,19 @@ h1.md-h { font-size: 24px; } h2.md-h { font-size: 20px; } h3.md-h { font-size: 1
 .kind-pick { display: flex; flex-direction: column; gap: 8px; margin: 12px 0; }
 .kind-opt { display: flex; align-items: center; gap: 12px; padding: 10px 12px; background: var(--bg-1); border-radius: 4px; cursor: pointer; text-transform: none; color: var(--text); font-size: 15px; font-weight: 400; margin: 0; letter-spacing: 0; }
 .kind-opt.on { background: var(--bg-3); }
+/* Create a server → Start with: the same tiles, two across, any number ticked */
+.start-title { font-size: 12px; font-weight: 700; text-transform: uppercase; color: var(--muted); margin: 18px 0 4px; }
+.start-tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+.start-tile { border: 1px solid transparent; min-width: 0; min-height: 60px; }
+.start-tile.on { border-color: var(--brand); }
+.start-tile.off { opacity: 0.55; cursor: default; }
+.start-tile > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.start-tile input { flex: none; margin: 0; }
+.start-tile:focus-within { outline: 2px solid var(--brand); outline-offset: 1px; }
+.start-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; max-height: 180px; overflow-y: auto; }
+.start-chips > .muted { flex-basis: 100%; }
+.start-chip { min-height: 36px; padding: 6px 12px; border-radius: 18px; border: 1px solid transparent; background: var(--bg-1); color: var(--text); font-size: 14px; }
+.start-chip.on { border-color: var(--brand); background: var(--bg-3); }
 .copy-row { display: flex; gap: 8px; }
 .copy-row input { flex: 1; margin: 0; }
 .modal.profile { padding: 0; width: 340px; overflow: hidden; }
@@ -1268,6 +1281,11 @@ body.pop-body > .pop { height: 100vh; }
   .settings-body { padding: 16px 14px 60px; max-width: none; }
   .settings-close { right: 12px; top: calc(var(--titlebar) + 8px); }
   .modal { padding: 16px; max-width: 96vw; }
+  /* the buttons' bar reaches the edges, no further (past them, the whole window slid sideways) */
+  .modal-foot { margin: 24px -16px -16px; padding: 16px; }
+  .start-tile { padding: 8px 10px; gap: 8px; }
+  .start-tile b { font-size: 14px; }
+  .start-tile .kind-emoji { font-size: 18px; width: 20px; }
   /* table rows (invites, members, bans) wrap instead of drawing over each other */
   .member-trow { flex-wrap: wrap; row-gap: 6px; column-gap: 10px; }
   .member-trow > code.grow, .member-trow > .grow:first-child { flex-basis: 100%; }

@@ -250,8 +250,8 @@ function EmptyMain({ home }: { home: boolean }) {
   return (
     <div className="empty-main">
       <div className="empty-art">💬</div>
-      <h2>{home ? "No conversation selected" : "No channels yet"}</h2>
-      <p className="muted">{home ? "Pick a conversation from the list, or message a friend from Friends." : "Create a channel to get started."}</p>
+      <h2>{home ? "No conversation selected" : "Nothing open yet"}</h2>
+      <p className="muted">{home ? "Pick a conversation from the list, or message a friend from Friends." : "Pick a space from the list, or add one with the + next to Spaces."}</p>
       {home && bot && (
         <button
           className="btn primary"

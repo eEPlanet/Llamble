@@ -192,7 +192,7 @@ async fn build(state: &Shared, reviewer_pw: &str) -> ApiResult<String> {
         people.push(ensure_user(state, u, d, &password(), false).await?);
     }
     let (maya, sam, theo, lena) = (&people[0], &people[1], &people[2], &people[3]);
-    let g = guilds::create_guild(State(state.clone()), as_user(maya), Json(guilds::CreateGuild { name: "The Lake House".into() })).await?.0;
+    let g = guilds::create_guild(State(state.clone()), as_user(maya), Json(guilds::CreateGuild { name: "The Lake House".into(), spaces: None })).await?.0;
     let gid = g["guild"]["id"].as_str().unwrap_or_default().to_string();
     for u in [sam, theo, lena, &me] {
         guilds::add_member(state, &gid, u).await?;

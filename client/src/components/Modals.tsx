@@ -114,21 +114,85 @@ function useSubmit<T>(fn: () => Promise<T>) {
   return { busy, error, run };
 }
 
+/** "Start with": what a new server can have from its first minute, each one tap. The first two
+ *  are ticked. Games, apps and store add-ons join the list when this Llamble has some. */
+const START_KINDS = [
+  { kind: "text", emoji: "💬", label: "Chat", name: "general", about: "Messages and files" },
+  { kind: "voice", emoji: "🔊", label: "Voice & Video", name: "General", about: "Talk, share screens" },
+  { kind: "watch", emoji: "🍿", label: "Watch Party", name: "Watch Party", about: "Watch together" },
+  { kind: "stage", emoji: "🎙️", label: "Show", name: "Show", about: "A live audience" },
+  { kind: "forum", emoji: "🗂️", label: "Forum", name: "Forum", about: "Posts and replies" },
+] as const;
+
+function StartTile({ emoji, label, about, on, set, disabled }: { emoji: string; label: string; about: string; on: boolean; set: (on: boolean) => void; disabled?: boolean }) {
+  return (
+    <label className={"kind-opt start-tile" + (on ? " on" : "") + (disabled ? " off" : "")}>
+      <span className="kind-emoji">{emoji}</span>
+      <div>
+        <b>{label}</b>
+        <div className="muted small">{about}</div>
+      </div>
+      <input type="checkbox" checked={on} disabled={disabled} onChange={(e) => set(e.target.checked)} />
+    </label>
+  );
+}
+
+/** Which games (or apps), when there's more than one: tap as many as you like. */
+function StartChips({ title, items, picked, set }: { title: string; items: { id: string; name: string }[]; picked: string[]; set: (ids: string[]) => void }) {
+  return (
+    <div className="start-chips" role="group" aria-label={title}>
+      <div className="muted small">{title}</div>
+      {items.map((i) => {
+        const on = picked.includes(i.id);
+        return (
+          <button type="button" key={i.id} className={"start-chip" + (on ? " on" : "")} aria-pressed={on} onClick={() => set(on ? picked.filter((x) => x !== i.id) : [...picked, i.id])}>
+            {i.name}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 function CreateGuild() {
   const me = useStore((s) => s.me);
   const [name, setName] = useState(`${me?.display_name}'s server`);
+  const watchOn = useStore((s) => s.config.watch?.on ?? false);
+  const kinds = START_KINDS.filter((k) => k.kind !== "watch" || watchOn);
+  const [on, setOn] = useState<string[]>(["text", "voice"]);
+  const packages = useGames((s) => s.packages);
+  const gamesOn = useGames((s) => s.enabled);
+  // (someone's own copy of a game isn't on this Llamble, so a server can't have a space of it)
+  const games = gamesOn ? packages.filter((p) => !p.own).flatMap((p) => p.games.map((g) => ({ id: `${p.id}/${g.id}`, name: p.games.length > 1 ? `${p.name}: ${g.name}` : p.name }))) : [];
+  const [gameIds, setGameIds] = useState<string[]>([]);
   const spaceApps = useSpaceApps();
-  const [withApp, setWithApp] = useState("");
+  const [appIds, setAppIds] = useState<string[]>([]);
+  // store add-ons are added to a server one by one, so theirs come right after the server is made
+  const [stypes] = useSpaceTypes();
+  const addOns = stypes?.types ?? [];
+  const [addOnIds, setAddOnIds] = useState<string[]>([]);
+  const flip = (list: string[], id: string, v: boolean) => (v ? [...list, id] : list.filter((x) => x !== id));
   const { busy, error, run } = useSubmit(async () => {
-    const g = await api("/api/guilds", { body: { name } });
-    // "Start with an app": the server starts with the app's space
-    const a = spaceApps.find((x) => x.id === withApp);
-    if (a) {
-      const ch = await api(`/api/guilds/${g.guild.id}/channels`, { body: { name: a.name, kind: "app", app_id: a.id } });
-      selectChannel(g.guild.id, ch.id);
-      return;
+    const spaces = [
+      ...kinds.filter((k) => on.includes(k.kind)).map((k) => ({ kind: k.kind, name: k.name })),
+      ...games.filter((g) => gameIds.includes(g.id)).map((g) => ({ kind: "game", name: g.name, app_id: g.id.split("/")[0], game: g.id.split("/")[1] })),
+      ...spaceApps.filter((a) => appIds.includes(a.id)).map((a) => ({ kind: "app", name: a.name, app_id: a.id })),
+    ];
+    const g = await api("/api/guilds", { body: { name, spaces } });
+    const gid: string = g.guild.id;
+    const made: { id: string; kind: string }[] = [...g.channels];
+    // the server exists now: an add-on that can't come along says why, and the rest goes on
+    for (const t of addOns.filter((x) => addOnIds.includes(x.id))) {
+      try {
+        const r = await api(`/api/space-types/${encodeURIComponent(t.id)}/servers/${gid}`, { method: "POST" });
+        if (r.state === "approved") made.push(await api(`/api/guilds/${gid}/channels`, { body: { name: t.space_name, kind: "space_type", app_id: t.id } }));
+        else toast(`Asked for ${t.space_name}. Once it's approved, add it with Add a Space.`);
+      } catch (e: any) {
+        toast(`${t.space_name} wasn't added: ${e.message}`);
+      }
     }
-    selectChannel(g.guild.id, null);
+    // a server opens on its first chat by itself; without one, on the first space there is to look at
+    selectChannel(gid, made.some((c) => c.kind === "text") ? null : made.find((c) => c.kind !== "voice" && c.kind !== "watch")?.id ?? null);
   });
   return (
     <form className="modal" onSubmit={run}>
@@ -138,19 +202,33 @@ function CreateGuild() {
         Server name
         <input value={name} onChange={(e) => setName(e.target.value)} autoFocus maxLength={100} />
       </label>
-      {spaceApps.length > 0 && (
-        <label>
-          Start with an app
-          <select value={withApp} onChange={(e) => setWithApp(e.target.value)}>
-            <option value="">No app, just chat</option>
-            {spaceApps.map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.name}
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
+      <div className="start-with" role="group" aria-label="Start with">
+        <div className="start-title">Start with</div>
+        <div className="muted small">Pick as many as you like. You can add, rename or remove them later.</div>
+        <div className="start-tiles">
+          {kinds.map((k) => (
+            <StartTile key={k.kind} emoji={k.emoji} label={k.label} about={k.about} on={on.includes(k.kind)} set={(v) => setOn(flip(on, k.kind, v))} />
+          ))}
+          {games.length > 0 && <StartTile emoji="🎮" label="Game lobby" about={games.length === 1 ? games[0].name : "A lobby that stays"} on={gameIds.length > 0} set={(v) => setGameIds(v ? [games[0].id] : [])} />}
+          {spaceApps.length > 0 && <StartTile emoji="🧩" label="App" about={spaceApps.length === 1 ? spaceApps[0].name : "Shared by everyone"} on={appIds.length > 0} set={(v) => setAppIds(v ? [spaceApps[0].id] : [])} />}
+          {addOns.map((t) => {
+            const full = t.seats.lent !== null && !t.free && t.seats.used >= t.seats.lent;
+            return (
+              <StartTile
+                key={t.id}
+                emoji="🏘️"
+                label={t.space_name}
+                about={full ? "No server seats left" : stypes?.approver ? t.blurb || "An add-on from the store" : "Needs an admin's OK"}
+                disabled={full}
+                on={!full && addOnIds.includes(t.id)}
+                set={(v) => setAddOnIds(flip(addOnIds, t.id, v))}
+              />
+            );
+          })}
+        </div>
+        {gameIds.length > 0 && games.length > 1 && <StartChips title="Which games?" items={games} picked={gameIds} set={setGameIds} />}
+        {appIds.length > 0 && spaceApps.length > 1 && <StartChips title="Which apps?" items={spaceApps} picked={appIds} set={setAppIds} />}
+      </div>
       {error && <div className="form-error">{error}</div>}
       <div className="modal-foot">
         <button type="button" className="btn link" onClick={closeModal}>
