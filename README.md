@@ -28,6 +28,10 @@ Run it on a NAS or a Windows PC. Everyone joins from Windows, Android, or any br
 - **Voicemail:** missed calls go to voicemail, with your own recorded greeting or your own words read by a server voice. Urgent voice messages keep alerting until someone taps "Got it".
 - **Friends and parties:** friend lists with status and what people are playing, private notes, favorites, and parties (small groups with their own chat and voice).
 
+**Play together**
+- **Bring your own games:** hop in voice and play whatever you already play, with screen sharing and your friends a click away.
+- **Or find new ones here:** open a game made for Llamble, right inside it. The lobby system puts the players, the voice chat and the match in one place, and your own server can host the game. Find them in the [Llamble Store](https://store.llamble.com/browse?kind=game), with more on the way. Games are off until the admin turns them on; how they work is in [docs/GAMES_SDK.md](docs/GAMES_SDK.md).
+
 **Watch together**
 - **Watch Party rooms:** a shared player with a queue for YouTube, links and streams, an uploaded movie library, your own **Jellyfin** server, or a video from someone's device. It stays in sync for everyone, with voice and chat beside it.
 - Whoever queued something (or a Watch Party host) runs it; everyone else can vote to skip. Late joiners come in quietly and can ask to talk. Posters and subtitles included.
@@ -186,7 +190,6 @@ tests/run_all.sh                         # every API suite against a fresh serve
 
 - Cleanup tools for instance admins (scheduled cleanups with warnings and "Download my files")
 - Forum and Blog spaces, Events, and a Help Desk with bug reports from every app
-- Games inside Llamble (see [docs/GAMES_SDK.md](docs/GAMES_SDK.md))
 - Per-space permission overrides; message pins and threads; custom server emoji
 - Mac, Linux and iPhone apps
 
