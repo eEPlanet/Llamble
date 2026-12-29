@@ -103,6 +103,10 @@ export function PlayAccount({ server, open, busy, error, invite: given = "", sta
         <button type="button" className="link-btn small" disabled={busy} onClick={() => (setProblem(""), start(false, ""))}>
           Log in
         </button>
+        {" · "}
+        <a href="https://store.llamble.com/help" target="_blank" rel="noreferrer">
+          Need help?
+        </a>
       </p>
     </div>
   );

@@ -95,6 +95,8 @@ function describe(n: Notice): { text: string; who?: any; guild?: any; open?: () 
       return { text: `You were ${d.banned ? "banned from" : "removed from"} ${d.guild?.name || "a server"}`, guild: d.guild };
     case "app":
       return { text: `${d.app_name || "An app"}: ${d.title || ""}${d.title && d.body ? " · " : ""}${d.body || ""}`, open: () => openAppLink(d.app, d.open) };
+    case "support_answer":
+      return { text: "Llamble support answered you", open: () => openModal({ kind: "support", ticket: d.number }) };
     default:
       return { text: "Something new" };
   }

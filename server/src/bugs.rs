@@ -79,7 +79,7 @@ fn clip(s: &str, n: usize) -> String {
 }
 
 /// The store only knows the person by this: stable for them on this Llamble, says nothing else.
-fn reporter_id(llamble: &str, user: &str) -> String {
+pub(crate) fn reporter_id(llamble: &str, user: &str) -> String {
     let h = hex::encode(Sha256::digest(format!("llamble-reporter\n{llamble}\n{user}").as_bytes()));
     format!("r-{}", &h[..20])
 }
@@ -204,7 +204,7 @@ async fn preview(State(state): State<Shared>, auth: AuthUser, Json(d): Json<Draf
 }
 
 /// The headers that prove the request comes from this Llamble.
-fn signed(me: &crate::identity::Identity, what: &str, bytes: &[u8]) -> [(&'static str, String); 3] {
+pub(crate) fn signed(me: &crate::identity::Identity, what: &str, bytes: &[u8]) -> [(&'static str, String); 3] {
     let sig = me.sign(&format!("{what}\n{}\n{}", me.id, hex::encode(Sha256::digest(bytes))));
     [("X-Llamble-Id", me.id.clone()), ("X-Llamble-Key", me.public.clone()), ("X-Llamble-Signature", sig)]
 }

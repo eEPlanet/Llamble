@@ -27,6 +27,7 @@ mod spaces;
 mod town;
 mod soundboard;
 mod state;
+mod support;
 mod voice_server;
 mod tools;
 mod tts;
@@ -126,6 +127,7 @@ async fn main() -> anyhow::Result<()> {
     spaces::init(&state).await;
     town::init(&state).await;
     bugs::init(&state).await;
+    support::init(&state).await;
     play::init(&state).await;
     // once: give servers made before role presets existed the standard roles
     let done: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'presets_v1'").fetch_optional(&state.db).await?;

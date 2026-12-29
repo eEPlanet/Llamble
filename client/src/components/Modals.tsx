@@ -19,6 +19,7 @@ import { ServerSettings, UserSettings } from "./Settings";
 import { useBlocked, REASONS } from "../safety";
 import { SafetyLinks } from "./Safety";
 import { BugReportModal } from "./BugReport";
+import { SupportModal } from "./Help";
 
 export function Modals() {
   const modals = useUI((s) => s.modals);
@@ -90,6 +91,8 @@ function ModalBody({ m }: { m: ModalSpec }) {
       return <DiscoverModal guildId={m.guildId} />;
     case "report":
       return <ReportModal userId={m.userId} messageId={m.messageId} />;
+    case "support":
+      return <SupportModal ticket={m.ticket} />;
     case "bugReport":
       return <BugReportModal kind={m.report} />;
   }

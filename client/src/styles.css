@@ -2433,6 +2433,19 @@ label.perm-row select { width: auto; min-width: 180px; margin-top: 0; flex: 0 0 
   .bug-update { max-width: 100%; text-align: left; flex-basis: 100%; }
 }
 
+/* Help (Help.tsx) */
+.help-tab h3 { margin-top: 24px; }
+.help-row { display: flex; align-items: center; gap: 12px; width: 100%; margin: 8px 0 0; padding: 10px 12px; background: var(--bg-1); border: 0; border-radius: 6px; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.help-row .bold { flex: 1; min-width: 0; }
+.help-status { flex: none; font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 10px; background: var(--bg-3); }
+.help-status.s-answered { background: #2d7d46; color: #fff; }
+.help-modal label { display: block; margin-top: 12px; }
+.help-modal input, .help-modal textarea, .help-modal select { width: 100%; }
+.help-talk { display: grid; gap: 8px; max-height: 45vh; overflow: auto; }
+.help-msg { background: var(--bg-1); border-radius: 8px; padding: 8px 12px; margin-left: 32px; }
+.help-msg.support { margin: 0 32px 0 0; border-left: 3px solid var(--accent, #a6d34a); }
+.help-text { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+
 /* a desktop build that couldn't start: why, and Try again (never a quiet switch to the web version) */
 .game-native-failed { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; text-align: center; padding: 24px; }
 .game-version-tag { margin-right: 8px; white-space: nowrap; }

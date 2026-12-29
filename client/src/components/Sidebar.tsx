@@ -898,6 +898,7 @@ function UserPanel() {
           { separator: true, label: "" } as any,
           { label: (my.hide_activity ? "✓ " : "") + "🙈 Hide what I'm doing", onClick: () => setMine({ hide_activity: !my.hide_activity }) },
           { separator: true, label: "" } as any,
+          { label: "🛟 Help", onClick: () => openModal({ kind: "userSettings", tab: "help" }) },
           { label: "🐞 Report a bug", onClick: () => openBugReport("bug") },
           { separator: true, label: "" } as any,
           { label: "Log Out", onClick: logout, danger: true } as any,

@@ -116,10 +116,10 @@ export function BugReportModal({ kind: initialKind }: { kind?: Kind }) {
           {sent?.update || "Received"}.
         </p>
         <p className="muted small">
-          You'll see what happens to it ({kind === "bug" ? "being worked on, fixed in which version" : "being looked at, planned, shipped"}) under My Settings → Report a bug.
+          You'll see what happens to it ({kind === "bug" ? "being worked on, fixed in which version" : "being looked at, planned, shipped"}) under Help.
         </p>
         <div className="modal-foot">
-          <button className="btn" onClick={() => { closeModal(); openModal({ kind: "userSettings", tab: "bugs" }); }}>
+          <button className="btn" onClick={() => { closeModal(); openModal({ kind: "userSettings", tab: "help" }); }}>
             See my reports
           </button>
           <button className="btn primary" onClick={closeModal}>
@@ -319,7 +319,7 @@ export function BugReportsTab() {
   }, [me?.is_admin]);
   return (
     <div className="bug-tab">
-      <h2>Report a bug</h2>
+      <h3>Something broken, or an idea?</h3>
       <p className="muted small">
         Llamble is in beta: if something breaks or feels wrong, tell us. Reports go to the Llamble Store, where the people who build Llamble (or the game's makers) read them.
         You see exactly what's sent first.
@@ -332,12 +332,12 @@ export function BugReportsTab() {
           Suggest an idea
         </button>
       </div>
-      <h3>Your reports</h3>
+      <h4>Your reports</h4>
       {error && <div className="form-error">{error}</div>}
       {items === null ? <p className="muted">Loading…</p> : items.length === 0 ? <p className="muted">Nothing yet.</p> : items.map((it) => <Row key={it.id} it={it} />)}
       {me?.is_admin && (
         <>
-          <h3>About this Llamble server</h3>
+          <h4>About this Llamble server</h4>
           <p className="muted small">Reports anyone here sent about this server. You can often fix these yourself. Tap one to read it.</p>
           {server === null ? <p className="muted">Loading…</p> : server.length === 0 ? <p className="muted">None.</p> : server.map((it) => <Row key={it.id} it={it} admin />)}
         </>

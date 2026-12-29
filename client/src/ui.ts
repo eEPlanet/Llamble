@@ -24,7 +24,8 @@ export type ModalSpec =
   | { kind: "discover"; guildId?: string }
   | { kind: "report"; userId: string; messageId?: string }
   | { kind: "addAppSpace"; app: string }
-  | { kind: "bugReport"; report?: "bug" | "idea" };
+  | { kind: "bugReport"; report?: "bug" | "idea" }
+  | { kind: "support"; ticket?: number };
 
 export interface MenuItem {
   label: string;

@@ -12,6 +12,7 @@ import { deviceAppOf, isDeviceAppView } from "../deviceapps";
 import { logout } from "../App";
 import { CallScreens } from "./Calls";
 import { ContextMenu, Toasts } from "./common";
+import { HelpTab } from "./Help";
 import { DeviceAppView, DeviceSaves } from "./DeviceApps";
 import { GameAsks, GameFrame, GameHubView, GameInvitePicker, GameInvites, GameLauncher, GamesPage, StartLobbySheet } from "./GameHub";
 import { Modals } from "./Modals";
@@ -210,6 +211,8 @@ function PlayYou() {
         <li>Mute anyone in voice. Block or Report anyone from their seat in a lobby.</li>
         <li>Llamble Play is for people 18 and over.</li>
       </ul>
+      <h2 className="play-h">Help</h2>
+      <HelpTab play />
       <button className="btn secondary" onClick={() => logout()}>
         Sign out
       </button>

@@ -94,7 +94,7 @@ pub fn allowed(method: &axum::http::Method, path: &str) -> bool {
         return true;
     }
     let get = method == Method::GET || method == Method::HEAD;
-    const OPEN: [&str; 17] = [
+    const OPEN: [&str; 19] = [
         "/api/health",
         "/api/info",
         "/api/instance",
@@ -114,6 +114,9 @@ pub fn allowed(method: &axum::http::Method, path: &str) -> bool {
         // nothing of the app or its data is kept on Llamble Play
         "/api/own/",
         "/api/play/",
+        // Help: contact support, report a bug (its /server list checks for admins)
+        "/api/support",
+        "/api/bugs",
     ];
     if OPEN.iter().any(|p| path == p.trim_end_matches('/') || path.starts_with(p)) {
         // game managing stays with staff (the handlers check too)
