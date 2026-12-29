@@ -10,6 +10,8 @@ export interface User {
   /** may post instance news (set by the instance admin) */
   news_writer?: boolean;
   is_kid?: boolean;
+  /** a restricted member's limits (Settings → Accounts only) */
+  restricted?: import("./components/Restricted").RestrictedInfo | null;
 }
 
 export interface Guild {

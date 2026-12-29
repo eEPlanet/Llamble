@@ -1,3 +1,4 @@
+import { useAllowed } from "../limits";
 import { isAppView } from "../apps";
 import { isDeviceAppView } from "../deviceapps";
 import { LobbySidebar, ServerLobbies } from "./Apps";
@@ -485,7 +486,7 @@ export function userMenu(e: React.MouseEvent, userId: string, guildId: string | 
   }
   if (userId !== me.id && !user?.is_bot) {
     const f = s.friends[userId]?.state;
-    if (!f)
+    if (!f && (!s.limits || s.limits.friends))
       items.push({
         label: "Add friend",
         onClick: () =>
@@ -684,6 +685,8 @@ function MessagesSidebar({ tab }: { tab: MsgTab }) {
   const dms = useStore((s) => Object.values(s.channels).filter((c) => c.kind === "dm" && isUnread(c, s)).length);
   const parties = useStore((s) => Object.values(s.channels).filter((c) => c.kind === "party" && isUnread(c, s)).length);
   const vm = useVoicemailCount((s) => s.n);
+  const mayDm = useStore((s) => !s.limits || s.limits.dms !== "none");
+  const mayStart = useAllowed("make_parties");
   const tabs: [MsgTab, string, number][] = [
     ["@me", "Direct", dms],
     ["@parties", "Parties", parties],
@@ -693,12 +696,12 @@ function MessagesSidebar({ tab }: { tab: MsgTab }) {
     <>
       <div className="sidebar-header static">
         <span className="grow">Talk</span>
-        {tab === "@me" && (
+        {tab === "@me" && mayDm && (
           <button className="icon-btn small" title="New message" aria-label="New message" onClick={() => openModal({ kind: "newDm" })}>
             <Icon name="plus" size={16} />
           </button>
         )}
-        {tab === "@parties" && (
+        {tab === "@parties" && mayStart && (
           <button className="icon-btn small" title="New party" aria-label="New party" onClick={() => openModal({ kind: "party" })}>
             <Icon name="plus" size={16} />
           </button>
@@ -794,6 +797,8 @@ function DmRow({ ch, active, other }: { ch: Channel; active: boolean; other: any
 
 function VoicePanel() {
   const v = useVoice();
+  const mayCamera = useAllowed("camera");
+  const mayScreen = useAllowed("screen");
   const channel = useStore((s) => (v.channelId ? s.channels[v.channelId] : undefined));
   const guild = useStore((s) => (channel?.guild_id ? s.guilds[channel.guild_id] : undefined));
   const recipient = useStore((s) => (channel?.kind === "dm" ? channel.recipients?.find((r) => r.id !== s.me?.id) : undefined));
@@ -827,12 +832,12 @@ function VoicePanel() {
       <ListeningLine channelId={v.channelId} />
       {channel?.kind === "watch" || channel?.kind === "stage" ? null : (
       <div className="voice-panel-btns">
-        <button className={"vbtn" + (v.camera ? " on" : "")} disabled={!v.canVideo} onClick={toggleCamera} title="Camera">
+        <button className={"vbtn" + (v.camera ? " on" : "")} disabled={!v.canVideo || !mayCamera} onClick={toggleCamera} title={mayCamera ? "Camera" : "The camera is turned off for your account"}>
           <Icon name={v.camera ? "video" : "videoOff"} size={18} /> Video
         </button>
         <button
           className={"vbtn" + (v.screen ? " on" : "")}
-          disabled={!v.canVideo || (!v.screen && !canShareScreen())}
+          disabled={!v.canVideo || !mayScreen || (!v.screen && !canShareScreen())}
           onClick={() => (v.screen ? stopScreenShare() : window.llambleNative ? openModal({ kind: "screenPicker" }) : import("../voice").then((m) => m.startScreenShare("", true, m.defaultShareQuality())))}
           title={canShareScreen() ? "Share your screen" : "This device can't share its screen"}
         >

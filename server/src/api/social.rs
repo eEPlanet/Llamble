@@ -104,6 +104,8 @@ pub async fn add_friend(State(state): State<Shared>, auth: AuthUser, Json(req): 
     if crate::api::safety::blocked_either(&state, &auth.id, &other).await {
         return Err(AppError::forbidden_msg("You can't send this person a friend request."));
     }
+    // someone a restricted member can't see doesn't exist, as far as they can tell
+    crate::restrict::friends_allowed(&state, &auth.id, &other).await.map_err(|e| if e.0 == axum::http::StatusCode::NOT_FOUND { AppError::bad("nobody on this Llamble has that username") } else { e })?;
     // kids: a parent approves the person first (same rule as DMs)
     if let Err(kid) = crate::kids::dm_allowed(&state, &auth.id, &other).await {
         let target = if kid == auth.id { other.clone() } else { auth.id.clone() };
@@ -206,7 +208,7 @@ async fn party(state: &Shared, auth: &AuthUser, id: &str) -> ApiResult<(crate::m
         return Err(AppError::not_found());
     }
     let members: Vec<String> = sqlx::query_scalar("SELECT user_id FROM dm_members WHERE channel_id = ?").bind(id).fetch_all(&state.db).await?;
-    if !members.contains(&auth.id) && !auth.is_admin {
+    if (!members.contains(&auth.id) && !auth.is_admin) || (crate::restrict::is(&auth.id) && !crate::perms::sees_space(&state.db, &ch, &auth.id).await) {
         return Err(AppError::not_found());
     }
     let owner: Option<String> = sqlx::query_scalar("SELECT owner_id FROM channels WHERE id = ?").bind(id).fetch_one(&state.db).await?;
@@ -223,6 +225,7 @@ async fn may_join(state: &Shared, adder: &AuthUser, who: &str, members: &[String
     if shares.is_none() && !is_friend(state, &adder.id, who).await && !adder.is_admin && !crate::kids::is_guardian(state, &adder.id, who).await && !crate::kids::is_guardian(state, who, &adder.id).await {
         return Err(AppError::forbidden_msg("you can only add your friends or people in your servers"));
     }
+    crate::restrict::party_with(&adder.id, who, members)?;
     for m in members {
         if m == who {
             continue;
@@ -283,6 +286,7 @@ pub async fn create_party(State(state): State<Shared>, auth: AuthUser, Json(req)
         may_join(&state, &auth, u, &members[..i]).await?;
     }
     let mut name = req.name.trim().chars().take(60).collect::<String>();
+    crate::restrict::links_ok(&auth.id, &[&name])?;
     if name.is_empty() {
         name = default_party_name(&state, &auth.id, &members).await;
     }
@@ -291,6 +295,7 @@ pub async fn create_party(State(state): State<Shared>, auth: AuthUser, Json(req)
     for u in &members {
         sqlx::query("INSERT INTO dm_members (channel_id, user_id) VALUES (?,?)").bind(&id).bind(u).execute(&state.db).await?;
     }
+    crate::restrict::own_party(&state, &auth.id, &id).await?;
     let v = party_payload(&state, &id).await?;
     state.hub.send_users(&members, "CHANNEL_CREATE", &v);
     let by = crate::api::notifications::who(&state, &auth.id).await;
@@ -311,6 +316,7 @@ pub async fn rename_party(State(state): State<Shared>, auth: AuthUser, Path(id):
         return Err(AppError::forbidden_msg("only whoever made the party can rename it"));
     }
     let name = req.name.trim().chars().take(60).collect::<String>();
+    crate::restrict::links_ok(&auth.id, &[&name])?;
     if name.is_empty() {
         return Err(AppError::bad("give the party a name"));
     }
@@ -377,6 +383,7 @@ pub struct KeepParty {
 /// naming it. Until then it's deleted a while after its call ends.
 pub async fn keep_party(State(state): State<Shared>, auth: AuthUser, Path(id): Path<String>, Json(req): Json<KeepParty>) -> ApiResult<Json<Value>> {
     let (_, _, members) = party(&state, &auth, &id).await?;
+    crate::restrict::links_ok(&auth.id, &[req.name.as_deref().unwrap_or_default()])?;
     if let Some(n) = req.name.map(|n| n.trim().chars().take(60).collect::<String>()).filter(|n| !n.is_empty()) {
         sqlx::query("UPDATE channels SET name = ? WHERE id = ?").bind(&n).bind(&id).execute(&state.db).await?;
     }
@@ -422,6 +429,7 @@ pub async fn get_profile(State(state): State<Shared>, auth: AuthUser, Path(uid):
     if crate::demo::apart(&state, &auth.id, &uid) {
         return Err(AppError::not_found());
     }
+    crate::restrict::sees_person(&state, &auth.id, &uid).await?;
     let row: Option<(String, String, i64)> = sqlx::query_as("SELECT bio, banner, created_at FROM users WHERE id = ?").bind(&uid).fetch_optional(&state.db).await?;
     let (bio, banner, joined) = row.ok_or_else(AppError::not_found)?;
     Ok(Json(json!({ "user": get_user(&state.db, &uid).await?, "bio": bio, "banner": banner, "joined_at": joined })))
@@ -437,6 +445,7 @@ pub struct EditProfile {
 pub async fn edit_profile(State(state): State<Shared>, auth: AuthUser, Json(req): Json<EditProfile>) -> ApiResult<Json<Value>> {
     if let Some(b) = req.bio {
         let b: String = b.trim().chars().take(300).collect();
+        crate::restrict::links_ok(&auth.id, &[&b])?;
         sqlx::query("UPDATE users SET bio = ? WHERE id = ?").bind(b).bind(&auth.id).execute(&state.db).await?;
     }
     if let Some(c) = req.banner {

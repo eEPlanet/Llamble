@@ -391,12 +391,13 @@ pub async fn create_llamble_invite(State(state): State<Shared>, auth: AuthUser, 
     }
     let code = invite_code();
     let exp = now + LLAMBLE_INVITE_MS;
-    sqlx::query("INSERT INTO invites (code, guild_id, creator_id, max_uses, expires_at, grants_admin, created_at, add_friend) VALUES (?,NULL,?,1,?,0,?,?)")
+    sqlx::query("INSERT INTO invites (code, guild_id, creator_id, max_uses, expires_at, grants_admin, created_at, add_friend, restrict_to) VALUES (?,NULL,?,1,?,0,?,?,?)")
         .bind(&code)
         .bind(&auth.id)
         .bind(exp)
         .bind(now)
         .bind(req.add_friend)
+        .bind(crate::restrict::inherited(&auth.id, None))
         .execute(&state.db)
         .await?;
     Ok(Json(json!({ "code": code, "expires_at": exp, "max_uses": 1, "add_friend": req.add_friend })))

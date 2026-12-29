@@ -86,10 +86,14 @@ pub async fn check_invite(state: &Shared, code: &str) -> ApiResult<(Option<Strin
 }
 
 pub async fn consume_invite(state: &Shared, code: &str) -> ApiResult<()> {
-    sqlx::query("UPDATE invites SET uses = uses + 1 WHERE code = ?")
+    // counted and checked in one step, so two people at once can't both take the last use
+    let r = sqlx::query("UPDATE invites SET uses = uses + 1 WHERE code = ? AND (max_uses = 0 OR uses < max_uses)")
         .bind(code.trim())
         .execute(&state.db)
         .await?;
+    if r.rows_affected() == 0 {
+        return Err(AppError::bad("invalid or expired invite"));
+    }
     Ok(())
 }
 
@@ -133,6 +137,7 @@ pub async fn register(State(state): State<Shared>, crate::state::ClientIp(ip): c
         return Err(AppError::conflict("username taken"));
     }
     let hash = hash_password(req.password.clone()).await?;
+    let invited = !req.invite.trim().is_empty();
     let id = new_id();
     let display = req
         .display_name
@@ -143,6 +148,10 @@ pub async fn register(State(state): State<Shared>, crate::state::ClientIp(ip): c
         .chars()
         .take(32)
         .collect::<String>();
+    if invited {
+        crate::restrict::signup_ok(&state, &req.invite, &[&username, &display]).await?;
+        consume_invite(&state, &req.invite).await?;
+    }
     sqlx::query("INSERT INTO users (id, username, display_name, password_hash, is_admin, created_at) VALUES (?,?,?,?,?,?)")
         .bind(&id)
         .bind(&username)
@@ -163,10 +172,12 @@ pub async fn register(State(state): State<Shared>, crate::state::ClientIp(ip): c
     if play {
         crate::play::signed_up(&state, &id, &ip).await;
     }
-    if !req.invite.trim().is_empty() {
-        consume_invite(&state, &req.invite).await?;
-        if let Some(g) = &guild_id {
-            add_member(&state, g, &id).await?;
+    if invited {
+        // a restricted link puts the limits on first, then adds them to their places
+        if !crate::restrict::signed_up(&state, &req.invite, &id).await? {
+            if let Some(g) = &guild_id {
+                add_member(&state, g, &id).await?;
+            }
         }
         crate::api::discover::after_signup(&state, &req.invite, &id, &guild_id).await;
     }
@@ -410,6 +421,9 @@ pub async fn login(State(state): State<Shared>, crate::state::ClientIp(ip): crat
     if crate::play::on() && crate::play::banned(&state, &id).await {
         return Err(AppError::forbidden_msg("This account is banned from Llamble Play"));
     }
+    if let Some(why) = crate::restrict::locked(&id) {
+        return Err(AppError::forbidden_msg(why));
+    }
     let token = create_session(&state, &id, req.device_name.as_deref().unwrap_or("")).await?;
     let user = get_user(&state.db, &id).await?;
     Ok(Json(json!({ "token": token, "user": user })))
@@ -462,12 +476,16 @@ pub async fn update_me(State(state): State<Shared>, auth: AuthUser, Json(req): J
     }
     if let Some(d) = req.display_name {
         let d: String = d.trim().chars().take(32).collect();
+        crate::restrict::links_ok(&auth.id, &[&d])?;
         if d.is_empty() {
             return Err(AppError::bad("display name required"));
         }
         sqlx::query("UPDATE users SET display_name = ? WHERE id = ?").bind(d).bind(&auth.id).execute(&state.db).await?;
     }
     if let Some(av) = req.avatar_file_id {
+        if av.is_some() && crate::restrict::of(&auth.id).map(|r| !r.limits.picture).unwrap_or(false) {
+            return Err(AppError::forbidden_msg("Changing your profile picture is turned off for your account."));
+        }
         if let Some(fid) = &av {
             let f = crate::models::get_file(&state.db, fid).await?;
             if !f.mime.starts_with("image/") {

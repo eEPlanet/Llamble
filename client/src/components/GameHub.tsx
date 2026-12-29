@@ -1,6 +1,7 @@
 // Games in the app: Home → Play, each game's hub in the side panel, the lobby space (the
 // same lobby the game shows inside itself), the game frame, Play a game from a call, the
 // invite picker, and the staff settings.
+import { useAllowed } from "../limits";
 import { DeviceAppTiles } from "./DeviceApps";
 import { usePlay } from "../play";
 import { checkPlay, goPlay, loadPlayGames, usePlayLink } from "../playlink";
@@ -2634,7 +2635,8 @@ export function GameHubButtons() {
     const t = setInterval(loadGames, 30000);
     return () => clearInterval(t);
   }, []);
-  if (!s.enabled) return null;
+  const allowed = useAllowed("games");
+  if (!s.enabled || !allowed) return null;
   const hubs = shownHubs(s);
   if (!hubs.length) return null;
   return (

@@ -36,14 +36,29 @@ async fn ready_payload(state: &Shared, auth: &AuthUser) -> anyhow::Result<Value>
         .await?;
     let mut guilds = vec![];
     for g in &gids {
+        if crate::perms::guild_perms(&state.db, g, &auth.id).await.unwrap_or(0) & crate::perms::VIEW == 0 {
+            continue; // (a restricted member's limits left it out)
+        }
         if let Ok(p) = guild_payload_for(state, g, &auth.id).await {
             guilds.push(p);
         }
     }
-    let dm_ids: Vec<String> = sqlx::query_scalar("SELECT channel_id FROM dm_members WHERE user_id = ?")
+    let mut dm_ids: Vec<String> = sqlx::query_scalar("SELECT channel_id FROM dm_members WHERE user_id = ?")
         .bind(&auth.id)
         .fetch_all(&state.db)
         .await?;
+    if crate::restrict::is(&auth.id) {
+        // the DMs and parties they may use now; the others are kept, out of sight
+        let mut keep = vec![];
+        for c in dm_ids {
+            if let Ok(ch) = crate::models::load_channel(&state.db, &c).await {
+                if crate::perms::sees_space(&state.db, &ch, &auth.id).await {
+                    keep.push(c);
+                }
+            }
+        }
+        dm_ids = keep;
+    }
     let mut dms = vec![];
     for c in &dm_ids {
         if let Ok(p) = dm_payload(state, c).await {
@@ -74,6 +89,8 @@ async fn ready_payload(state: &Shared, auth: &AuthUser) -> anyhow::Result<Value>
     let demo = crate::demo::is_demo(&auth.id);
     Ok(json!({
         "user": user,
+        // a restricted member's limits, so their app leaves out what's off (null: a full member)
+        "limits": crate::restrict::mine(&auth.id),
         "guilds": guilds,
         "dms": dms,
         "friends": crate::api::social::list_friends(axum::extract::State(state.clone()), auth.clone()).await.map(|j| j.0).unwrap_or(json!([])),
@@ -342,6 +359,7 @@ async fn session(state: Shared, auth: AuthUser, sock: WebSocket, quiet: bool, pe
                 break;
             },
             out = rx.recv() => match out {
+                Some(text) if text == crate::state::KICK => { let _ = sink.close().await; break }
                 Some(text) => if sink.send(WsMsg::Text(text.into())).await.is_err() { break },
                 None => break, // kicked
             },
@@ -353,6 +371,7 @@ async fn session(state: Shared, auth: AuthUser, sock: WebSocket, quiet: bool, pe
                 let mut gone = false;
                 loop {
                     match rx.try_recv() {
+                        Ok(text) if text == crate::state::KICK => { gone = true; break }
                         Ok(text) => if sink.send(WsMsg::Text(text.into())).await.is_err() { failed = true; break },
                         Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
                         Err(_) => { gone = true; break }
@@ -435,6 +454,7 @@ async fn session(state: Shared, auth: AuthUser, sock: WebSocket, quiet: bool, pe
                                     .filter(|g| !g.is_empty());
                                 // invisible people don't announce what they're playing either
                                 let game = if status_of(&state, &auth.id) == "invisible" || hidden(&auth.id) { None } else { game };
+                                let game = game.filter(|g| crate::restrict::links_ok(&auth.id, &[g]).is_ok());
                                 set_game(&state, &auth.id, game).await;
                             }
                             Some("worker_register") => {
@@ -473,6 +493,7 @@ async fn session(state: Shared, auth: AuthUser, sock: WebSocket, quiet: bool, pe
                             // connect direct), a line from the server it runs, that server
                             // stopped, a direct link up or down, a player's direct link lost,
                             // and a coordinated game's relayed message
+                            Some("game_host_ready") if crate::restrict::of(&auth.id).map(|r| !r.limits.host_lobbies).unwrap_or(false) => {}
                             Some("game_host_ready") => crate::games::hostlink::ready(&auth.id, conn_id, worker_tx.clone(), &v, peer),
                             Some("game_host_gone") => crate::games::hostlink::gone(conn_id),
                             Some("game_host_line") => crate::games::hostlink::line(&auth.id, conn_id, &v),

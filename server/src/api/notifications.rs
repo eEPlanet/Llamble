@@ -226,7 +226,7 @@ pub async fn message_mentions(state: &Shared, ch: &crate::models::Channel, msg: 
     }
     let mid = msg["id"].as_str().unwrap_or_default().to_string();
     for (uid, reply) in who {
-        if crate::perms::require_channel(&state.db, ch, &uid, crate::perms::VIEW).await.is_err() {
+        if crate::restrict::no_text(&uid) || crate::perms::require_channel(&state.db, ch, &uid, crate::perms::VIEW).await.is_err() {
             continue;
         }
         notify(state, &uid, "mention", Some(&mid), json!({

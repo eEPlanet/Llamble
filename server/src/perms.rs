@@ -32,15 +32,21 @@ pub const ALL: i64 = (1 << 31) - 1;
 pub const DEFAULT_EVERYONE: i64 =
     VIEW | SEND | ATTACH | EMBED_LINKS | REACT | CREATE_INVITE | CONNECT | SPEAK | VIDEO | ADD_HIGHLIGHTS;
 
-/// Effective guild-level permissions for a user. Returns 0 if not a member.
+/// Effective guild-level permissions for a user. Returns 0 if not a member. A restricted
+/// member's limits are taken off last, whatever their roles say.
 pub async fn guild_perms(pool: &SqlitePool, guild_id: &str, user_id: &str) -> ApiResult<i64> {
+    let (p, owner) = role_perms(pool, guild_id, user_id).await?;
+    Ok(crate::restrict::mask_guild(guild_id, user_id, owner, p))
+}
+
+async fn role_perms(pool: &SqlitePool, guild_id: &str, user_id: &str) -> ApiResult<(i64, bool)> {
     let owner: Option<String> = sqlx::query_scalar("SELECT owner_id FROM guilds WHERE id = ?")
         .bind(guild_id)
         .fetch_optional(pool)
         .await?;
     let Some(owner) = owner else { return Err(AppError::not_found()) };
     if owner == user_id {
-        return Ok(ALL);
+        return Ok((ALL, true));
     }
     let is_member: Option<i64> =
         sqlx::query_scalar("SELECT 1 FROM members WHERE guild_id = ? AND user_id = ?")
@@ -49,7 +55,7 @@ pub async fn guild_perms(pool: &SqlitePool, guild_id: &str, user_id: &str) -> Ap
             .fetch_optional(pool)
             .await?;
     if is_member.is_none() {
-        return Ok(0);
+        return Ok((0, false));
     }
     // @everyone role has id == guild id
     let everyone: i64 = sqlx::query_scalar("SELECT permissions FROM roles WHERE id = ?")
@@ -67,11 +73,11 @@ pub async fn guild_perms(pool: &SqlitePool, guild_id: &str, user_id: &str) -> Ap
     .await?;
     let p = extra.iter().fold(everyone, |a, (b, _)| a | b);
     if p & ADMINISTRATOR != 0 {
-        return Ok(ALL);
+        return Ok((ALL, false));
     }
     // Guest-style roles take things away (viewing always stays)
     let deny = extra.iter().fold(0, |a, (_, d)| a | d) & !VIEW;
-    Ok(p & !deny)
+    Ok((p & !deny, false))
 }
 
 pub async fn require_guild(pool: &SqlitePool, guild_id: &str, user_id: &str, need: i64) -> ApiResult<i64> {
@@ -87,6 +93,11 @@ pub async fn require_guild(pool: &SqlitePool, guild_id: &str, user_id: &str, nee
 
 /// Permissions in a channel (guild channel or DM). DMs grant normal chat perms to participants.
 pub async fn channel_perms(pool: &SqlitePool, ch: &Channel, user_id: &str) -> ApiResult<i64> {
+    let p = space_perms(pool, ch, user_id).await?;
+    Ok(crate::restrict::mask_channel(pool, ch, user_id, p).await)
+}
+
+async fn space_perms(pool: &SqlitePool, ch: &Channel, user_id: &str) -> ApiResult<i64> {
     match &ch.guild_id {
         Some(g) => {
             let p = guild_perms(pool, g, user_id).await?;

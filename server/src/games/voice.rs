@@ -710,8 +710,13 @@ pub async fn token(state: &Shared, auth: &crate::state::AuthUser, lobby: &str, w
         };
         (gr, pl.team, pl.dead)
     };
+    let limits = crate::restrict::of(&auth.id);
+    if limits.as_ref().map(|r| r.limits.voice == "off").unwrap_or(false) {
+        return Err((403, "Voice is turned off for your account".into()));
+    }
+    let may_talk = limits.map(|r| r.limits.voice == "talk").unwrap_or(true);
     let name = crate::models::get_user(&state.db, &auth.id).await.map(|u| u.display_name).unwrap_or_default();
-    let token = if gr.talk {
+    let token = if gr.talk && may_talk {
         crate::api::voice::mint_token_ttl(state, &gr.room, &auth.id, &name, &["microphone"], 120).await
     } else {
         crate::api::voice::mint_listen_token(state, &gr.room, &auth.id, &name, 120).await
@@ -721,5 +726,5 @@ pub async fn token(state: &Shared, auth: &crate::state::AuthUser, lobby: &str, w
         p.rooms.insert(gr.room.clone());
     }
     let url = crate::voice_server::client_url(state, headers).await;
-    Ok(json!({ "url": url, "token": token, "room": gr.room, "label": gr.label, "team": team, "talk": gr.talk, "state": if dead { "dead" } else { "alive" } }))
+    Ok(json!({ "url": url, "token": token, "room": gr.room, "label": gr.label, "team": team, "talk": gr.talk && may_talk, "state": if dead { "dead" } else { "alive" } }))
 }

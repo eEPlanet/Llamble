@@ -31,7 +31,7 @@ async fn guild_payload_inner(state: &Shared, guild_id: &str, viewer: Option<&str
     if let Some(u) = viewer {
         let mut keep = vec![];
         for c in channels {
-            if c.access != "private" || perms::sees_space(&state.db, &c, u).await {
+            if (c.access != "private" && !crate::restrict::is(u)) || perms::sees_space(&state.db, &c, u).await {
                 keep.push(c);
             }
         }
@@ -55,6 +55,7 @@ pub async fn add_member(state: &Shared, guild_id: &str, user_id: &str) -> ApiRes
     if banned.is_some() {
         return Err(AppError::forbidden());
     }
+    crate::restrict::may_enter(state, guild_id, user_id).await?;
     let r = sqlx::query("INSERT OR IGNORE INTO members (guild_id, user_id, joined_at) VALUES (?,?,?)")
         .bind(guild_id)
         .bind(user_id)
@@ -99,6 +100,10 @@ pub async fn create_guild(State(state): State<Shared>, auth: AuthUser, Json(req)
     let name: String = req.name.trim().chars().take(100).collect();
     if name.is_empty() {
         return Err(AppError::bad("name required"));
+    }
+    crate::restrict::links_ok(&auth.id, &[&name])?;
+    for s in req.spaces.iter().flatten() {
+        crate::restrict::links_ok(&auth.id, &[&s.name])?;
     }
     // every space is checked before anything is made, so a refusal never leaves half a server
     let start = req.spaces.unwrap_or_else(|| {
@@ -145,6 +150,7 @@ pub async fn create_guild(State(state): State<Shared>, auth: AuthUser, Json(req)
             .execute(&mut *tx).await?;
     }
     tx.commit().await?;
+    crate::restrict::own_server(&state, &auth.id, &id).await?;
     add_preset_roles(&state, &id).await?;
     let payload = guild_payload(&state, &id).await?;
     state.hub.send_user(&auth.id, "GUILD_CREATE", &payload);
@@ -217,6 +223,8 @@ pub struct UpdateGuild {
 
 pub async fn update_guild(State(state): State<Shared>, auth: AuthUser, Path(gid): Path<String>, Json(req): Json<UpdateGuild>) -> ApiResult<Json<Guild>> {
     require_guild(&state.db, &gid, &auth.id, perms::MANAGE_GUILD).await?;
+    let words: Vec<&str> = req.name.iter().chain(&req.description).map(|s| s.as_str()).collect();
+    crate::restrict::links_ok(&auth.id, &words)?;
     if let Some(n) = req.name {
         let n: String = n.trim().chars().take(100).collect();
         if !n.is_empty() {
@@ -366,7 +374,7 @@ async fn make_category(state: &Shared, gid: &str, name: &str) -> ApiResult<Strin
         .bind(&id).bind(gid).bind(&name).bind(pos).bind(now_ms())
         .execute(&state.db).await?;
     let ch = load_channel(&state.db, &id).await?;
-    state.emit_guild(gid, "CHANNEL_CREATE", &ch).await;
+    state.emit_space(&ch, "CHANNEL_CREATE", &ch).await;
     Ok(id)
 }
 
@@ -421,6 +429,8 @@ pub async fn create_channel(State(state): State<Shared>, auth: AuthUser, Path(gi
     } else {
         check_space_kind(&state, &req.kind, req.app_id.as_deref(), req.game.as_deref()).await?
     };
+    let words: Vec<&str> = [Some(&req.name), req.topic.as_ref(), req.new_category.as_ref()].into_iter().flatten().map(|s| s.as_str()).collect();
+    crate::restrict::links_ok(&auth.id, &words)?;
     let name = clean_channel_name(&req.kind, &req.name);
     if name.is_empty() {
         return Err(AppError::bad("name required"));
@@ -472,6 +482,8 @@ pub async fn update_channel(State(state): State<Shared>, auth: AuthUser, Path(ci
     let ch = load_channel(&state.db, &cid).await?;
     let gid = ch.guild_id.clone().ok_or_else(AppError::forbidden)?;
     require_guild(&state.db, &gid, &auth.id, perms::MANAGE_CHANNELS).await?;
+    let words: Vec<&str> = [&req.name, &req.topic, &req.new_category].into_iter().flatten().map(|s| s.as_str()).collect();
+    crate::restrict::links_ok(&auth.id, &words)?;
     if let Some(n) = req.name {
         let n = clean_channel_name(&ch.kind, &n);
         if !n.is_empty() {
@@ -708,6 +720,7 @@ pub async fn update_member(State(state): State<Shared>, auth: AuthUser, Path((gi
     }
     if let Some(n) = req.nickname {
         let n = n.map(|s| s.trim().chars().take(32).collect::<String>()).filter(|s| !s.is_empty());
+        crate::restrict::links_ok(&auth.id, &[n.as_deref().unwrap_or_default()])?;
         sqlx::query("UPDATE members SET nickname = ? WHERE guild_id = ? AND user_id = ?")
             .bind(n).bind(&gid).bind(&uid).execute(&state.db).await?;
     }
@@ -801,8 +814,8 @@ pub async fn create_invite(State(state): State<Shared>, auth: AuthUser, Path(gid
     crate::api::discover::require_inviter(&state, &gid, &auth.id).await?;
     let code = invite_code();
     let exp = req.expires_in.filter(|s| *s > 0).map(|s| now_ms() + s * 1000);
-    sqlx::query("INSERT INTO invites (code, guild_id, creator_id, max_uses, expires_at, created_at, add_friend) VALUES (?,?,?,?,?,?,?)")
-        .bind(&code).bind(&gid).bind(&auth.id).bind(req.max_uses.unwrap_or(0).max(0)).bind(exp).bind(now_ms()).bind(req.add_friend)
+    sqlx::query("INSERT INTO invites (code, guild_id, creator_id, max_uses, expires_at, created_at, add_friend, restrict_to) VALUES (?,?,?,?,?,?,?,?)")
+        .bind(&code).bind(&gid).bind(&auth.id).bind(req.max_uses.unwrap_or(0).max(0)).bind(exp).bind(now_ms()).bind(req.add_friend).bind(crate::restrict::inherited(&auth.id, Some(&gid)))
         .execute(&state.db).await?;
     Ok(Json(json!({ "code": code, "guild_id": gid, "max_uses": req.max_uses.unwrap_or(0), "expires_at": exp, "uses": 0, "add_friend": req.add_friend })))
 }
@@ -840,11 +853,17 @@ pub async fn preview_invite(State(state): State<Shared>, Path(code): Path<String
         }
         None => Value::Null,
     };
-    Ok(Json(json!({ "code": code, "guild": guild })))
+    Ok(Json(json!({ "code": code, "guild": guild, "restricted": crate::restrict::is_restricted_invite(&state, &code).await })))
 }
 
 pub async fn accept_invite(State(state): State<Shared>, auth: AuthUser, Path(code): Path<String>) -> ApiResult<Json<Value>> {
     let (gid, grants_admin) = crate::api::auth::check_invite(&state, &code).await?;
+    if crate::restrict::is_restricted_invite(&state, &code).await {
+        return Err(AppError::bad("This link makes a new account, and you already have one. Ask whoever sent it to add you."));
+    }
+    if grants_admin && crate::restrict::is(&auth.id) {
+        return Err(AppError::forbidden_msg("This account can't use that link."));
+    }
     if grants_admin && !auth.is_kid {
         sqlx::query("UPDATE users SET is_admin = 1, instance_role = CASE WHEN instance_role = 'master' THEN 'master' ELSE 'admin' END WHERE id = ?")
             .bind(&auth.id)

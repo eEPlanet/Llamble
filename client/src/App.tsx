@@ -70,7 +70,10 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const out = () => {
+    const out = (e: Event) => {
+      // paused, or past an end date: say so where they sign in
+      const why = (e as CustomEvent).detail;
+      if (typeof why === "string" && /^Your (account|access) /.test(why)) sessionStorage.setItem("llamble.signedOut", why);
       disconnectGateway();
       if (atPlay()) {
         // signed out of Llamble Play: back to your own Llamble, if there is one

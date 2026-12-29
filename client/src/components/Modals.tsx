@@ -20,6 +20,7 @@ import { useBlocked, REASONS } from "../safety";
 import { SafetyLinks } from "./Safety";
 import { BugReportModal } from "./BugReport";
 import { SupportModal } from "./Help";
+import { InviteKind, RestrictedInvite, RestrictModal } from "./Restricted";
 
 export function Modals() {
   const modals = useUI((s) => s.modals);
@@ -87,6 +88,8 @@ function ModalBody({ m }: { m: ModalSpec }) {
       return <AddAppSpace app={m.app} />;
     case "llambleInvite":
       return <LlambleInvite />;
+    case "restrict":
+      return <RestrictModal user={m.user} info={m.info} done={m.done} />;
     case "discover":
       return <DiscoverModal guildId={m.guildId} />;
     case "report":
@@ -910,6 +913,13 @@ function AddAsFriends({ on, set }: { on: boolean; set: (v: boolean) => void }) {
 
 /** A one-time link to join this Llamble (no server). */
 function LlambleInvite() {
+  const admin = useStore((s) => !!s.me?.is_admin);
+  const [restricted, setRestricted] = useState(false);
+  const kind = admin && <InviteKind restricted={restricted} set={setRestricted} />;
+  return restricted ? <RestrictedInvite kind={kind} link={inviteLink} /> : <FullInvite kind={kind} />;
+}
+
+function FullInvite({ kind }: { kind: React.ReactNode }) {
   const [friend, setFriend] = useState(true);
   const [inv, setInv] = useState<any>(null);
   const [error, setError] = useState("");
@@ -920,8 +930,9 @@ function LlambleInvite() {
       .catch((e) => setError(e.message));
   }, [friend]);
   return (
-    <div className="modal">
+    <div className={kind ? "modal limits" : "modal"}>
       <h2>Invite someone to Llamble</h2>
+      {kind}
       <p className="muted small">A link that signs one person up for this Llamble. It doesn't add them to any server. It works once and runs out in 7 days.</p>
       <AddAsFriends on={friend} set={setFriend} />
       {inv && (

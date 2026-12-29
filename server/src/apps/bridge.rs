@@ -181,6 +181,9 @@ pub async fn save_upload(state: &Shared, app: &str, uid: &str, name: &str, mime:
     if data.is_empty() || data.len() as u64 > s.upload_mb * 1024 * 1024 {
         return Err(("limit".into(), format!("That picture is too big. The limit is {} MB.", s.upload_mb)));
     }
+    if !crate::restrict::save_ok(&state.db, uid, data.len() as i64).await {
+        return Err(("limit".into(), "Uploading is turned off for your account, or its storage is full.".into()));
+    }
     let id = format!("u_{}", new_id());
     let ext = match mime.as_str() {
         "image/jpeg" => ".jpg",

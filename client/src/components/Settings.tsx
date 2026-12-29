@@ -1,3 +1,4 @@
+import { RestrictButtons, restrictedLine, useRestrictOptions } from "./Restricted";
 import { listenHome } from "../playlink";
 import { AppDevices, AppsAdmin, MyAppData } from "./Apps";
 import { ServerSpaceTypes, SpaceTypesAdmin } from "./SpaceTypes";
@@ -1623,6 +1624,7 @@ function Admin() {
   const [users, setUsers] = useState<User[]>([]);
   const [code, setCode] = useState("");
   const load = () => api("/api/admin/users").then(setUsers);
+  const [restrict] = useRestrictOptions();
   useEffect(() => {
     load();
   }, []);
@@ -1653,6 +1655,9 @@ function Admin() {
         <button className="btn" onClick={() => api("/api/admin/invites", { body: { max_uses: 1 } }).then((r) => setCode(r.code))}>
           New account invite
         </button>
+        <button className="btn" onClick={() => openModal({ kind: "llambleInvite" })}>
+          Restricted invite
+        </button>
         {isMaster && (
           <button className="btn" onClick={() => api("/api/admin/invites", { body: { max_uses: 1, grants_admin: true } }).then((r) => setCode(r.code))}>
             New admin invite
@@ -1668,23 +1673,31 @@ function Admin() {
       <p className="muted small">
         <b>Master Admin</b> runs the server itself (Server, AI Model, Remote Access) and sets admin levels. <b>Admins</b> manage accounts, passwords and kid accounts.
       </p>
-      <div className="member-table">
+      <div className="member-table accounts">
         {users.map((u) => (
           <div key={u.id} className="member-trow">
             <Avatar user={u} size={28} />
             <span className="grow">
               <b>{u.display_name}</b> <span className="muted">@{u.username}</span> {levelLabel(u)} {u.is_bot && <BotTag />}
               {(u as any).invited_by && <span className="muted small"> · invited by @{(u as any).invited_by}</span>}
+              {u.restricted && (
+                <>
+                  {" "}
+                  <span className="role-chip limited">{u.restricted.paused ? "Paused" : u.restricted.ended ? "Ended" : "Restricted"}</span>
+                  <div className="muted small">{restrictedLine(u.restricted, restrict?.sets)}</div>
+                </>
+              )}
             </span>
             {!u.is_bot && u.id !== me.id && (
               <>
-                {isMaster && u.instance_role !== "master" && !u.is_kid && (
+                {!u.is_kid && !u.is_admin && <RestrictButtons u={u} info={u.restricted ?? null} done={load} />}
+                {isMaster && u.instance_role !== "master" && !u.is_kid && !u.restricted && (
                   <select value={u.instance_role === "admin" ? "admin" : "user"} onChange={(e) => setRole(u, e.target.value)} style={{ width: 110 }}>
                     <option value="user">User</option>
                     <option value="admin">Admin</option>
                   </select>
                 )}
-                {!u.is_kid && u.instance_role !== "master" && u.instance_role !== "admin" && (
+                {!u.is_kid && !u.restricted && u.instance_role !== "master" && u.instance_role !== "admin" && (
                   <button
                     className={"btn small" + (u.news_writer ? " primary" : "")}
                     title="News writers can post instance news on everyone's Home"
@@ -1698,6 +1711,7 @@ function Admin() {
                   </button>
                 )}
                 {u.instance_role === "user" &&
+                  !u.restricted &&
                   (u.is_kid ? (
                     <button className="btn small" onClick={() => api(`/api/admin/users/${u.id}/kid`, { body: { is_kid: false } }).then(load)}>
                       Not a kid
@@ -1719,7 +1733,7 @@ function Admin() {
                     Reset password
                   </button>
                 )}
-                {isMaster && !u.is_kid && (
+                {isMaster && !u.is_kid && !u.restricted && (
                   <button
                     className="btn small"
                     title="Hand over the Master Admin role"

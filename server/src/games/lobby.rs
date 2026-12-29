@@ -603,6 +603,17 @@ async fn sees_origin(state: &Shared, o: &Origin, uid: &str) -> bool {
     crate::perms::guild_perms(&state.db, gid, uid).await.map(|p| p & crate::perms::VIEW != 0).unwrap_or(false)
 }
 
+/// Did this lobby start in a place this restricted member can use?
+async fn in_places(state: &Shared, o: &Origin, uid: &str) -> bool {
+    match &o.channel {
+        Some(cid) => match crate::models::load_channel(&state.db, cid).await {
+            Ok(ch) => crate::perms::sees_space(&state.db, &ch, uid).await,
+            Err(_) => false,
+        },
+        None => sees_origin(state, o, uid).await,
+    }
+}
+
 /// In this DM or party (its members, in the call or not).
 async fn dm_member(state: &Shared, channel: &str, uid: &str) -> bool {
     sqlx::query_scalar::<_, i64>("SELECT 1 FROM dm_members WHERE channel_id = ? AND user_id = ?").bind(channel).bind(uid).fetch_optional(&state.db).await.ok().flatten().is_some()
@@ -619,6 +630,13 @@ fn in_origin_call(state: &Shared, o: &Origin, uid: &str) -> bool {
 async fn join_refusal(state: &Shared, l: &Lobby, uid: &str, _is_kid: bool) -> Option<(String, String)> {
     if l.member(uid).is_some() {
         return None;
+    }
+    // a restricted member: only lobbies from a server, party or DM of theirs, invited or not
+    if let Some(r) = crate::restrict::of(uid) {
+        let theirs = r.limits.games && (l.origin.guild.is_some() || l.origin.channel.is_some()) && in_places(state, &l.origin, uid).await;
+        if !theirs {
+            return Some(err("restricted", "Your account can only join lobbies in its own servers and parties"));
+        }
     }
     if let Some(gid) = &l.origin.guild {
         if banned(state, gid, uid).await {
@@ -1959,7 +1977,7 @@ async fn visible(state: &Shared, l: &Lobby, uid: &str, is_kid: bool, m: &Value, 
         return None;
     }
     let refusal = join_refusal(state, l, uid, is_kid).await;
-    if refusal.as_ref().map(|e| e.0 == "banned").unwrap_or(false) {
+    if refusal.as_ref().map(|e| e.0 == "banned" || e.0 == "restricted").unwrap_or(false) {
         return None;
     }
     let may = refusal.is_none();
@@ -3495,10 +3513,40 @@ pub async fn referee_event(state: &Shared, package: &str, version: &str, ev: Val
 
 // ---------------------------------------------------------------- calls
 
+/// What a restricted member may ask a lobby to do. Joining is checked in `join_refusal`.
+async fn limits_ok(state: &Shared, uid: &str, op: &str, msg: &Value) -> CallResult {
+    let Some(r) = crate::restrict::of(uid) else { return Ok(()) };
+    let l = &r.limits;
+    let no = |m: &str| Err(err("restricted", m));
+    if !l.games {
+        return no("Games are turned off for your account");
+    }
+    if op == "quick_match" {
+        return no("Join a lobby in one of your servers instead");
+    }
+    // (a single-player game on their own device isn't a lobby anyone can join)
+    let hosts = matches!(op, "tournament_create" | "keep" | "set_access" | "set_join" | "set_privacy") || (op == "host" && msg["solo"].as_bool() != Some(true));
+    if hosts && !l.host_lobbies {
+        return no("Starting game lobbies is turned off for your account");
+    }
+    if matches!(op, "set_access" | "set_join" | "set_privacy") && [&msg["access"], &msg["join"], &msg["privacy"]].iter().any(|v| v.as_str() == Some("open")) {
+        return no("Your account can't open a lobby to the whole instance");
+    }
+    if op == "blob_put" && !crate::restrict::save_ok(&state.db, uid, msg["data"].as_str().map(|d| d.len() as i64 * 3 / 4).unwrap_or(0)).await {
+        return no("Saving files here is turned off for your account, or its storage is full");
+    }
+    if op != "blob_put" {
+        let names: Vec<&str> = ["name", "title", "text"].iter().filter_map(|k| msg[*k].as_str()).collect();
+        crate::restrict::links_ok(uid, &names).map_err(|e| err("restricted", &e.1))?;
+    }
+    Ok(())
+}
+
 pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) -> CallResult {
     let uid = auth.id.as_str();
     let mut msg = msg;
     let mut op = msg["op"].as_str().unwrap_or("").to_string();
+    limits_ok(state, uid, &op, &msg).await?;
     let (version, m) = super::active_for(state, package, uid).await.ok_or(err("not_installed", "That game isn't installed here"))?;
     let mut g = G.lock().await;
     let mine: Option<String> = g.by_user.get(uid).cloned().filter(|id| g.lobbies.get(id).map(|l| l.package == package).unwrap_or(false));
@@ -3524,6 +3572,7 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
             None => json!({ "op": "host", "game": ch.game.clone().unwrap_or_default(), "origin": { "space": cid }, "preset": msg["preset"], "options": msg["options"] }),
         };
         op = msg["op"].as_str().unwrap_or("").to_string();
+        limits_ok(state, uid, &op, &msg).await?;
     }
 
     match op.as_str() {
@@ -3581,7 +3630,11 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
             let lid = msg["id"].as_str().unwrap_or("").to_string();
             let name = display_name(state, uid).await;
             let l = g.lobbies.get_mut(&lid).filter(|l| l.package == package && (!l.hidden || l.invited.contains(uid))).ok_or(err("not_found", "That lobby is gone"))?;
-            if join_refusal(state, l, uid, auth.is_kid).await.is_none() {
+            let no = join_refusal(state, l, uid, auth.is_kid).await;
+            if let Some(e) = no.as_ref().filter(|e| e.0 == "restricted") {
+                return Err(e.clone());
+            }
+            if no.is_none() {
                 return Err(err("may_join", "You can join this lobby"));
             }
             if l.origin.guild.is_some() && banned(state, l.origin.guild.as_deref().unwrap_or(""), uid).await {
@@ -3663,6 +3716,10 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
             // - a server's voice room: its people get a Join button; nobody is pulled in
             // - Home → Play or a hub: open, the server's members (inside a server) or invites
             let origin = origin_from(state, uid, &msg["origin"]).await?;
+            // a restricted member's lobbies live in their own places, never open to the whole instance
+            if crate::restrict::is(uid) && msg["solo"].as_bool() != Some(true) && ((origin.guild.is_none() && origin.channel.is_none()) || !in_places(state, &origin, uid).await || msg["access"].as_str() == Some("open")) {
+                return Err(err("restricted", "Start it from one of your servers, parties or DMs"));
+            }
             let opts = origin.join_options();
             let privacy = msg["privacy"].as_str().filter(|p| ["open", "invite", "hidden"].contains(p)).unwrap_or("open");
             let join = match msg["join"].as_str().filter(|j| opts.contains(j)) {
@@ -4069,10 +4126,11 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
             if text.is_empty() {
                 return Ok(());
             }
+            crate::restrict::message_ok(uid, &text, false, 0).map_err(|e| err("restricted", &e.1))?;
             let l = &g.lobbies[&id];
             let me = l.member(uid).cloned().unwrap();
             let watching = me.spectator || (l.state == "playing" && me.slot.is_none());
-            for x in l.humans().filter(|x| l.can_talk(&me, x)) {
+            for x in l.humans().filter(|x| l.can_talk(&me, x) && !crate::restrict::no_text(&x.user)) {
                 send(state, &x.user, package, json!({ "op": "chat", "from": uid, "name": me.name, "text": text, "spectator": watching }));
             }
             // kept with the lobby (it moves into the space if the lobby is kept)
@@ -5070,6 +5128,9 @@ pub async fn places(state: &Shared, auth: &AuthUser, package: &str, adult: bool)
 
 /// A lobby's chat so far (the people in it see it when they open the lobby page).
 fn chat_for(l: &Lobby, uid: &str) -> Vec<Value> {
+    if crate::restrict::no_text(uid) {
+        return vec![];
+    }
     let Some(me) = l.member(uid) else { return vec![] };
     let me = me.clone();
     l.chat_log
@@ -5267,7 +5328,10 @@ pub async fn invite(state: &Shared, uid: &str, lobby: &str, users: &[String]) ->
     }
     let from_name = l.member(uid).map(|m| m.name.clone()).unwrap_or_default();
     for u in users.iter().take(50) {
-        if crate::api::safety::blocked_either(state, uid, u).await {
+        if crate::api::safety::blocked_either(state, uid, u).await || crate::restrict::sees_person(state, uid, u).await.is_err() {
+            continue;
+        }
+        if crate::restrict::is(u) && join_refusal(state, l, u, false).await.is_some() {
             continue;
         }
         if let Some(gid) = &l.origin.guild {

@@ -1,6 +1,7 @@
 // The phone-style call screens (calls.ts): a full-screen "X is calling" with Accept / Decline
 // for the person being rung; the dialer-style call screen (who, the timer, mute, where the
 // sound comes out, video, add people, hang up); and a small bar when it's minimized.
+import { useAllowed } from "../limits";
 import { useEffect, useRef, useState } from "react";
 import { MixSliders } from "./VolumeMix";
 import { useShallow } from "zustand/react/shallow";
@@ -123,6 +124,8 @@ function CallScreen() {
   const since = useCalls((s) => s.since);
   const guestOf = useCalls((s) => s.guestOf);
   const v = useVoice();
+  const mayCamera = useAllowed("camera");
+  const mayScreen = useAllowed("screen");
   const cid = v.channelId ?? outgoing?.channel_id ?? null;
   const answering = !!cid && answeringAt === cid;
   const me = useStore((s) => s.me?.id);
@@ -251,7 +254,7 @@ function CallScreen() {
               )}
             </div>
           )}
-          <button className={"dial-btn" + (v.camera ? " on" : "")} onClick={toggleCamera} disabled={!v.canVideo || !v.channelId}>
+          <button className={"dial-btn" + (v.camera ? " on" : "")} onClick={toggleCamera} disabled={!v.canVideo || !mayCamera || !v.channelId}>
             <Icon name={v.camera ? "video" : "videoOff"} size={26} />
             <span>Video</span>
           </button>
@@ -264,7 +267,7 @@ function CallScreen() {
           {(v.screen || canShareScreen()) && (
             <button
               className={"dial-btn" + (v.screen ? " on" : "")}
-              disabled={!v.canVideo || v.status !== "connected"}
+              disabled={!v.canVideo || !mayScreen || v.status !== "connected"}
               onClick={() => (v.screen ? stopScreenShare() : window.llambleNative ? openModal({ kind: "screenPicker" }) : startScreenShare("", true, defaultShareQuality()))}
             >
               <Icon name="screen" size={26} />

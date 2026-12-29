@@ -1,3 +1,4 @@
+import { useAllowed } from "../limits";
 import { PlayGameButton, RoomLobbies } from "./GameHub";
 import { VolumeMixButton } from "./VolumeMix";
 import { useEffect, useRef, useState } from "react";
@@ -99,6 +100,9 @@ export function RoomChatButton({ channel, open, onClick }: { channel: Channel; o
 
 function VoiceRoom({ channel, chat, onChat }: { channel: Channel; chat: boolean; onChat: () => void }) {
   const v = useVoice();
+  const mayCamera = useAllowed("camera");
+  const mayScreen = useAllowed("screen");
+  const maySounds = useAllowed("soundboard");
   const inThis = v.channelId === channel.id;
   const others = useStore(
     (s) =>
@@ -280,8 +284,8 @@ function VoiceRoom({ channel, chat, onChat }: { channel: Channel; chat: boolean;
         <button
           className={"call-btn" + (v.camera ? " on" : "")}
           onClick={toggleCamera}
-          disabled={!v.canVideo}
-          title="Camera"
+          disabled={!v.canVideo || !mayCamera}
+          title={mayCamera ? "Camera" : "The camera is turned off for your account"}
         >
           <Icon name={v.camera ? "video" : "videoOff"} size={22} />
         </button>
@@ -298,7 +302,7 @@ function VoiceRoom({ channel, chat, onChat }: { channel: Channel; chat: boolean;
         {(v.screen || canShareScreen()) && (
           <button
             className={"call-btn" + (v.screen ? " on" : "")}
-            disabled={!v.canVideo || (!v.screen && !canShareScreen())}
+            disabled={!v.canVideo || !mayScreen || (!v.screen && !canShareScreen())}
             onClick={() =>
               v.screen
                 ? stopScreenShare()
@@ -362,7 +366,7 @@ function VoiceRoom({ channel, chat, onChat }: { channel: Channel; chat: boolean;
           <span style={{ fontSize: 20 }}>🎬</span>
         </button>
         )}
-        {v.canSpeak && (
+        {v.canSpeak && maySounds && (
           <button
             className={"call-btn" + (board ? " on" : "")}
             onClick={() => setBoard((b) => !b)}

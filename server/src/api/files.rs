@@ -113,6 +113,11 @@ pub struct UploadQ {
 }
 
 pub async fn upload(State(state): State<Shared>, auth: AuthUser, axum::extract::Query(uq): axum::extract::Query<UploadQ>, mut mp: Multipart) -> ApiResult<Json<FileObj>> {
+    // a restricted member with no room left (or uploads off) isn't let write to the disk at all
+    let room = crate::restrict::room_left(&state.db, &auth.id).await.map(|r| r as u64);
+    if room == Some(0) {
+        return Err(AppError::forbidden_msg(crate::restrict::FULL));
+    }
     let limit = if auth.is_admin && uq.purpose == "library" { ADMIN_MAX_UPLOAD.max(state.s().max_upload_bytes()) } else { state.s().max_upload_bytes() };
     while let Some(mut field) = mp.next_field().await.map_err(|e| AppError::bad(e.to_string()))? {
         if field.name() != Some("file") {
@@ -137,6 +142,12 @@ pub async fn upload(State(state): State<Shared>, auth: AuthUser, axum::extract::
                 }
             };
             size += chunk.len() as u64;
+            if room.map(|r| size > r).unwrap_or(false) {
+                drop(f);
+                let _ = tokio::fs::remove_file(&tmp).await;
+                while let Ok(Some(_)) = field.chunk().await {}
+                return Err(AppError::forbidden_msg(crate::restrict::FULL));
+            }
             if size > limit {
                 drop(f);
                 let _ = tokio::fs::remove_file(&tmp).await;
@@ -158,8 +169,12 @@ pub async fn upload(State(state): State<Shared>, auth: AuthUser, axum::extract::
             let _ = tokio::fs::remove_file(&tmp).await;
             return Err(AppError::bad("empty file"));
         }
-        tokio::fs::rename(&tmp, &path).await?;
         let mime = guess_mime(&filename, declared.as_deref(), &head);
+        if let Err(e) = crate::restrict::upload_ok(&state.db, &auth.id, &mime, size as i64).await {
+            let _ = tokio::fs::remove_file(&tmp).await;
+            return Err(e);
+        }
+        tokio::fs::rename(&tmp, &path).await?;
         let sha = hex::encode(hasher.finalize());
 
         let (width, height, has_thumb) = make_preview(&state, &id, &mime).await;
@@ -281,6 +296,7 @@ pub async fn can_view_file(state: &Shared, auth: &AuthUser, f: &FileRow) -> ApiR
     if f.uploader_id == auth.id || auth.is_admin {
         return Ok(true);
     }
+    let limits = crate::restrict::of(&auth.id);
     let public: Option<i64> = sqlx::query_scalar(
         "SELECT 1 WHERE EXISTS (SELECT 1 FROM gifs WHERE file_id = ?1)
          OR EXISTS (SELECT 1 FROM users WHERE avatar_file_id = ?1)
@@ -295,11 +311,26 @@ pub async fn can_view_file(state: &Shared, auth: &AuthUser, f: &FileRow) -> ApiR
         if crate::demo::apart(state, &auth.id, &f.uploader_id) {
             return Ok(false);
         }
-    } else if crate::api::watch::library_file_ok(state, &f.id).await || crate::api::watch::library_extra_ok(state, &f.id).await {
+    } else if limits.as_ref().map(|l| l.limits.watch != "off").unwrap_or(true) && (crate::api::watch::library_file_ok(state, &f.id).await || crate::api::watch::library_extra_ok(state, &f.id).await) {
         return Ok(true);
     }
     if public.is_some() || crate::api::news::can_view_image(state, &auth.id, &f.id).await || crate::api::greeting::is_greeting_file(state, &f.id).await {
         return Ok(true);
+    }
+    if let Some(l) = &limits {
+        // voice messages are part of the chat; other people's files have a switch of their own
+        if !l.limits.open_files && !f.mime.starts_with("audio/") {
+            return Ok(false);
+        }
+        let posts: Vec<(String, String)> = sqlx::query_as("SELECT m.id, m.channel_id FROM message_attachments ma JOIN messages m ON m.id = ma.message_id WHERE ma.file_id = ? ORDER BY m.id DESC LIMIT 50").bind(&f.id).fetch_all(&state.db).await?;
+        for (mid, c) in posts {
+            if let Ok(ch) = load_channel(&state.db, &c).await {
+                if perms::sees_space(&state.db, &ch, &auth.id).await && crate::restrict::sees_message(&state.db, &ch, &auth.id, &mid).await {
+                    return Ok(true);
+                }
+            }
+        }
+        return Ok(false);
     }
     let channels: Vec<String> = sqlx::query_scalar(
         "SELECT DISTINCT m.channel_id FROM message_attachments ma JOIN messages m ON m.id = ma.message_id WHERE ma.file_id = ? LIMIT 20",

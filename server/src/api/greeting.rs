@@ -80,6 +80,7 @@ pub async fn get_greeting(State(state): State<Shared>, auth: AuthUser, Path(uid)
     if crate::demo::apart(&state, &auth.id, &uid) {
         return Err(AppError::not_found());
     }
+    crate::restrict::sees_person(&state, &auth.id, &uid).await?;
     let row: Option<(String, String, String, Option<i64>, Option<String>)> = sqlx::query_as(
         "SELECT COALESCE(NULLIF(display_name, ''), username), vm_greeting, vm_greeting_text, vm_greeting_voice, vm_greeting_file FROM users WHERE id = ?",
     )
@@ -136,6 +137,9 @@ pub struct SetGreeting {
 
 /// PUT /api/users/@me/greeting
 pub async fn set_greeting(State(state): State<Shared>, auth: AuthUser, Json(req): Json<SetGreeting>) -> ApiResult<Json<Value>> {
+    if req.kind != "default" && crate::restrict::of(&auth.id).map(|r| !r.limits.picture).unwrap_or(false) {
+        return Err(AppError::forbidden_msg("Changing your voicemail greeting is turned off for your account."));
+    }
     match req.kind.as_str() {
         "default" => {
             sqlx::query("UPDATE users SET vm_greeting = 'default' WHERE id = ?").bind(&auth.id).execute(&state.db).await?;
@@ -149,6 +153,7 @@ pub async fn set_greeting(State(state): State<Shared>, auth: AuthUser, Json(req)
                 return Err(AppError::bad("this Llamble's voices aren't downloaded yet (an admin turns them on in Voice AI)"));
             }
             let voice = req.voice.unwrap_or(crate::voicebot::load_settings(&state).await.voice).clamp(0, crate::voicebot::VOICES.len() as i64 - 1);
+            crate::restrict::links_ok(&auth.id, &[&text])?;
             // make it now, so callers don't wait for it later
             spoken(&state, &auth.id, &text, voice, Duration::from_secs(300)).await.map_err(|e| AppError::bad(e.to_string()))?;
             sqlx::query("UPDATE users SET vm_greeting = 'voice', vm_greeting_text = ?, vm_greeting_voice = ? WHERE id = ?").bind(&text).bind(voice).bind(&auth.id).execute(&state.db).await?;

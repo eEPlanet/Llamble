@@ -39,6 +39,7 @@ Run it on a NAS or a Windows PC. Everyone joins from Windows, Android, or any br
 **Find your people**
 - **Open servers:** a server can be Open, Look around then request, Request only, or Invite only. Open and listed ones show up in a searchable list (the binoculars), and requests go to that server's staff.
 - **Invites:** in-app invite cards, invite links, and "Invite someone to Llamble" for any member. Invites can make you friends with whoever joins.
+- **Restricted members:** an admin's invite can limit someone, for people you know but don't fully trust: chat only, voice only, or each switch by itself (links, uploads and storage, camera, games, creating servers…), and only the servers, parties and DMs you pick. One link can bring in a group, with a server and party made for them, and keep them from talking to each other anywhere else. Change it, move them, pause them or set an end date in **Settings → Accounts**.
 - **Home board:** who's in a room right now, notifications, news, notes and highlights from all your servers in one place.
 - **Tutorial:** new accounts get a short tour of the real app with a practice server (pretend people, messages and rooms, so nothing reaches anyone). It follows what each person can do here, staff tools included, skips parts that are turned off, and can be replayed from **Settings → Tutorial**.
 

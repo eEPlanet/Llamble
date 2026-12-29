@@ -82,6 +82,7 @@ run app_lobbies LLAMBLE_STORE_URL=http://127.0.0.1:8188 LLAMBLE_APP_LOBBY_IDLE_M
 run apps_idle LLAMBLE_STORE_URL=http://127.0.0.1:8188 LLAMBLE_APP_IDLE_S=2 LLAMBLE_APP_IDLE_TICK_MS=300 LLAMBLE_APP_HERE_MS=1500 -- apps_idle_test.py http://127.0.0.1:8099
 run space_types LLAMBLE_STORE_URL=http://127.0.0.1:8188 -- space_types_test.py http://127.0.0.1:8099
 run start_with LLAMBLE_STORE_URL=http://127.0.0.1:8188 -- start_with_test.py http://127.0.0.1:8099
+run restricted "${LK[@]}" -- restricted_test.py http://127.0.0.1:8099
 run town LLAMBLE_STORE_URL=http://127.0.0.1:8188 -- town_test.py http://127.0.0.1:8099
 # Report a bug and Contact support against the real Llamble Store (its binary: LLAMBLE_STORE_BIN, from the Llamble-Store repo)
 if [ -x "${LLAMBLE_STORE_BIN:-}" ]; then run bugs LLAMBLE_STORE_URL=http://127.0.0.1:8188 -- bugs_test.py http://127.0.0.1:8099 "$LLAMBLE_STORE_BIN"; run support LLAMBLE_SUPPORT_POLL_S=1 LLAMBLE_STORE_URL=http://127.0.0.1:8188 -- support_test.py http://127.0.0.1:8099 "$LLAMBLE_STORE_BIN" @DATA@; else echo "SKIP bugs and support (set LLAMBLE_STORE_BIN to the Llamble Store binary)"; fi

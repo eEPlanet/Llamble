@@ -21,6 +21,7 @@ mod pushes;
 mod relay;
 mod sandbox;
 mod remote;
+mod restrict;
 mod settings;
 mod shows;
 mod spaces;
@@ -126,6 +127,8 @@ async fn main() -> anyhow::Result<()> {
     apps::init(&state).await;
     spaces::init(&state).await;
     town::init(&state).await;
+    restrict::migrate(&state.db).await?;
+    restrict::start(state.clone());
     bugs::init(&state).await;
     support::init(&state).await;
     play::init(&state).await;

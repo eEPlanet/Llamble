@@ -334,6 +334,13 @@ pub fn refuse(code: &str, msg: &str) -> Refusal {
 pub async fn access(state: &Shared, id: &str, m: &Value, uid: &str) -> Result<(), Refusal> {
     let row: Option<(bool, bool, String)> = sqlx::query_as("SELECT is_kid, is_bot, username FROM users WHERE id = ?").bind(uid).fetch_optional(&state.db).await.ok().flatten();
     let Some((kid, bot, username)) = row else { return Err(refuse("forbidden", "Unknown person")) };
+    // (the phone apps' own sign-ins come through here too, so a paused account is out of them)
+    if let Some(why) = crate::restrict::locked(uid) {
+        return Err(refuse("forbidden", why));
+    }
+    if crate::restrict::of(uid).map(|r| !r.limits.apps).unwrap_or(false) {
+        return Err(refuse("forbidden", "Apps are turned off for your account."));
+    }
     if bot || username.starts_with("deleted-") {
         return Err(refuse("forbidden", "Unknown person"));
     }

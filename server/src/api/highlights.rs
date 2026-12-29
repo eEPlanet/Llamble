@@ -111,6 +111,9 @@ async fn to_json(state: &Shared, who: &AuthUser, r: &Row) -> Option<Value> {
             let msg = load_message(&state.db, r.message_id.as_deref()?).await.ok()?;
             let ch = load_channel(&state.db, &msg.channel_id).await.ok()?;
             require_channel(&state.db, &ch, &who.id, perms::VIEW).await.ok()?;
+            if !crate::restrict::sees_message(&state.db, &ch, &who.id, &msg.id).await {
+                return None;
+            }
             (Some(ch.id), serde_json::to_value(&msg).ok()?, Value::Null)
         }
         "recording" => {

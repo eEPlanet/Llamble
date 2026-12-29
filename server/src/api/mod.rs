@@ -218,6 +218,14 @@ pub fn router(state: Shared) -> Router<Shared> {
         .route("/api/admin/demo", get(crate::demo::get).put(crate::demo::set))
         .route("/api/admin/demo/reset", post(crate::demo::reset))
         .route("/api/admin/users/{uid}", delete(admin_delete_user))
+        // restricted members (restrict.rs)
+        .route("/api/admin/restrict", get(crate::restrict::options))
+        .route("/api/admin/restrict/sets", post(crate::restrict::save_set))
+        .route("/api/admin/restrict/sets/{id}", delete(crate::restrict::delete_set))
+        .route("/api/admin/restrict/invites", post(crate::restrict::create_invite))
+        .route("/api/admin/restrict/groups/{id}", put(crate::restrict::put_group))
+        .route("/api/admin/users/{uid}/restrict", put(crate::restrict::put).delete(crate::restrict::lift))
+        .route("/api/admin/users/{uid}/pause", post(crate::restrict::pause))
         .route("/api/admin/users/{uid}/reset-password", post(admin_reset_password))
         .route("/api/admin/held", get(admin_held))
         .route("/api/admin/users/{uid}/role", post(admin_set_role))
@@ -487,11 +495,16 @@ async fn admin_users(State(state): State<Shared>, auth: AuthUser) -> ApiResult<J
         .await?
         .into_iter()
         .collect();
+    let mut limits: std::collections::HashMap<String, Value> = Default::default();
+    for u in users.iter().filter(|u| crate::restrict::is(&u.id)) {
+        limits.insert(u.id.clone(), crate::restrict::json_of(&state, &u.id).await);
+    }
     Ok(Json(
         users
             .into_iter()
             .map(|u| {
                 let mut v = serde_json::to_value(&u).unwrap_or(Value::Null);
+                v["restricted"] = limits.remove(&u.id).unwrap_or(Value::Null);
                 v["news_writer"] = json!(writers.contains(&u.id));
                 v["invited_by"] = json!(inv.get(&u.id));
                 v
@@ -524,6 +537,9 @@ async fn admin_set_role(State(state): State<Shared>, auth: AuthUser, Path(uid): 
     if req.role == "admin" && crate::kids::is_kid(&state, &uid).await {
         return Err(AppError::bad("kid accounts can't be admins"));
     }
+    if req.role == "admin" && crate::restrict::is(&uid) {
+        return Err(AppError::bad("Make them a full member first."));
+    }
     sqlx::query("UPDATE users SET instance_role = ?, is_admin = ? WHERE id = ? AND is_bot = 0")
         .bind(&req.role)
         .bind(req.role == "admin")
@@ -545,7 +561,7 @@ async fn admin_transfer_master(State(state): State<Shared>, auth: AuthUser, Json
         return Err(AppError::forbidden());
     }
     let (kid, bot): (bool, bool) = sqlx::query_as("SELECT is_kid, is_bot FROM users WHERE id = ?").bind(&req.user_id).fetch_optional(&state.db).await?.ok_or_else(AppError::not_found)?;
-    if kid || bot {
+    if kid || bot || crate::restrict::is(&req.user_id) {
         return Err(AppError::bad("that account can't be the Master Admin"));
     }
     let mut tx = state.db.begin().await?;

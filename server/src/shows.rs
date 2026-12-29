@@ -501,6 +501,9 @@ pub async fn upload_chunk(State(state): State<Shared>, auth: AuthUser, Path(id):
     if seq > s.next_seq {
         return Err(AppError::conflict(format!("expected piece {}", s.next_seq)));
     }
+    if crate::restrict::room_left(&state.db, &auth.id).await.map(|left| body.len() as i64 > left).unwrap_or(false) {
+        return Err(AppError::forbidden_msg(crate::restrict::FULL));
+    }
     let mut f = tokio::fs::OpenOptions::new().create(true).append(true).open(video_path(&state, &id)).await.map_err(|e| AppError::bad(e.to_string()))?;
     f.write_all(&body).await.map_err(|e| AppError::bad(e.to_string()))?;
     f.flush().await.map_err(|e| AppError::bad(e.to_string()))?;

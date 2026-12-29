@@ -18,7 +18,9 @@ export function Login({ onDone, onBack, backLabel = "Back" }: { onDone: (token: 
   const [display, setDisplay] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  // signed out with a reason (paused, or past an end date)
+  const [error, setError] = useState(() => sessionStorage.getItem("llamble.signedOut") ?? "");
+  useEffect(() => sessionStorage.removeItem("llamble.signedOut"), []);
   const [preview, setPreview] = useState<any>(null);
   const [needsSetup, setNeedsSetup] = useState<string | null>(null);
   const [inSetup, setInSetup] = useState(false);

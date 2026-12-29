@@ -345,6 +345,9 @@ pub async fn list(State(state): State<Shared>, auth: AuthUser, Path(cid): Path<S
         .await?;
     let mut out = vec![];
     for id in ids {
+        if !crate::restrict::sees_message(&state.db, &ch, &auth.id, &id).await {
+            continue;
+        }
         if let Some(c) = post_card(&state, &auth.id, &id).await {
             out.push(c);
         }
@@ -367,7 +370,7 @@ async fn forum_channel(state: &Shared, cid: &str, auth: &AuthUser) -> ApiResult<
 /// build the branches from each reply's reply_to).
 pub async fn thread(State(state): State<Shared>, auth: AuthUser, Path((cid, pid)): Path<(String, String)>) -> ApiResult<Json<Value>> {
     let ch = forum_channel(&state, &cid, &auth).await?;
-    if !is_post(&state, &ch.id, &pid).await {
+    if !is_post(&state, &ch.id, &pid).await || !crate::restrict::sees_message(&state.db, &ch, &auth.id, &pid).await {
         return Err(AppError::not_found());
     }
     let post = post_card(&state, &auth.id, &pid).await.ok_or_else(AppError::not_found)?;
@@ -419,6 +422,8 @@ pub struct EditPost {
 /// PATCH /api/forum/{pid} {title?, tags?}: the post's writer (or staff who can manage
 /// messages) changes its title or tags. The text itself is edited like any message.
 pub async fn edit(State(state): State<Shared>, auth: AuthUser, Path(pid): Path<String>, Json(req): Json<EditPost>) -> ApiResult<Json<Value>> {
+    let words: Vec<&str> = req.title.iter().chain(req.tags.iter().flatten()).map(|s| s.as_str()).collect();
+    crate::restrict::links_ok(&auth.id, &words)?;
     let ch = post_channel(&state, &pid, &auth).await?;
     let p = require_channel(&state.db, &ch, &auth.id, perms::VIEW).await?;
     let author: String = sqlx::query_scalar("SELECT author_id FROM messages WHERE id = ?").bind(&pid).fetch_one(&state.db).await?;

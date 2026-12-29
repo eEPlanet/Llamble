@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import type { BoardPrefs, Channel, Guild, GuildBoardPrefs, GuildPayload, Highlight, LlambleNews, Member, Message, NewsItem, Note, Role, User, VoiceState, Friend } from "./types";
 import { ALL_PERMS, P } from "./types";
+import type { Limits } from "./limits";
 
 export interface ServerConfig {
   voice_enabled: boolean;
@@ -25,6 +26,8 @@ interface State {
   ready: boolean;
   conn: "connecting" | "open" | "closed";
   config: ServerConfig;
+  /** what an instance admin limits me to (null = a full member) */
+  limits: Limits | null;
   guildOrder: string[];
   guilds: Record<string, Guild>;
   channels: Record<string, Channel>;
@@ -84,6 +87,7 @@ export const useStore = create<State>(() => ({
   ready: false,
   conn: "connecting",
   config: { voice_enabled: false, max_upload_bytes: 500 * 1024 * 1024, guild_create: "admin" },
+  limits: null,
   guildOrder: [],
   guilds: {},
   channels: {},
@@ -265,7 +269,30 @@ export function roleColor(guildId: string | null, userId: string): string | unde
   return roles[0] ? "#" + roles[0].color.toString(16).padStart(6, "0") : undefined;
 }
 
+/** Take a restricted account's limits off (as restrict.rs does; the server enforces them). */
+function limited(p: number, l: Limits | null): number {
+  if (!l) return p;
+  const drop = (on: boolean, bits: number) => {
+    if (!on) p &= ~bits;
+  };
+  drop(l.text === "write" || l.voice_messages, P.SEND);
+  drop(l.upload || l.voice_messages, P.ATTACH);
+  drop(l.links, P.EMBED_LINKS);
+  drop(l.react, P.REACT);
+  drop(l.text === "write", P.MENTION_EVERYONE);
+  drop(l.invite, P.CREATE_INVITE);
+  drop(l.voice !== "off", P.CONNECT);
+  drop(l.voice === "talk", P.SPEAK);
+  drop(l.voice === "talk" && (l.camera || l.screen), P.VIDEO);
+  drop(l.record, P.ADD_HIGHLIGHTS);
+  return p;
+}
+
 export function guildPerms(guildId: string | null, s: State = get()): number {
+  return limited(rolePerms(guildId, s), s.limits);
+}
+
+function rolePerms(guildId: string | null, s: State): number {
   const me = s.me;
   if (!me) return 0;
   if (!guildId) return P.VIEW | P.SEND | P.ATTACH | P.EMBED_LINKS | P.REACT | P.CONNECT | P.SPEAK | P.VIDEO;
@@ -412,7 +439,7 @@ export function handleEvent(t: string, d: any) {
       const voiceStates: Record<string, VoiceState> = {};
       for (const v of d.voice_states) voiceStates[v.user_id] = v;
       if (!st.selectedGuild.startsWith("@") && !st.guilds[st.selectedGuild]) st.selectedGuild = "@home";
-      set({ ...st, me: d.user, ready: true, readStates, presences, games, activityHidden, blocked: d.blocked || [], myStatus, viewers, voiceStates, config: d.config, messages: {}, hasMore: {} });
+      set({ ...st, me: d.user, ready: true, readStates, presences, games, activityHidden, blocked: d.blocked || [], myStatus, viewers, voiceStates, config: d.config, limits: d.limits ?? null, messages: {}, hasMore: {} });
       break;
     }
     case "GUILD_CREATE": {

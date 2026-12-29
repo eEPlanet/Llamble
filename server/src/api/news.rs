@@ -369,6 +369,7 @@ pub async fn create_instance(State(state): State<Shared>, auth: AuthUser, Json(r
 /// POST /api/guilds/{gid}/news (needs "Post news")
 pub async fn create_guild(State(state): State<Shared>, auth: AuthUser, Path(gid): Path<String>, Json(req): Json<PostReq>) -> ApiResult<Json<Value>> {
     require_guild(&state.db, &gid, &auth.id, perms::POST_NEWS).await?;
+    crate::restrict::message_ok(&auth.id, &format!("{} {}", req.title, req.body), false, req.image_id.is_some() as usize)?;
     Ok(Json(post(&state, &auth, Some(&gid), req).await?))
 }
 
@@ -391,6 +392,10 @@ async fn may_change(state: &Shared, auth: &AuthUser, r: &Row) -> ApiResult<()> {
 pub async fn edit(State(state): State<Shared>, auth: AuthUser, Path(id): Path<String>, Json(req): Json<Value>) -> ApiResult<Json<Value>> {
     let r = load(&state, &id).await?;
     may_change(&state, &auth, &r).await?;
+    if crate::restrict::is(&auth.id) {
+        let words = format!("{} {}", req["title"].as_str().unwrap_or_default(), req["body"].as_str().unwrap_or_default());
+        crate::restrict::message_ok(&auth.id, &words, false, req["image_id"].is_string() as usize)?;
+    }
     if let Some(t) = req.get("title").and_then(|v| v.as_str()) {
         sqlx::query("UPDATE news SET title = ? WHERE id = ?").bind(clean_title(t)?).bind(&id).execute(&state.db).await?;
     }

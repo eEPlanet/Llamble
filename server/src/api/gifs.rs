@@ -126,6 +126,7 @@ async fn import_url(state: &Shared, auth: &AuthUser, url: &str) -> ApiResult<Str
     if !gif_mime(&ct) {
         return Err(AppError::bad("that link isn't a GIF or short video"));
     }
+    crate::restrict::upload_ok(&state.db, &auth.id, &ct, f.body.len() as i64).await?;
     let id = new_id();
     tokio::fs::write(file_path(state, &id), &f.body).await?;
     let (w, h) = image::load_from_memory(&f.body).ok().map(|i| (i.width() as i64, i.height() as i64)).unzip();

@@ -83,7 +83,7 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
   }
   if (!res.ok) {
     // (only for the server the app is on: Llamble Play is asked on the side too)
-    if (res.status === 401 && path !== "/api/auth/login" && (!opts.server || opts.server === session.server) && token === session.token) window.dispatchEvent(new Event("llamble:unauthorized"));
+    if (res.status === 401 && path !== "/api/auth/login" && (!opts.server || opts.server === session.server) && token === session.token) window.dispatchEvent(new CustomEvent("llamble:unauthorized", { detail: data?.error }));
     // the server only accepts HTTPS now: move to its secure address for good
     if (res.status === 426 && data?.https_url && !opts.server) moveToHttps(String(data.https_url));
     throw new ApiError(res.status, data?.error || `Request failed (${res.status})`);

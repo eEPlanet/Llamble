@@ -4,6 +4,7 @@
 // one person or screen, or everyone), the people on stage as round faces (a green ring on
 // whoever talks), the audience below, and the controls for who you are: the audience raise a
 // hand; people on stage get their mic, camera and screen; the host directs and runs hands.
+import { useAllowed } from "../limits";
 import { useEffect, useRef, useState } from "react";
 import { Track, type Participant } from "livekit-client";
 import { Compositor, type Show, type ShowState } from "../show";
@@ -252,6 +253,8 @@ function StageCanvas({ stage, className }: { stage: Stage; className?: string })
 
 function LiveStage({ channel, stage }: { channel: Channel; stage: Stage }) {
   const v = useVoice();
+  const mayCamera = useAllowed("camera");
+  const mayScreen = useAllowed("screen");
   useVoice((s) => s.version);
   const me = useStore((s) => s.me)!;
   const users = useStore((s) => s.users);
@@ -374,12 +377,12 @@ function LiveStage({ channel, stage }: { channel: Channel; stage: Stage }) {
             <button className={"icon-btn round" + (v.muted || !v.canSpeak ? " off" : "")} title={v.canSpeak ? (v.muted ? "Unmute" : "Mute") : "You're muted by the host"} onClick={() => v.canSpeak && toggleMute()}>
               <Icon name="mic" size={20} />
             </button>
-            {v.canVideo && (
+            {v.canVideo && mayCamera && (
               <button className={"icon-btn round" + (v.camera ? " on" : "")} title="Camera" onClick={() => toggleCamera()}>
                 <Icon name="video" size={20} />
               </button>
             )}
-            {v.canVideo && (v.screen || canShareScreen()) && (
+            {v.canVideo && mayScreen && (v.screen || canShareScreen()) && (
               <button className={"icon-btn round" + (v.screen ? " on" : "")} title={v.screen ? "Stop sharing" : "Share your screen"} onClick={share}>
                 <Icon name="screen" size={20} />
               </button>

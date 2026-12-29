@@ -203,6 +203,9 @@ impl RtOut {
     }
 }
 
+/// Told to a connection's own loop (never sent to the app): close now.
+pub const KICK: &str = "\0kick";
+
 impl Hub {
     /// A connection's queue for real-time game frames.
     pub fn register_bin(&self, user_id: &str, conn: u64) -> std::sync::Arc<RtOut> {
@@ -318,8 +321,9 @@ impl Hub {
     }
 
     pub fn kick_user(&self, user_id: &str) {
-        // closing senders ends the socket loops
-        self.conns.remove(user_id);
+        // each socket loop ends when it reads this, so nothing sent after it is delivered; the
+        // loop then takes itself off the list (which is what shows them offline)
+        self.send_raw(user_id, KICK);
     }
 }
 
@@ -343,7 +347,16 @@ pub async fn channel_audience(db: &SqlitePool, ch: &Channel) -> Vec<String> {
             }
             out
         }
-        Some(g) => guild_member_ids(db, g).await,
+        Some(g) => {
+            // restricted members don't see every space in a server they're in
+            let mut out = vec![];
+            for u in guild_member_ids(db, g).await {
+                if !crate::restrict::is(&u) || crate::perms::sees_space(db, ch, &u).await {
+                    out.push(u);
+                }
+            }
+            out
+        }
         None => sqlx::query_scalar("SELECT user_id FROM dm_members WHERE channel_id = ?")
             .bind(&ch.id)
             .fetch_all(db)
@@ -361,13 +374,9 @@ impl AppState {
     /// everyone else in the server hears it's gone (they no longer see it).
     pub async fn emit_space(&self, ch: &Channel, t: &str, d: &impl Serialize) {
         let Some(g) = &ch.guild_id else { return };
-        if ch.access != "private" {
-            self.emit_guild(g, t, d).await;
-            return;
-        }
         let (mut yes, mut no) = (vec![], vec![]);
         for u in guild_member_ids(&self.db, g).await {
-            if crate::perms::sees_space(&self.db, ch, &u).await {
+            if (ch.access != "private" && !crate::restrict::is(&u)) || crate::perms::sees_space(&self.db, ch, &u).await {
                 yes.push(u);
             } else {
                 no.push(u);
@@ -379,7 +388,19 @@ impl AppState {
         }
     }
     pub async fn emit_channel(&self, ch: &Channel, t: &str, d: &impl Serialize) {
-        let ids = channel_audience(&self.db, ch).await;
+        let mut ids = channel_audience(&self.db, ch).await;
+        if is_chat_event(t) && ids.iter().any(|u| crate::restrict::is(u)) {
+            // text chat off, or a message from before they joined: nothing about it reaches them
+            let v = serde_json::to_value(d).unwrap_or(Value::Null);
+            let mid = v["message_id"].as_str().or(v["id"].as_str()).unwrap_or("~").to_string();
+            let mut keep = vec![];
+            for u in ids {
+                if !crate::restrict::is(&u) || crate::restrict::sees_message(&self.db, ch, &u, &mid).await {
+                    keep.push(u);
+                }
+            }
+            ids = keep;
+        }
         // A voice & video space's chat is only for the people in the space (in its call, or
         // with it open after hanging up). Everyone else just hears that there's something new
         // (and whether it mentions them), for the unread dot and the red number.
@@ -453,6 +474,10 @@ pub async fn auth_token(state: &AppState, token: &str) -> Result<AuthUser, AppEr
     .fetch_optional(&state.db)
     .await?;
     let Some((id, is_admin, last_seen, role, is_kid)) = row else { return Err(AppError::unauthorized()) };
+    if let Some(why) = crate::restrict::locked(&id) {
+        // (401: the app signs out, and says why)
+        return Err(AppError(axum::http::StatusCode::UNAUTHORIZED, why.into()));
+    }
     let is_master = role == "master";
     let now = now_ms();
     if now - last_seen > 60_000 {
@@ -475,6 +500,10 @@ impl FromRequestParts<Shared> for AuthUser {
             if let Some(why) = crate::demo::blocked(&parts.method, parts.uri.path()) {
                 return Err(AppError::forbidden_msg(why));
             }
+        }
+        // a restricted member: only what an admin left on
+        if let Some(why) = crate::restrict::gate(&u.id, &parts.method, parts.uri.path()) {
+            return Err(AppError::forbidden_msg(why));
         }
         Ok(u)
     }

@@ -1,3 +1,4 @@
+import { useAllowed } from "../limits";
 import { SpaceTypeView } from "./SpaceTypes";
 import { AppLobbyView, AppPlacePicker, AppRail, AppSpaceView, AppsPage, AppView } from "./Apps";
 import { appOf, isAppView, openStartupLink } from "../apps";
@@ -330,7 +331,8 @@ function GuildBar() {
   });
   useVoice((v) => v.channelId);
 
-  const canCreate = cfg.guild_create === "all" || me?.is_admin;
+  const limits = useStore((s) => s.limits);
+  const canCreate = (cfg.guild_create === "all" || me?.is_admin) && (!limits || limits.create_servers);
   const unreadNotes = useUnreadNotes();
   const unreadNotices = useUnreadNotices();
   const homeCount = unreadNotes + unreadNotices;
@@ -421,10 +423,12 @@ function GuildBar() {
           <Icon name="plus" size={22} />
         </button>
       )}
-      <button className="guild-btn add" title="Join with an invite" onClick={() => openModal({ kind: "joinInvite" })}>
-        <Icon name="link" size={20} />
-      </button>
-      <OpenServersButton />
+      {(!limits || limits.find_servers) && (
+        <button className="guild-btn add" title="Join with an invite" onClick={() => openModal({ kind: "joinInvite" })}>
+          <Icon name="link" size={20} />
+        </button>
+      )}
+      {(!limits || limits.find_servers) && <OpenServersButton />}
     </nav>
   );
 }
@@ -435,7 +439,8 @@ function PlayButton() {
   const onPlay = usePlayLink((p) => !!p.token);
   const kid = useStore((s) => !!s.me?.is_kid);
   const here = useStore((s) => s.selectedGuild === "@home" && s.homePage === "games");
-  if (!gamesOn && (!onPlay || kid)) return null;
+  const allowed = useAllowed("games");
+  if (!allowed || (!gamesOn && (!onPlay || kid))) return null;
   return (
     <div className="guild-wrap">
       <span className={"guild-pill" + (here ? " active" : "")} />

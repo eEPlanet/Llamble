@@ -196,6 +196,10 @@ pub async fn gpu_policy(state: &Shared) -> String {
 }
 
 pub async fn worker_eligible(state: &Shared, user_id: &str) -> bool {
+    // whoever lends a graphics card sees what other people ask the AI
+    if crate::restrict::is(user_id) {
+        return false;
+    }
     let policy = gpu_policy(state).await;
     if policy == "off" {
         return false;
@@ -335,7 +339,7 @@ async fn server_model_problem(state: &Shared) -> String {
 }
 
 pub async fn maybe_respond(state: &Shared, ch: &Channel, row_id: &str, author_id: &str, content: &str, reply_to: Option<&str>) {
-    if author_id == state.bot_id || crate::demo::is_demo(author_id) {
+    if author_id == state.bot_id || crate::demo::is_demo(author_id) || crate::restrict::of(author_id).map(|r| !r.limits.ai).unwrap_or(false) {
         return;
     }
     let triggered = match &ch.guild_id {

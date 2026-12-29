@@ -3,6 +3,7 @@
 // Friends: ask by username, they accept; you see who's on and what they're playing.
 // Parties: a small named group with its own chat and voice room, outside any server — like a
 // mini server with nothing to set up. Each has its own button in the left bar.
+import { useAllowed } from "../limits";
 import { RowCall } from "./Sidebar";
 import { urgentCall } from "../calls";
 import { usePeopleName } from "../store";
@@ -42,6 +43,7 @@ async function message(userId: string) {
 
 /** Friends, in the left panel: requests, who's on, everyone else, and an add box. */
 export function FriendsSidebar() {
+  const mayAdd = useAllowed("friends");
   const friends = useStore((s) => s.friends);
   const users = useStore((s) => s.users);
   const presences = useStore((s) => s.presences);
@@ -109,7 +111,7 @@ export function FriendsSidebar() {
   return (
     <>
       <div className="sidebar-header static">{peopleName}</div>
-      <form
+      {mayAdd && <form
         className="friends-add"
         onSubmit={(e) => {
           e.preventDefault();
@@ -129,7 +131,7 @@ export function FriendsSidebar() {
         >
           <Icon name="plus" size={18} />
         </button>
-      </form>
+      </form>}
       <InviteToLlamble />
       <div className="channel-scroll">
         {groups.requests.length > 0 && (
@@ -151,7 +153,7 @@ export function FriendsSidebar() {
         {groups.offline.map(row)}
         {Object.keys(friends).length === 0 && (
           <p className="muted small pad">
-            Nobody here yet. Type someone's username above to send a request.
+            Nobody here yet.{mayAdd && " Type someone's username above to send a request."}
           </p>
         )}
       </div>
@@ -163,7 +165,8 @@ export function FriendsSidebar() {
 export function InviteToLlamble() {
   const me = useStore((s) => s.me);
   const on = useStore((s) => s.config.member_invites !== false);
-  if (!me || me.is_kid || (!on && !me.is_admin)) return null;
+  const allowed = useAllowed("invite");
+  if (!me || me.is_kid || !allowed || (!on && !me.is_admin)) return null;
   return (
     <button className="btn small link friends-invite" onClick={() => openModal({ kind: "llambleInvite" })}>
       + Invite someone to Llamble
@@ -584,6 +587,7 @@ export function FriendProfile() {
 
 /** Parties, in the left panel. */
 export function PartiesSidebar({ bare }: { bare?: boolean } = {}) {
+  const mayStart = useAllowed("make_parties");
   const channels = useStore((s) => s.channels);
   const selected = useStore((s) => currentChannelId(s));
   const parties = Object.values(channels)
@@ -596,13 +600,15 @@ export function PartiesSidebar({ bare }: { bare?: boolean } = {}) {
       {!bare && (
         <div className="sidebar-header static">
           <span className="grow">Parties</span>
-          <button
-            className="icon-btn small"
-            title="New party"
-            onClick={() => openModal({ kind: "party" })}
-          >
-            <Icon name="plus" size={16} />
-          </button>
+          {mayStart && (
+            <button
+              className="icon-btn small"
+              title="New party"
+              onClick={() => openModal({ kind: "party" })}
+            >
+              <Icon name="plus" size={16} />
+            </button>
+          )}
         </div>
       )}
       <div className="channel-scroll">
@@ -654,6 +660,7 @@ function PartyRow({ ch, active }: { ch: Channel; active: boolean }) {
 
 /** Parties, with none open. */
 export function PartiesEmpty() {
+  const mayStart = useAllowed("make_parties");
   return (
     <div className="empty-main">
       <div className="empty-art">🎉</div>
@@ -662,12 +669,14 @@ export function PartiesEmpty() {
         A party is a small group with its own chat and voice room, outside any
         server. Good for playing something or watching something together.
       </p>
-      <button
-        className="btn green"
-        onClick={() => openModal({ kind: "party" })}
-      >
-        Start a party
-      </button>
+      {mayStart && (
+        <button
+          className="btn green"
+          onClick={() => openModal({ kind: "party" })}
+        >
+          Start a party
+        </button>
+      )}
     </div>
   );
 }

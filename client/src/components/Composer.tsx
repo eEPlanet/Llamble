@@ -1,3 +1,4 @@
+import { looksLikeLink } from "../limits";
 import { EFFECTS, autoEffect, parseEffectCommand, playEffect } from "../effects";
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { api, formatBytes, upload } from "../api";
@@ -38,7 +39,11 @@ export const Composer = forwardRef<ComposerHandle, { channel: Channel; placehold
   const replyTo = useUI((s) => s.replyTo[channel.id]);
   const maxUpload = useStore((s) => s.config.max_upload_bytes);
   const canSend = can(channel.guild_id, P.SEND);
-  const canAttach = can(channel.guild_id, P.ATTACH);
+  const limits = useStore((s) => s.limits);
+  const canAttach = can(channel.guild_id, P.ATTACH) && (!limits || limits.upload);
+  const canRecord = can(channel.guild_id, P.ATTACH) && (!limits || limits.voice_messages);
+  // links are off for me: said while typing, and the message stays in the box
+  const linkOff = !!limits && !limits.links && looksLikeLink(text);
   const members = useStore((s) => (channel.guild_id ? s.members[channel.guild_id] : undefined));
   const recipients = channel.recipients;
 
@@ -245,6 +250,7 @@ export const Composer = forwardRef<ComposerHandle, { channel: Channel; placehold
     }
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
+      if (linkOff) return;
       send();
     } else if (e.key === "Escape") {
       if (replyTo) setReply(channel.id, undefined);
@@ -296,6 +302,7 @@ export const Composer = forwardRef<ComposerHandle, { channel: Channel; placehold
               ))}
         </div>
       )}
+      {linkOff && <div className="composer-limit">Links are turned off for your account. Take the link out to send this.</div>}
       {replyTo && (
         <div className="reply-bar">
           Replying to <b>{memberName(channel.guild_id, replyTo.author)}</b>
@@ -355,14 +362,16 @@ export const Composer = forwardRef<ComposerHandle, { channel: Channel; placehold
             }}
             onBlur={() => setTimeout(() => setSuggest(null), 100)}
           />
-          {canAttach && !text.trim() && !files.length && (
+          {canRecord && !text.trim() && !files.length && (
             <button className="icon-btn" title="Record a voice message" onClick={() => setRecording(true)}>
               <Icon name="mic" size={22} />
             </button>
           )}
-          <button className={"icon-btn" + (picker === "gif" ? " on" : "")} title="GIFs" onClick={() => setPicker(picker === "gif" ? null : "gif")}>
-            <Icon name="gif" size={22} />
-          </button>
+          {(!limits || limits.react) && (
+            <button className={"icon-btn" + (picker === "gif" ? " on" : "")} title="GIFs" onClick={() => setPicker(picker === "gif" ? null : "gif")}>
+              <Icon name="gif" size={22} />
+            </button>
+          )}
           <button className={"icon-btn" + (picker === "emoji" ? " on" : "")} title="Emoji" onClick={() => setPicker(picker === "emoji" ? null : "emoji")}>
             <Icon name="smile" size={22} />
           </button>

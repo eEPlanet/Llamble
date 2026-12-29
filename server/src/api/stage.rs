@@ -255,6 +255,7 @@ pub async fn go_live(State(state): State<Shared>, auth: AuthUser, Path(cid): Pat
     if !runs(&state, &cid, &auth.id, p).await {
         return Err(AppError::forbidden_msg("only the host or server staff can start the show"));
     }
+    crate::restrict::links_ok(&auth.id, &[&req.title])?;
     ensure(&state, &cid).await;
     if is_live(&state, &cid).await {
         return Err(AppError::bad("the show is already live"));
@@ -562,6 +563,7 @@ pub struct EventReq {
 /// POST /api/channels/{cid}/stage/events: schedule a show. Followers of the space hear about it.
 pub async fn schedule(State(state): State<Shared>, auth: AuthUser, Path(cid): Path<String>, Json(req): Json<EventReq>) -> ApiResult<Json<Value>> {
     let (ch, p) = stage_channel(&state, &cid, &auth.id).await?;
+    crate::restrict::links_ok(&auth.id, &[&req.title, &req.description])?;
     if !runs(&state, &cid, &auth.id, p).await {
         return Err(AppError::forbidden_msg("only the host or server staff can schedule shows"));
     }

@@ -101,15 +101,29 @@ async fn load_visible(state: &Shared, id: &str, uid: &str) -> ApiResult<NoteRow>
     require_guild(&state.db, &n.guild_id, uid, perms::VIEW).await?;
     let addressed = n.audience == "everyone" || n.author_id == uid || targets(state, &n.id).await.iter().any(|t| t == uid);
     let live = n.expires_at.map_or(true, |e| e > now_ms());
-    if !addressed || !live {
+    if !addressed || !live || !shown_to(state, &n, uid).await {
         return Err(AppError::not_found());
     }
     Ok(n)
 }
 
+/// A restricted member's side of it: text chat on, one of their servers, and nothing from before
+/// they joined.
+async fn shown_to(state: &Shared, n: &NoteRow, uid: &str) -> bool {
+    let Some(r) = crate::restrict::of(uid) else { return true };
+    if n.author_id == uid {
+        return true;
+    }
+    let joined: i64 = sqlx::query_scalar("SELECT joined_at FROM members WHERE guild_id = ? AND user_id = ?").bind(&n.guild_id).bind(uid).fetch_optional(&state.db).await.ok().flatten().unwrap_or(i64::MAX);
+    r.limits.text != "off" && r.limits.servers.contains_key(&n.guild_id) && (r.limits.history || n.created_at >= joined)
+}
+
 /// Send each person in the note's audience their own view of it.
 async fn emit_each(state: &Shared, n: &NoteRow, t: &str) {
     for uid in audience(state, n).await {
+        if !shown_to(state, n, &uid).await {
+            continue;
+        }
         if let Ok(v) = note_json(state, n, &uid).await {
             state.hub.send_users(&[uid], t, &v);
         }
@@ -119,6 +133,9 @@ async fn emit_each(state: &Shared, n: &NoteRow, t: &str) {
 /// Notes visible to `uid`. `guild`: one server's board (incl. own and dismissed) or None for
 /// Home (every server, excluding own and dismissed).
 async fn visible(state: &Shared, uid: &str, guild: Option<&str>) -> ApiResult<Vec<Value>> {
+    if crate::restrict::no_text(uid) {
+        return Ok(vec![]);
+    }
     let now = now_ms();
     let scope = match guild {
         Some(_) => "n.guild_id = ?3",
@@ -140,6 +157,9 @@ async fn visible(state: &Shared, uid: &str, guild: Option<&str>) -> ApiResult<Ve
     let rows = q.fetch_all(&state.db).await?;
     let mut out = vec![];
     for n in rows {
+        if !shown_to(state, &n, uid).await {
+            continue;
+        }
         out.push(note_json(state, &n, uid).await?);
     }
     Ok(out)
@@ -204,6 +224,7 @@ pub async fn create(State(state): State<Shared>, auth: AuthUser, Path(gid): Path
     require_guild(&state.db, &gid, &auth.id, perms::VIEW).await?;
     crate::kids::check_quiet(&state, &auth.id).await?;
     let content = clean_content(&req.content)?;
+    crate::restrict::links_ok(&auth.id, &[&content])?;
     let color = clean_color(req.color.as_deref())?;
     let expires_at = req.expires_at.map(clean_expiry).transpose()?;
     let asked_for_people = !req.to.is_empty();
@@ -229,6 +250,7 @@ pub async fn create(State(state): State<Shared>, auth: AuthUser, Path(gid): Path
             let name = get_user(&state.db, u).await.map(|x| x.display_name).unwrap_or_else(|_| "That person".into());
             return Err(AppError::bad(format!("{name} isn't taking notes in this server")));
         }
+        crate::restrict::talk_allowed(&state, &auth.id, u).await?;
         // kids: the same rule as starting a DM
         if let Err(kid) = crate::kids::dm_allowed(&state, &auth.id, u).await {
             let target = if kid == auth.id { u.clone() } else { auth.id.clone() };
@@ -267,6 +289,7 @@ pub async fn edit(State(state): State<Shared>, auth: AuthUser, Path(id): Path<St
     }
     if let Some(c) = req.get("content").and_then(|v| v.as_str()) {
         let c = clean_content(c)?;
+        crate::restrict::links_ok(&auth.id, &[&c])?;
         sqlx::query("UPDATE notes SET content = ?, edited_at = ? WHERE id = ?").bind(c).bind(now_ms()).bind(&id).execute(&state.db).await?;
     }
     if let Some(c) = req.get("color") {

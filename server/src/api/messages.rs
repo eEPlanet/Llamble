@@ -51,6 +51,11 @@ pub async fn list_messages(State(state): State<Shared>, auth: AuthUser, Path(cid
         ))
         .bind(&cid).bind(&q.before).bind(&q.before).bind(limit).fetch_all(&state.db).await?
     };
+    // a restricted member doesn't see what was said before they came
+    let rows = match crate::restrict::oldest(&state.db, &ch, &auth.id).await {
+        Some(o) => rows.into_iter().filter(|r| r.id >= o).collect(),
+        None => rows,
+    };
     // newest first
     Ok(Json(hydrate_messages(&state.db, rows).await?))
 }
@@ -113,7 +118,8 @@ pub async fn create_message(State(state): State<Shared>, auth: AuthUser, Path(ci
         return Err(AppError::bad("can't post in a category"));
     }
     let mut need = perms::VIEW | perms::SEND;
-    if !req.attachments.is_empty() {
+    // (a restricted member's attachments are checked one by one below: their GIFs aren't uploads)
+    if !req.attachments.is_empty() && !crate::restrict::is(&auth.id) {
         need |= perms::ATTACH;
     }
     let p = require_channel(&state.db, &ch, &auth.id, need).await?;
@@ -133,9 +139,23 @@ pub async fn create_message(State(state): State<Shared>, auth: AuthUser, Path(ci
             }
         }
     }
+    crate::restrict::dm_open(&state, &ch, &auth.id).await?;
     let content = req.content.trim_end().to_string();
     if content.chars().count() > 4000 {
         return Err(AppError::bad("message too long (4000 max)"));
+    }
+    if crate::restrict::is(&auth.id) {
+        // GIFs from this instance's library aren't uploads
+        let mut files = 0;
+        for a in &req.attachments {
+            let gif: Option<i64> = sqlx::query_scalar("SELECT 1 FROM gifs WHERE file_id = ?").bind(&a.id).fetch_optional(&state.db).await?;
+            if gif.is_none() || crate::restrict::of(&auth.id).map(|r| !r.limits.react).unwrap_or(false) {
+                files += 1;
+            }
+        }
+        crate::restrict::message_ok(&auth.id, &content, req.voice.is_some(), files)?;
+        let extra: Vec<&str> = req.title.iter().chain(&req.tags).map(|s| s.as_str()).chain(req.voice.as_ref().and_then(|v| v.about.as_deref())).collect();
+        crate::restrict::links_ok(&auth.id, &extra)?;
     }
     if content.trim().is_empty() && req.attachments.is_empty() {
         return Err(AppError::bad("empty message"));
@@ -180,7 +200,8 @@ pub async fn create_message(State(state): State<Shared>, auth: AuthUser, Path(ci
         Some(r) => {
             let ok: Option<i64> = sqlx::query_scalar("SELECT 1 FROM messages WHERE id = ? AND channel_id = ?")
                 .bind(&r).bind(&cid).fetch_optional(&state.db).await?;
-            ok.map(|_| r)
+            // (the answer quotes what it replies to, so it has to be one they can see)
+            if ok.is_some() && crate::restrict::sees_message(&state.db, &ch, &auth.id, &r).await { Some(r) } else { None }
         }
         None => None,
     };
@@ -278,6 +299,9 @@ pub struct ShareMsg {
 pub async fn share_message(State(state): State<Shared>, auth: AuthUser, Path(mid): Path<String>, headers: axum::http::HeaderMap, Json(req): Json<ShareMsg>) -> ApiResult<Json<Value>> {
     let (row, ch) = get_msg_and_channel(&state, &mid).await?;
     require_channel(&state.db, &ch, &auth.id, perms::VIEW).await?;
+    if !crate::restrict::sees_message(&state.db, &ch, &auth.id, &mid).await {
+        return Err(AppError::not_found());
+    }
     let author = crate::models::get_user(&state.db, &row.author_id).await.map(|u| u.display_name).unwrap_or_else(|_| "someone".into());
     let place = match &ch.guild_id {
         Some(g) => {
@@ -333,6 +357,8 @@ pub async fn edit_message(State(state): State<Shared>, auth: AuthUser, Path(mid)
     if content.chars().count() > 4000 {
         return Err(AppError::bad("message too long"));
     }
+    crate::restrict::message_ok(&auth.id, &content, false, 0)?;
+    crate::restrict::dm_open(&state, &ch, &auth.id).await?;
     sqlx::query("UPDATE messages SET content = ?, edited_at = ?, embeds = ? WHERE id = ?")
         .bind(&content).bind(now_ms()).bind(Value::Array(kept_embeds(&row.embeds)).to_string()).bind(&mid).execute(&state.db).await?;
     let msg = load_message(&state.db, &mid).await?;
@@ -376,6 +402,11 @@ pub fn kept_embeds(embeds: &str) -> Vec<Value> {
 pub async fn add_reaction(State(state): State<Shared>, auth: AuthUser, Path((mid, emoji)): Path<(String, String)>) -> ApiResult<Json<Value>> {
     let (_, ch) = get_msg_and_channel(&state, &mid).await?;
     require_channel(&state.db, &ch, &auth.id, perms::VIEW | perms::REACT).await?;
+    if !crate::restrict::sees_message(&state.db, &ch, &auth.id, &mid).await {
+        return Err(AppError::not_found());
+    }
+    crate::restrict::links_ok(&auth.id, &[&emoji])?;
+    crate::restrict::dm_open(&state, &ch, &auth.id).await?;
     let emoji: String = emoji.chars().take(64).collect();
     if emoji.trim().is_empty() {
         return Err(AppError::bad("emoji required"));
@@ -449,11 +480,12 @@ pub async fn search(State(state): State<Shared>, auth: AuthUser, Path(cid): Path
     if term.len() < 2 {
         return Ok(Json(vec![]));
     }
+    let oldest = crate::restrict::oldest(&state.db, &ch, &auth.id).await.unwrap_or_default();
     let like = format!("%{}%", term.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
     let rows = sqlx::query_as::<_, MessageRow>(&format!(
-        "SELECT {MSG_COLS} FROM messages WHERE channel_id = ? AND content LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT ?"
+        "SELECT {MSG_COLS} FROM messages WHERE channel_id = ? AND content LIKE ? ESCAPE '\\' AND id >= ? ORDER BY id DESC LIMIT ?"
     ))
-    .bind(&cid).bind(like).bind(q.limit.unwrap_or(25).clamp(1, 100)).fetch_all(&state.db).await?;
+    .bind(&cid).bind(like).bind(oldest).bind(q.limit.unwrap_or(25).clamp(1, 100)).fetch_all(&state.db).await?;
     Ok(Json(hydrate_messages(&state.db, rows).await?))
 }
 
@@ -474,6 +506,7 @@ pub async fn open_dm(State(state): State<Shared>, auth: AuthUser, Json(req): Jso
     if crate::api::safety::blocked_either(&state, &auth.id, &req.recipient_id).await {
         return Err(AppError::forbidden_msg("You can't message this person."));
     }
+    crate::restrict::talk_allowed(&state, &auth.id, &req.recipient_id).await?;
     let shares: Option<i64> = sqlx::query_scalar(
         "SELECT 1 FROM members a JOIN members b ON a.guild_id = b.guild_id WHERE a.user_id = ? AND b.user_id = ? LIMIT 1",
     ).bind(&auth.id).bind(&req.recipient_id).fetch_optional(&state.db).await?;
@@ -641,6 +674,9 @@ pub async fn ack_voice(State(state): State<Shared>, auth: AuthUser, Path((cid, m
     let msg = load_message(&state.db, &mid).await?;
     state.emit_channel(&ch, "MESSAGE_UPDATE", &msg).await;
     crate::pushes::urgent_done(&auth.id, &mid);
+    if !crate::restrict::sees_message(&state.db, &ch, &auth.id, &mid).await {
+        return Ok(Json(json!({ "ok": true })));
+    }
     Ok(Json(serde_json::to_value(&msg).unwrap()))
 }
 
@@ -674,6 +710,16 @@ pub async fn voicemail(State(state): State<Shared>, auth: AuthUser) -> ApiResult
     .bind(&auth.id)
     .fetch_all(&state.db)
     .await?;
-    let msgs = crate::models::hydrate_messages(&state.db, rows).await?;
+    let mut seen = vec![];
+    for r in rows {
+        if crate::restrict::is(&auth.id) {
+            let ch = load_channel(&state.db, &r.channel_id).await?;
+            if !perms::sees_space(&state.db, &ch, &auth.id).await || !crate::restrict::sees_message(&state.db, &ch, &auth.id, &r.id).await {
+                continue;
+            }
+        }
+        seen.push(r);
+    }
+    let msgs = crate::models::hydrate_messages(&state.db, seen).await?;
     Ok(Json(serde_json::to_value(msgs).unwrap()))
 }

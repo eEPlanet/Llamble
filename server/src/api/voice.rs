@@ -219,6 +219,13 @@ pub async fn join(State(state): State<Shared>, auth: AuthUser, Path(cid): Path<S
     } else if p & perms::VIDEO != 0 {
         sources.extend(["camera", "screen_share", "screen_share_audio"]);
     }
+    // a restricted member: camera and screen sharing are separate switches, and a guest in a
+    // call has no permissions to go by
+    if guest && crate::restrict::of(&auth.id).map(|r| r.limits.voice == "off").unwrap_or(false) {
+        return Err(AppError::forbidden_msg("Voice rooms are turned off for your account."));
+    }
+    crate::restrict::dm_open(&state, &ch, &auth.id).await?;
+    let sources = crate::restrict::sources(&auth.id, sources);
     let user = get_user(&state.db, &auth.id).await?;
     let token = mint_livekit_token(&state, &cid, &auth.id, &user.display_name, &sources).await?;
     JOINED.insert(auth.id.clone(), (cid.clone(), sources.iter().map(|s| s.to_string()).collect()));
@@ -250,7 +257,10 @@ pub async fn join(State(state): State<Shared>, auth: AuthUser, Path(cid): Path<S
     }
     let url = crate::voice_server::client_url(&state, &headers).await;
     let (can_speak, can_video) = if ch.kind == "stage" { (sources.contains(&"microphone"), sources.contains(&"camera")) } else { (p & perms::SPEAK != 0 && !held, p & perms::VIDEO != 0) };
-    Ok(Json(json!({ "url": url, "token": token, "room": cid, "can_speak": can_speak, "held": held, "can_video": can_video })))
+    let limits = crate::restrict::of(&auth.id);
+    let can_camera = can_video && limits.as_ref().map(|r| r.limits.camera).unwrap_or(true);
+    let can_screen = can_video && limits.as_ref().map(|r| r.limits.screen).unwrap_or(true);
+    Ok(Json(json!({ "url": url, "token": token, "room": cid, "can_speak": can_speak, "held": held, "can_video": can_video, "can_camera": can_camera, "can_screen": can_screen })))
 }
 
 pub async fn leave(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json<Value>> {
@@ -333,13 +343,16 @@ pub async fn ring(State(state): State<Shared>, auth: AuthUser, Path(cid): Path<S
         return Err(AppError::bad("only DMs and parties can ring"));
     }
     require_channel(&state.db, &ch, &auth.id, perms::CONNECT).await?;
+    crate::restrict::dm_open(&state, &ch, &auth.id).await?;
     // already in the call don't need ringing
     let in_call: Vec<String> = state.hub.voice.iter().filter(|v| v.channel_id == cid).map(|v| v.user_id.clone()).collect();
     let mut others: Vec<String> = channel_audience(&state.db, &ch).await.into_iter().filter(|u| u != &auth.id && !in_call.contains(u)).collect();
     // nobody rings someone who's blocked them (or whom they've blocked)
     let mut open = vec![];
     for u in others.drain(..) {
-        if !crate::api::safety::blocked_either(&state, &auth.id, &u).await {
+        // (nor someone whose voice calls are turned off)
+        let voice_off = crate::restrict::of(&u).map(|r| r.limits.voice == "off").unwrap_or(false);
+        if !voice_off && !crate::api::safety::blocked_either(&state, &auth.id, &u).await {
             open.push(u);
         }
     }
@@ -566,6 +579,9 @@ pub async fn add_to_call(State(state): State<Shared>, auth: AuthUser, Path(cid):
         if crate::api::safety::blocked_either(&state, &auth.id, &u).await {
             return Err(AppError::bad("you can't add this person to a call"));
         }
+        crate::restrict::party_with(&auth.id, &u, &members)?;
+        crate::restrict::party_with(&auth.id, &u, &in_call)?;
+        crate::restrict::party_with(&auth.id, &u, &added)?;
         added.push(u);
     }
     if added.is_empty() {
@@ -680,6 +696,7 @@ pub static JOINED: once_cell::sync::Lazy<dashmap::DashMap<String, (String, Vec<S
 
 /// Change what someone in a room may send, live (e.g. give a held Watch Party guest their mic).
 pub async fn set_sources(state: &Shared, room: &str, identity: &str, sources: &[&str]) -> bool {
+    let sources = crate::restrict::sources(identity, sources.to_vec());
     let srcs: Vec<String> = sources.iter().map(|s| s.to_uppercase()).collect();
     update_permission(state, room, identity, json!({ "canSubscribe": true, "canPublish": !srcs.is_empty(), "canPublishData": true, "canPublishSources": srcs })).await
 }

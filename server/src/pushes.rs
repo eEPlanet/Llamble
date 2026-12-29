@@ -109,7 +109,7 @@ pub async fn message_created(state: &Shared, ch: &Channel, msg: &Value, author_i
             continue;
         }
         let for_them = ch.guild_id.is_none() || content.contains(&format!("<@{uid}>")) || everyone;
-        if !for_them {
+        if !for_them || crate::restrict::no_text(&uid) {
             continue;
         }
         if ch.guild_id.is_some() && crate::perms::require_channel(&state.db, ch, &uid, crate::perms::VIEW).await.is_err() {
