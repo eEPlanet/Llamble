@@ -23,14 +23,14 @@ Run it on a NAS or a Windows PC. Everyone joins from Windows, Android, or any br
 **Talk**
 - **Servers made of spaces:** 💬 Chat, 🔊 Voice & Video and 🍿 Watch Party spaces sort themselves under their type. Staff can also make their own groups ("Gaming") and drag spaces into them.
 - **Chat:** replies, reactions, markdown, @mentions, GIFs, link previews, pictures and video, files, voice messages, search, unread markers, and who's reading the chat right now.
-- **Voice that sounds like you're in the room:** clear, natural sound from the start (128 kbps), and all the way up to studio quality with stereo (510 kbps, the most Opus allows). On your own server, you set the limit.
+- **Voice that sounds like you're in the room:** clear, natural sound from the start (128 kbps), and all the way up to studio quality with stereo (510 kbps, the most Opus allows). On your own Llamble instance, you set the limit.
 - **Voice & video rooms and calls:** camera, screen sharing with sound, push-to-talk, noise suppression, per-person volume, "Mute people", and calls that ring like a phone.
 - **Voicemail:** missed calls go to voicemail, with your own recorded greeting or your own words read by a server voice. Urgent voice messages keep alerting until someone taps "Got it".
 - **Friends and parties:** friend lists with status and what people are playing, private notes, favorites, and parties (small groups with their own chat and voice).
 
 **Play together**
 - **Bring your own games:** hop in voice and play whatever you already play, with screen sharing and your friends a click away.
-- **Or find new ones here:** open a game made for Llamble, right inside it. The lobby system puts the players, the voice chat and the match in one place, and your own server can host the game. Find them in the [Llamble Store](https://store.llamble.com/browse?kind=game), with more on the way. Games are off until the admin turns them on; how they work is in [docs/GAMES_SDK.md](docs/GAMES_SDK.md).
+- **Or find new ones here:** open a game made for Llamble, right inside it. The lobby system puts the players, the voice chat and the match in one place, and your own Llamble instance can host the match. Find them in the [Llamble Store](https://store.llamble.com/browse?kind=game), with more on the way. Games are off until the admin turns them on; how they work is in [docs/GAMES_SDK.md](docs/GAMES_SDK.md).
 
 **Watch together**
 - **Watch Party rooms:** a shared player with a queue for YouTube, links and streams, an uploaded movie library, your own **Jellyfin** server, or a video from someone's device. It stays in sync for everyone, with voice and chat beside it.
