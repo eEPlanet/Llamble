@@ -26,7 +26,7 @@ Run it on a NAS or a Windows PC. Everyone joins from Windows, Android, or any br
 - **Voice that sounds like you're in the room:** clear, natural sound from the start (128 kbps), and all the way up to studio quality with stereo (510 kbps, the most Opus allows). On your own Llamble instance, you set the limit.
 - **Voice & video rooms and calls:** camera, screen sharing with sound, push-to-talk, noise suppression, per-person volume, "Mute people", and calls that ring like a phone.
 - **Voicemail:** missed calls go to voicemail, with your own recorded greeting or your own words read by a server voice. Urgent voice messages keep alerting until someone taps "Got it".
-- **Walkie:** hold a button in a DM or party, talk, and it plays out loud on their phone, even locked with Llamble closed (Android app). Off until each person turns it on and picks who can reach them: play out loud, ring for a tap, or block. Mute times, silent until you turn it on, and urgent ones that get through silent and Do Not Disturb from the people you allow. Every message is recorded and deletes itself after a time the instance sets (3 days at first). Parents set it for kid accounts.
+- **Walkie:** hold a button in a DM or party and talk. It's on for everyone and rings on their side: they tap to hear you, even from a locked phone (Android app). Each person picks who may play out loud by themselves, who to block, mute times, and who gets through a silenced phone. Every message is recorded and deletes itself after a time the instance sets (3 days at first). Parents set it for kid accounts.
 - **Friends and parties:** friend lists with status and what people are playing, private notes, favorites, and parties (small groups with their own chat and voice).
 
 **Play together**

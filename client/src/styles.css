@@ -2715,6 +2715,11 @@ button.first-opt, .first-opt-head { cursor: pointer; }
 .wk-mode { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; margin: 0 0 8px; padding: 12px 16px; text-align: left; color: var(--text); background: var(--bg-1); border: 2px solid transparent; border-radius: 10px; cursor: pointer; }
 .wk-mode.on { border-color: var(--brand); }
 .wk-mode b { font-size: 15px; }
+.wk-now { margin: 4px 0 0; padding: 10px 12px; border-radius: 8px; background: var(--bg-1); border-left: 4px solid #e5b84b; }
+.wk-now.ok { border-left-color: var(--green); }
+.wk-now b { display: block; font-size: 12px; color: var(--muted); }
+.wk-for { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px 16px; }
+@media (pointer: coarse) { .wk-for .btn { min-height: 40px; } }
 .wk-who { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--bg-3); flex-wrap: wrap; }
 .wk-who .wk-name { min-width: 110px; display: flex; flex-direction: column; }
 .wk-settings .perm-row select, .wk-who select, .wk-kid select { width: auto; flex: none; margin: 0; }

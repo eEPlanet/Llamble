@@ -143,8 +143,10 @@ final class Walkie {
                         state(c, n, "saved", false);
                         return;
                     }
-                    if (n.headphones && !headphones(c)) loud = false;
+                } else if (onCall(c, n)) {
+                    loud = false; // it rings, and never talks over the call
                 }
+                if (n.headphones && !headphones(c)) loud = false;
                 if (loud && fetch(c, n) != null && claim(c, n)) {
                     // (claimed by another device of theirs: it plays there, and stays quiet here)
                     ui.post(() -> {
@@ -168,10 +170,17 @@ final class Walkie {
     }
 
     private static boolean quiet(Context c, Note n) {
-        AudioManager am = c.getSystemService(AudioManager.class);
-        NotificationManager nm = c.getSystemService(NotificationManager.class);
-        if (n.followPhone && (am.getRingerMode() != AudioManager.RINGER_MODE_NORMAL || nm.getCurrentInterruptionFilter() > NotificationManager.INTERRUPTION_FILTER_ALL)) return true;
-        return n.waitCall && (am.getMode() != AudioManager.MODE_NORMAL || VoiceService.running);
+        return n.followPhone && silenced(c) || onCall(c, n);
+    }
+
+    /** The phone itself is on silent, vibrate or Do Not Disturb. */
+    private static boolean silenced(Context c) {
+        return c.getSystemService(AudioManager.class).getRingerMode() != AudioManager.RINGER_MODE_NORMAL
+                || c.getSystemService(NotificationManager.class).getCurrentInterruptionFilter() > NotificationManager.INTERRUPTION_FILTER_ALL;
+    }
+
+    private static boolean onCall(Context c, Note n) {
+        return n.waitCall && (c.getSystemService(AudioManager.class).getMode() != AudioManager.MODE_NORMAL || VoiceService.running);
     }
 
     static boolean headphones(Context c) {
@@ -238,6 +247,12 @@ final class Walkie {
             next(c);
             return;
         }
+        // a call started, or the headphones came out, while it waited in line
+        if (n.through && onCall(c, n) || n.headphones && !headphones(c)) {
+            bg(() -> ring(c, n));
+            next(c);
+            return;
+        }
         boolean away = c.getSystemService(KeyguardManager.class).isKeyguardLocked() || !c.getSystemService(PowerManager.class).isInteractive();
         show(c, n, TALKING);
         if (!play(c, n, true)) {
@@ -263,7 +278,7 @@ final class Walkie {
         File f = cached(c, n);
         if (f == null) return false;
         AudioManager am = c.getSystemService(AudioManager.class);
-        AudioAttributes how = new AudioAttributes.Builder().setUsage(n.through && byItself ? AudioAttributes.USAGE_ALARM : AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build();
+        AudioAttributes how = new AudioAttributes.Builder().setUsage(n.through && byItself && !n.headphones ? AudioAttributes.USAGE_ALARM : AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build();
         focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT).setAudioAttributes(how).setOnAudioFocusChangeListener(x -> {
         }).build();
         am.requestAudioFocus(focus); // refused: it still plays, only not over quieter music
@@ -346,8 +361,8 @@ final class Walkie {
     /** Its own loudness: the phone's volume moves while it talks and goes back after. In
      *  headphones it never gets louder than what they're listening at. */
     private static void volume(Context c, AudioManager am, Note n) {
-        int s = n.through ? AudioManager.STREAM_ALARM : AudioManager.STREAM_MUSIC;
-        if (!n.through && headphones(c)) return;
+        int s = n.through && !n.headphones ? AudioManager.STREAM_ALARM : AudioManager.STREAM_MUSIC;
+        if (s == AudioManager.STREAM_MUSIC && headphones(c)) return;
         try {
             int max = am.getStreamMaxVolume(s), was = am.getStreamVolume(s);
             int to = n.through ? max : Math.max(1, Math.round(max * n.volume / 100f));
@@ -526,6 +541,7 @@ final class Walkie {
         b.send("walkie-state",
                 "battery", c.getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(c.getPackageName()),
                 "full_screen", Build.VERSION.SDK_INT < 34 || nm.canUseFullScreenIntent(),
+                "quiet", silenced(c),
                 "dnd", u != null && u.canBypassDnd());
     }
 

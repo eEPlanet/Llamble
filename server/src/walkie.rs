@@ -67,6 +67,10 @@ impl Default for Mute {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct Prefs {
+    /// 0: saved by the first version, where Walkie started off and "everyone else" started
+    /// blocked (see `prefs`)
+    #[serde(default)]
+    pub v: u32,
     /// off | silent (everything is saved until they turn it on) | on
     pub mode: String,
     /// DM or party id -> what it may do
@@ -94,9 +98,10 @@ pub struct Prefs {
 impl Default for Prefs {
     fn default() -> Self {
         Prefs {
-            mode: "off".into(),
+            v: 1,
+            mode: "on".into(),
             places: BTreeMap::new(),
-            others: "block".into(),
+            others: "ring".into(),
             mutes: vec![],
             muted_until: 0,
             follow_phone: true,
@@ -104,7 +109,7 @@ impl Default for Prefs {
             headphones: false,
             volume: 70,
             max_secs: 30,
-            in_a_row: 3,
+            in_a_row: 0,
             tz: String::new(),
         }
     }
@@ -153,6 +158,7 @@ impl Prefs {
             m.days.sort();
             m.days.dedup();
         }
+        self.v = 1;
         self.volume = self.volume.clamp(10, 100);
         self.max_secs = self.max_secs.clamp(5, MAX_SECS);
         self.in_a_row = self.in_a_row.clamp(0, 50);
@@ -190,7 +196,7 @@ pub struct KidWalkie {
 }
 impl Default for KidWalkie {
     fn default() -> Self {
-        KidWalkie { on: false, loud: "parents".into(), parents_through: true, can_turn_off: false }
+        KidWalkie { on: true, loud: "none".into(), parents_through: false, can_turn_off: false }
     }
 }
 
@@ -229,7 +235,19 @@ pub fn on() -> bool {
 
 pub async fn prefs(state: &Shared, uid: &str) -> Prefs {
     let v: Option<String> = sqlx::query_scalar("SELECT value FROM walkie_prefs WHERE user_id = ?").bind(uid).fetch_optional(&state.db).await.ok().flatten();
-    v.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    let mut p: Prefs = v.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    if p.v == 0 {
+        // the old starting points, which nobody picked: now everyone rings and there's no limit.
+        // Off, Silent and each person's own choice stay
+        if p.others == "block" {
+            p.others = "ring".into();
+        }
+        if p.in_a_row == 3 {
+            p.in_a_row = 0;
+        }
+        p.v = 1;
+    }
+    p
 }
 
 async fn save(state: &Shared, uid: &str, p: &Prefs) -> ApiResult<()> {
@@ -309,7 +327,8 @@ pub async fn plan(state: &Shared, ch: &Channel, from: &str, to: &str, urgent: bo
     let how: &'static str = if c.how == "loud" { "loud" } else { "ring" };
     let through = c.through == "always" || (urgent && c.through == "urgent");
     if through {
-        return (Plan { how, through, headphones: false }, p);
+        // (only through headphones means that for everyone: without them even an urgent one rings)
+        return (Plan { how, through, headphones: p.headphones }, p);
     }
     let save = Plan { how: "save", through: false, headphones: false };
     let now = now_ms();

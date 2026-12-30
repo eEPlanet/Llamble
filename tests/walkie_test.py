@@ -1,4 +1,4 @@
-# Walkie: off for everyone until they turn it on; each person picks who can reach them and how;
+# Walkie: on for everyone and it rings; each person picks who can reach them and how;
 # mute times, quick mute, "in a row", urgent; a phone that was away; one device plays it;
 # kids and their parents; restricted members; the instance switch and auto-delete.
 import io, json, math, sqlite3, struct, sys, threading, time, wave, datetime, requests
@@ -27,6 +27,7 @@ uid = lambda t: ok(requests.get(B + "/api/users/@me", headers=H(t)))["id"]
 m_id, d_id, s_id = uid(M), uid(D), uid(S)
 def dm_of(t, other): return ok(requests.post(B + "/api/users/@me/channels", headers=H(t), json={"recipient_id": other}))["id"]
 dm = dm_of(M, d_id)
+sdm0 = dm_of(M, s_id)
 party = ok(requests.post(B + "/api/parties", headers=H(M), json={"name": "Family", "user_ids": [d_id, s_id]}))["id"]
 
 buf = io.BytesIO()
@@ -42,6 +43,8 @@ def say(t, cid, urgent=False, ms=2000, **more): return post_voice(t, cid, {"dura
 def settings(t, **kw): return ok(requests.patch(B + "/api/walkie", headers=H(t), json=kw))
 def get(t): return ok(requests.get(B + "/api/walkie", headers=H(t)))
 def state(t, cid, mid): return [x for x in ok(requests.get(f"{B}/api/channels/{cid}/messages", headers=H(t))) if x["id"] == mid][0]["voice"]["walkie"]
+
+become = lambda t, i, st, live=False: requests.post(f"{B}/api/walkie/{i}/state", headers=H(t), json={"state": st, "live": live})
 
 class Phone:
     def __init__(self, t):
@@ -66,16 +69,28 @@ class Phone:
         eventually(lambda: self.of(mid), "no notice")
         p = self.of(mid)[-1]; check(p["how"] == how, p); return p
 
-# everyone starts with it off
-check(get(M)["prefs"]["mode"] == "off" and get(M)["reach"] == {})
-r = say(M, dm); check(r.status_code == 403 and "Turn Walkie on first" in r.text, r.text)
-settings(M, mode="on")
+# everyone starts with it on, and it only rings: nobody plays out loud until they're picked
+f = get(D); check(f["prefs"]["mode"] == "on" and f["prefs"]["others"] == "ring" and f["prefs"]["in_a_row"] == 0 and dm in f["reach"], f)
+check(dm in get(M)["reach"] and party in get(M)["reach"])
+p0 = Phone(D); a = p0.wait(ok(say(M, dm))["id"], "ring"); check(not a["through"]); check(not p0.wait(ok(say(M, dm, urgent=True))["id"], "ring")["through"]); p0.off()
+for x in ok(requests.get(f"{B}/api/channels/{dm}/messages", headers=H(M))): ok(become(D, x["id"], "heard")); ok(requests.delete(f"{B}/api/messages/{x['id']}", headers=H(M)))
+# off: neither reached nor reaching
+settings(D, mode="off"); check(get(D)["reach"] == {} and dm not in get(M)["reach"])
+r = say(D, dm); check(r.status_code == 403 and "Turn Walkie on first" in r.text, r.text)
 r = say(M, dm); check(r.status_code == 409 and "voice message instead" in r.text, r.text)
 check(len(ok(requests.get(f"{B}/api/channels/{dm}/messages", headers=H(M)))) == 0, "nothing is stored when it's off for them")
-# on, but nobody picked yet: still blocked, and told the same
-check(settings(D, mode="on")["prefs"]["others"] == "block")
-r2 = say(M, dm); check(r2.status_code == 409 and r2.text == r.text, r2.text)
+# on, but everyone blocked: told the same
+settings(D, mode="on", others="block"); r2 = say(M, dm); check(r2.status_code == 409 and r2.text == r.text, r2.text)
 check(dm not in get(M)["reach"])
+# saved by the first version: its starting points become the new ones, choices stay
+def raw(uid, **v):
+    c = sqlite3.connect(DATA + "/llamble.db", timeout=20); c.execute("INSERT OR REPLACE INTO walkie_prefs VALUES (?,?)", (uid, json.dumps(v))); c.commit(); c.close()
+raw(s_id, mode="on", others="block", in_a_row=3, places={sdm0: {"how": "block", "through": "never"}}); o = get(S)["prefs"]
+check(o["others"] == "ring" and o["in_a_row"] == 0 and o["places"][sdm0]["how"] == "block", o)
+settings(S, others="block"); check(get(S)["prefs"]["others"] == "block", "chosen since: it stays")
+raw(s_id, mode="off", others="block"); check(get(S)["prefs"]["mode"] == "off", "off stays off")
+# the rest starts from everyone blocked
+settings(M, others="block", in_a_row=3); settings(D, in_a_row=3)
 
 phone = Phone(D)
 P = lambda how, through="urgent": {"how": how, "through": through}
@@ -92,7 +107,6 @@ check(requests.get(f"{B}/api/files/{p['file_id']}", headers=H(D)).status_code ==
 claim = lambda t, i: ok(requests.post(f"{B}/api/walkie/{i}/claim", headers=H(t)))["play"]
 check(claim(D, mid) is True and claim(D, mid) is False)
 check(requests.post(f"{B}/api/walkie/{mid}/claim", headers=H(S)).status_code == 404)
-become = lambda t, i, st, live=False: requests.post(f"{B}/api/walkie/{i}/state", headers=H(t), json={"state": st, "live": live})
 check(become(S, mid, "heard").status_code == 404)
 ok(become(D, mid, "heard", True))
 check(state(M, dm, mid)["to"] == {d_id: "played"})
@@ -133,6 +147,7 @@ mute("save"); quiet("mute time")
 check(phone.wait(ok(say(M, dm, True))["id"], "loud")["through"])
 mute("ring"); phone.wait(ok(say(M, dm))["id"], "ring")
 mute("headphones"); check(phone.wait(ok(say(M, dm))["id"], "loud")["headphones"])
+settings(D, headphones=True, places={dm: P("loud", "always")}); q = phone.wait(ok(say(M, dm))["id"], "loud"); check(q["through"] and q["headphones"], "headphones only, even for the ones that get through"); settings(D, headphones=False, places={dm: P("loud", "urgent")})
 mute("save", 60, 120); phone.wait(ok(say(M, dm))["id"], "loud")
 mute("save", tz="Asia/Tokyo"); phone.wait(ok(say(M, dm))["id"], "loud"); settings(D, mutes=[], tz="UTC")
 # longer than they take unasked: rings. Far too long: refused
@@ -180,7 +195,7 @@ K = ok(requests.post(B + "/api/auth/login", json={"username": "riley", "password
 ok(requests.post(f"{B}/api/kids/{kid_id}/contacts", headers=H(M), json={"user": "dad"}))
 ok(requests.post(f"{B}/api/kids/{kid_id}/guilds", headers=H(M), json={"guild_id": gid}))
 kdm, ddm = dm_of(M, kid_id), dm_of(D, kid_id)
-check(say(M, kdm).status_code == 409)
+k0 = get(K)["kid"]; check(k0["on"] and k0["loud"] == "none" and not k0["parents_through"], k0); kp0 = Phone(K); check(not kp0.wait(ok(say(M, kdm))["id"], "ring")["through"], "a kid's phone only rings too"); kp0.off()
 ks = lambda **kw: ok(requests.post(f"{B}/api/kids/{kid_id}/settings", headers=H(M), json=kw))
 W = {"on": True, "loud": "parents", "parents_through": True, "can_turn_off": False}
 ks(walkie=W); kp = Phone(K)

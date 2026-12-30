@@ -77,10 +77,10 @@ export async function saveWalkie(patch: Partial<WalkiePrefs>) {
   }
 }
 
-/** Tomorrow at 7:00, on this device's clock. */
-export function tomorrow7() {
+/** The next morning at 7:00, on this device's clock (before 6 AM that's still today). */
+export function morning7() {
   const d = new Date();
-  d.setDate(d.getDate() + 1);
+  if (d.getHours() >= 6) d.setDate(d.getDate() + 1);
   d.setHours(7, 0, 0, 0);
   return d.getTime();
 }
@@ -244,7 +244,7 @@ export async function onWalkie(n: WalkieIn) {
   const { useVoice } = await import("./voice");
   const busy = useVoice.getState().status !== "idle" || useTalk.getState().phase !== "idle";
   // a computer can't tell headphones from speakers, so "headphones only" waits for a tap
-  if (n.how === "loud" && !(n.headphones && !n.through) && !(busy && n.wait_call && !n.through)) {
+  if (n.how === "loud" && !n.headphones && !(busy && n.wait_call)) {
     // whichever device they're using plays it; a phone nearby gets the first go otherwise
     if (!here()) await new Promise((r) => setTimeout(r, 1500));
     const r = await api(`/api/walkie/${n.message_id}/claim`, { method: "POST" }).catch(() => ({ play: true }));
@@ -252,7 +252,7 @@ export async function onWalkie(n: WalkieIn) {
     line.push(n);
     return next();
   }
-  waitForTap(n, !busy);
+  waitForTap(n, !busy || n.through);
 }
 
 function waitForTap(n: WalkieIn, sound: boolean) {

@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { androidSend, isAndroidApp, onAndroid } from "../android";
 import { fmtMs } from "../voicemsg";
-import { closeTalk, hear, later, letGo, loadWalkie, openTalk, press, saveWalkie, stopWalkie, talkLevel, talkMs, tomorrow7, useTalk, useWalkie, useWalkieIn, type KidWalkie, type WalkieChoice, type WalkieMute } from "../walkie";
+import { closeTalk, hear, later, letGo, loadWalkie, openTalk, press, saveWalkie, stopWalkie, talkLevel, talkMs, morning7, useTalk, useWalkie, useWalkieIn, type KidWalkie, type WalkieChoice, type WalkieMute, type WalkiePrefs } from "../walkie";
 import { useStore } from "../store";
 import type { Channel, Message } from "../types";
 import { Avatar, Icon, Toggle } from "./common";
@@ -290,6 +290,8 @@ function MuteEditor({ m, save, cancel, remove }: { m: WalkieMute; save: (m: Walk
       </div>
       <Seg label="During this time" v={e.then} of={THEN} set={(then) => set({ then })} />
       {e.start > e.end && <p className="muted small">Runs past midnight. The days are the ones it starts on.</p>}
+      {e.start === e.end && <p className="muted small">The same time twice means the whole day.</p>}
+      {!e.days.length && <p className="muted small">Pick at least one day.</p>}
       <div className="row gap">
         <button className="btn small primary" disabled={!e.days.length} onClick={() => save({ ...e, name: e.name.trim() || "Mute" })}>
           Save
@@ -307,10 +309,35 @@ function MuteEditor({ m, save, cancel, remove }: { m: WalkieMute; save: (m: Walk
   );
 }
 
-/** Android: the three things only the phone's owner can allow. */
-function PhoneWalkie({ through }: { through: boolean }) {
-  const [p, setP] = useState<{ dnd?: boolean; battery?: boolean; full_screen?: boolean; channel_id?: string }>({});
+/** The mute time it is now, if any (as the server works it out: the quietest one wins). */
+function muteNow(list: WalkieMute[]): WalkieMute | undefined {
+  const d = new Date();
+  const day = d.getDay();
+  const min = d.getHours() * 60 + d.getMinutes();
+  const at = (s: string) => Number(s.slice(0, 2)) * 60 + Number(s.slice(3));
+  const rank = { save: 0, ring: 1, headphones: 2 };
+  return list
+    .filter((m) => {
+      const [a, z] = [at(m.start), at(m.end)];
+      if (!m.on) return false;
+      return a < z ? min >= a && min < z && m.days.includes(day) : (min >= a && m.days.includes(day)) || (min < z && m.days.includes((day + 6) % 7));
+    })
+    .sort((a, b) => rank[a.then] - rank[b.then])[0];
+}
+
+interface Phone {
+  dnd?: boolean;
+  battery?: boolean;
+  full_screen?: boolean;
+  /** on silent, vibrate or Do Not Disturb right now */
+  quiet?: boolean;
+}
+
+/** What the Android app says about this phone. */
+function usePhone(): Phone {
+  const [p, setP] = useState<Phone>({});
   useEffect(() => {
+    if (!isAndroidApp) return;
     const ask = () => androidSend("walkie-state");
     const off = onAndroid((m) => m.event === "walkie-state" && setP(m as any));
     ask();
@@ -321,6 +348,11 @@ function PhoneWalkie({ through }: { through: boolean }) {
       document.removeEventListener("visibilitychange", back);
     };
   }, []);
+  return p;
+}
+
+/** Android: the three things only the phone's owner can allow. */
+function PhoneWalkie({ p, through }: { p: Phone; through: boolean }) {
   const row = (ok: boolean | undefined, title: string, desc: string, what: string) => (
     <Row title={title} desc={desc}>
       {ok ? (
@@ -337,9 +369,41 @@ function PhoneWalkie({ through }: { through: boolean }) {
       <div className="profile-section">This phone</div>
       {row(p.battery, "Keep listening while the phone sleeps", "Without it, Android can hold messages back until you pick the phone up", "battery")}
       {row(p.full_screen, "Show on the lock screen", "So you can answer without unlocking", "full_screen")}
-      {through && row(p.dnd, "Get through Do Not Disturb", "For the people you let through below. In the next screen, turn on Override Do Not Disturb", "dnd")}
+      {through && row(p.dnd, "Get through Do Not Disturb", "For the people you let through. In the next screen, turn on Override Do Not Disturb", "dnd")}
       {localStorage.getItem("llamble.notifications") === "off" && <p className="wk-warn small">Notifications are off in Llamble, so Walkie can't reach you while it's closed.</p>}
     </>
+  );
+}
+
+/** What Walkie does this minute, and why, so it's never quiet without a reason on the page. */
+function NowLine({ p, kid, phone, status, picked, loud, muted }: { p: WalkiePrefs; kid: boolean; phone: Phone; status: string; picked: number; loud: boolean; muted: boolean }) {
+  const m = muteNow(p.mutes);
+  const time = (t: number) => new Date(t).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" });
+  const [good, line]: [boolean, string] =
+    !kid && !picked && p.others === "block"
+      ? [false, "Nobody can reach you: everyone below is blocked."]
+      : muted
+        ? [false, `Silent until ${time(p.muted_until)}. Messages are saved in Voicemail.`]
+        : p.mode === "silent"
+          ? [false, "Silent until you turn it on. Messages are saved in Voicemail."]
+          : status === "dnd"
+            ? [false, "Your Llamble status is Do Not Disturb, so messages are saved in Voicemail."]
+            : m?.then === "save"
+              ? [false, `${m.name}: silent until ${clock(m.end)}. Messages are saved in Voicemail.`]
+              : p.follow_phone && phone.quiet
+                ? [false, "This phone is silenced, so messages are saved in Voicemail."]
+                : m?.then === "ring"
+                  ? [true, `${m.name}: rings instead of playing out loud until ${clock(m.end)}.`]
+                  : p.headphones || m
+                    ? [true, isAndroidApp ? "On. Without headphones it rings, and you tap to hear it." : "On. It rings here, and you tap to hear it."]
+                    : [true, loud ? "On. It plays out loud from the ones you picked for that, and rings for the rest." : "On. It rings, and you tap to hear it. Nobody plays out loud unless you pick them."];
+  const through = !kid && picked > 0 && !good && Object.values(p.places).some((c) => c.how !== "block" && c.through !== "never");
+  return (
+    <p className={"wk-now" + (good ? " ok" : "")} role="status">
+      <b>Right now</b> {line}
+      {through && " People you let through can still reach you."}
+      {isAndroidApp && phone.battery === false && " Android may hold messages back while this phone sleeps: see This phone below."}
+    </p>
   );
 }
 
@@ -352,6 +416,15 @@ export function WalkieSettings() {
   const [editing, setEditing] = useState<number | null>(null);
   const [vol, setVol] = useState<number | null>(null);
   useEffect(loadWalkie, []);
+  const reach = useWalkie((w) => w.reach);
+  const status = useStore((s) => s.myStatus.status);
+  const phone = usePhone();
+  // a silence or a mute time can start or end while the page is open
+  const [, redraw] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => redraw((n) => n + 1), 10_000);
+    return () => clearInterval(t);
+  }, []);
   if (!on) return <p className="muted">Walkie is turned off on this instance.</p>;
   if (!p) return <p className="muted">Loading…</p>;
   if (limit === "off")
@@ -371,9 +444,11 @@ export function WalkieSettings() {
     saveWalkie({ places: { ...p.places, [id]: { ...was, ...c } } });
   };
   const mutes = (list: WalkieMute[]) => (setEditing(null), saveWalkie({ mutes: list }));
-  const muted = p.muted_until > Date.now();
+  const muted = p.mode === "on" && p.muted_until > Date.now();
+  // Silent for a while is "on" with a time on it: it goes back on by itself
+  const now = p.mode === "on" && muted ? "silent" : p.mode;
   const card = (mode: typeof p.mode, title: string, desc: string) => (
-    <button type="button" className={"wk-mode" + (p.mode === mode ? " on" : "")} aria-pressed={p.mode === mode} onClick={() => saveWalkie({ mode })}>
+    <button type="button" className={"wk-mode" + (now === mode ? " on" : "")} aria-pressed={now === mode} onClick={() => now !== mode && saveWalkie({ mode, muted_until: 0 })}>
       <b>{title}</b>
       <span className="muted small">{desc}</span>
     </button>
@@ -381,48 +456,50 @@ export function WalkieSettings() {
   return (
     <div className="wk-settings">
       <h2>Walkie</h2>
-      <p className="muted small">Hold the Walkie button next to someone's name and talk. It plays out loud for them, without them answering. Your microphone is only on while you hold the button.</p>
+      <p className="muted small">Hold the Walkie button next to someone's name and talk. Their phone rings and they tap to hear you, or you play out loud if they picked you for that. Your microphone is only on while you hold the button.</p>
       {locked ? (
-        <p className="wk-warn">{kid?.on ? "A parent turned Walkie on for you, and picks whose voice plays out loud." : "A parent hasn't turned Walkie on for you."}</p>
+        <p className="wk-warn">{kid?.on ? "A parent turned Walkie on for you, and picks whose voice plays out loud. In quiet hours messages are saved in Voicemail." : "A parent hasn't turned Walkie on for you."}</p>
       ) : (
         <>
-          {card("off", "Off", "How everyone starts. Nobody can Walkie you")}
-          {card("silent", "Silent until I turn it on", "Messages are saved in Voicemail")}
-          {card("on", "On", "Plays out loud, except at the times below")}
+          <div id="walkie-modes">
+          {card("on", "On", "How everyone starts. It rings and you tap to hear it, and you pick below who plays out loud by themselves")}
+          {card("silent", "Silent", muted && now === "silent" ? `Until ${new Date(p.muted_until).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" })}, then back on. Messages are saved in Voicemail` : "Messages are saved in Voicemail")}
+          {now === "silent" && (
+            <div className="wk-for" role="group" aria-label="Silent for how long">
+              {(
+                [
+                  ["1 hour", () => Date.now() + 3_600_000],
+                  ["4 hours", () => Date.now() + 4 * 3_600_000],
+                  ["Until morning, 7 AM", morning7],
+                ] as [string, () => number][]
+              ).map(([t, until]) => (
+                <button key={t} type="button" className="btn small" onClick={() => saveWalkie({ mode: "on", muted_until: until() })}>
+                  {t}
+                </button>
+              ))}
+              <button type="button" className={"btn small" + (muted ? "" : " primary")} aria-pressed={!muted} onClick={() => saveWalkie({ mode: "silent", muted_until: 0 })}>
+                Until I turn it on
+              </button>
+            </div>
+          )}
+          {card("off", "Off", "Nobody can Walkie you, and you can't Walkie them")}
+          </div>
         </>
       )}
+      {now !== "off" && !locked && <NowLine {...{ p, kid: !!me?.is_kid, phone, status, picked: places.filter((c) => choice(c.id).how !== "block").length, loud: places.some((c) => choice(c.id).how === "loud"), muted }} />}
+      {limit === "listen" && <p className="wk-warn">You can hear Walkie messages. Talking over Walkie is turned off for your account.</p>}
       {(p.mode !== "off" || locked) && (
         <>
-          {!locked && p.mode === "on" && (
-            <Row title={muted ? `Muted until ${new Date(p.muted_until).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" })}` : "Mute for now"} desc="Messages are saved in Voicemail">
-              {muted ? (
-                <button className="btn small primary" onClick={() => saveWalkie({ muted_until: 0 })}>
-                  Unmute
-                </button>
-              ) : (
-                <select
-                  value=""
-                  aria-label="Mute for now"
-                  onChange={(e) => {
-                    const v = e.target.value;
-                    if (v === "on") saveWalkie({ mode: "silent" });
-                    else if (v) saveWalkie({ muted_until: v === "7" ? tomorrow7() : Date.now() + Number(v) * 3_600_000 });
-                  }}
-                >
-                  <option value="">Mute…</option>
-                  <option value="1">For 1 hour</option>
-                  <option value="4">For 4 hours</option>
-                  <option value="7">Until tomorrow, 7:00 AM</option>
-                  <option value="on">Until I turn it back on</option>
-                </select>
-              )}
-            </Row>
-          )}
           {!locked && (
             <>
-              <div className="profile-section">Who can Walkie you</div>
-              <p className="muted small">Ring: your phone makes the Walkie sound, and you tap to hear it. "Gets through" is about mute times, a silenced phone and Do Not Disturb.</p>
-              {places.map((c) => {
+              <div className="profile-section" id="walkie-people">Who can Walkie you</div>
+              {me?.is_kid ? (
+                <p className="muted small">A parent picks who can, and whose voice plays out loud.</p>
+              ) : (
+                <p className="muted small">Ring: you hear the Walkie sound, and tap to hear them. Gets through: they can reach you even when Walkie is Silent, at a mute time, or when your phone is silenced.</p>
+              )}
+              {!me?.is_kid && !places.length && <p className="muted small">Your DMs and parties show up here. Start one with someone first.</p>}
+              {!me?.is_kid && places.map((c) => {
                 const v = choice(c.id);
                 const u = c.kind === "dm" ? users[c.recipients?.find((r) => r.id !== me?.id)?.id ?? ""] : undefined;
                 const name = nameOf(c, me?.id);
@@ -431,7 +508,7 @@ export function WalkieSettings() {
                     {u ? <Avatar user={u} size={36} /> : <div className="avatar-fallback round party-av">{name.slice(0, 2).toUpperCase()}</div>}
                     <span className="grow wk-name">
                       <b className="ellipsis">{name}</b>
-                      <span className="muted small">{c.kind === "dm" ? "Direct message" : `Party of ${c.recipients?.length ?? 0}`}</span>
+                      <span className="muted small">{v.how !== "block" && limit !== "listen" && !reach[c.id] ? (c.kind === "dm" ? "You can't Walkie them. They turned it off, or don't take it from you" : "Nobody else here takes Walkie messages in this party") : c.kind === "dm" ? "Direct message" : `Party of ${c.recipients?.length ?? 0}`}</span>
                     </span>
                     <Seg
                       label={`${name} can`}
@@ -443,8 +520,8 @@ export function WalkieSettings() {
                       ]}
                       set={(how) => pick(c.id, { how })}
                     />
-                    {v.how !== "block" && c.id in p.places && (
-                      <label className="wk-through">
+                    {v.how !== "block" && (
+                      <label className="wk-through" data-tour="walkie-through">
                         Gets through
                         <select value={v.through} onChange={(e) => pick(c.id, { through: e.target.value as WalkieChoice["through"] })}>
                           <option value="never">Never</option>
@@ -456,7 +533,7 @@ export function WalkieSettings() {
                   </div>
                 );
               })}
-              <Row title="Everyone else" desc="People and parties you haven't picked above">
+              {!me?.is_kid && <Row title="Everyone else" desc="People and parties you haven't picked, and new ones">
                 <Seg
                   label="Everyone else can"
                   v={p.others}
@@ -466,15 +543,15 @@ export function WalkieSettings() {
                   ]}
                   set={(others) => saveWalkie({ others })}
                 />
-              </Row>
-              <div className="profile-section">Mute times</div>
+              </Row>}
+              <div className="profile-section" id="walkie-mutes">Mute times</div>
               {p.mutes.map((m, i) =>
                 editing === i ? (
                   <MuteEditor key={i} m={m} save={(x) => mutes(p.mutes.map((y, j) => (j === i ? x : y)))} cancel={() => setEditing(null)} remove={() => mutes(p.mutes.filter((_, j) => j !== i))} />
                 ) : (
-                  <Row key={i} title={m.name || "Mute"} desc={`${daysLine(m.days)}, ${clock(m.start)} to ${clock(m.end)}. ${THEN.find(([k]) => k === m.then)![1]}`}>
+                  <Row key={i} title={m.name || "Mute"} desc={`${daysLine(m.days)}, ${m.start === m.end ? "all day" : `${clock(m.start)} to ${clock(m.end)}`}. ${THEN.find(([k]) => k === m.then)![1]}`}>
                     <span className="row gap-s">
-                      <button className="btn small" onClick={() => setEditing(i)}>
+                      <button style={{ marginRight: 10 }} className="btn small" onClick={() => setEditing(i)}>
                         Edit
                       </button>
                       <Toggle on={m.on} onChange={(v) => mutes(p.mutes.map((y, j) => (j === i ? { ...y, on: v } : y)))} />
@@ -491,18 +568,18 @@ export function WalkieSettings() {
               )}
             </>
           )}
-          {isAndroidApp && <PhoneWalkie through={locked || Object.values(p.places).some((c) => c.how !== "block" && c.through !== "never")} />}
+          {isAndroidApp && <PhoneWalkie p={phone} through={locked || Object.values(p.places).some((c) => c.how !== "block" && c.through !== "never")} />}
           <div className="profile-section">Always</div>
           <Row title="Follow the phone" desc="On silent, vibrate or Do Not Disturb it's saved, not played">
             <Toggle on={p.follow_phone} onChange={(follow_phone) => saveWalkie({ follow_phone })} />
           </Row>
-          <Row title="Wait while I'm on a call" desc="It doesn't talk over the call">
+          <Row title="Wait while I'm on a call" desc="Messages are saved. The ones that get through ring instead of talking over the call">
             <Toggle on={p.wait_call} onChange={(wait_call) => saveWalkie({ wait_call })} />
           </Row>
-          <Row title="Headphones only" desc="Never out of the speaker: without headphones it rings. On a computer it always rings">
+          <Row title="Headphones only" desc="Never out of the speaker, not even urgent ones: without headphones it rings. On a computer it always rings">
             <Toggle on={p.headphones} onChange={(headphones) => saveWalkie({ headphones })} />
           </Row>
-          <Row title="Loudest it can get" desc="Someone you let through plays at full volume">
+          <Row title="Loudest it can get" desc="The ones that get through a silenced phone play at full volume">
             <span className="wk-vol">
               <input
                 type="range"
@@ -518,7 +595,7 @@ export function WalkieSettings() {
               <b>{vol ?? p.volume}%</b>
             </span>
           </Row>
-          <Row title="Longest message">
+          <Row title="Longest message" desc="A longer one, in a party, rings instead">
             <select value={p.max_secs} aria-label="Longest message" onChange={(e) => saveWalkie({ max_secs: Number(e.target.value) })}>
               {[10, 20, 30, 60, 120].map((s) => (
                 <option key={s} value={s}>

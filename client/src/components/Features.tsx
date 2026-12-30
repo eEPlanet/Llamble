@@ -137,7 +137,7 @@ export function FeaturesPage() {
             {!on.dms && sw("dms_parents", "Kids and their parents can still message", "Messages only, not calls", { sub: true })}
             {sw("parties", "Parties", "Small groups outside any server")}
             {sw("calls", "Calls", "Needs DMs or parties. Voicemail goes too, unless Walkie is on", { can: talking })}
-            {sw("walkie", "Walkie", "Hold a button to talk, and it plays on their side. Needs DMs or parties", { can: talking })}
+            {sw("walkie", "Walkie", "Hold a button to talk. It rings on their side, or plays out loud if they choose that. Needs DMs or parties", { can: talking })}
           </section>
           <section className="rs-group">
             <h3>📷 Video</h3>
