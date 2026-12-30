@@ -177,6 +177,7 @@ pub async fn admin_put(State(state): State<Shared>, auth: AuthUser, Json(r): Jso
         return Err(AppError::forbidden_msg("Only the Master Admin (or admins they allow) turns games on or off"));
     }
     let mut s = state.s();
+    let before = json!(s);
     if let Some(on) = r.enabled {
         if on && linked(&state).await.is_none() {
             return Err(AppError::bad("Link this Llamble to your Llamble account first"));
@@ -240,6 +241,7 @@ pub async fn admin_put(State(state): State<Shared>, auth: AuthUser, Json(r): Jso
         s.games_max_rating = m;
     }
     crate::settings::save(&state, &s).await?;
+    crate::stafflog::settings_changed(&state, &auth.id, &before, &json!(s)).await;
     super::announce(&state).await;
     let online = state.hub.online_users();
     state.hub.send_users(&online, "CONFIG_UPDATE", &json!({ "games": { "on": s.games_enabled } }));

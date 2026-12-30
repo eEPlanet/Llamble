@@ -8,9 +8,15 @@ export type ModalSpec =
   | { kind: "createChannel"; guildId: string; parentId?: string | null; channelKind?: "text" | "voice" | "category" }
   | { kind: "editChannel"; channelId: string }
   | { kind: "invite"; guildId: string }
-  | { kind: "serverSettings"; guildId: string; tab?: string }
-  | { kind: "userSettings"; tab?: string }
-  | { kind: "confirm"; title: string; body: string; /** a list under the words */ points?: string[]; danger?: boolean; confirmLabel?: string; onConfirm: () => void | Promise<void> }
+  /** `log` picks a person or an area on the Staff log tab ("stafflog") */
+  | { kind: "serverSettings"; guildId: string; tab?: string; log?: import("./components/StaffLog").LogFilter }
+  | { kind: "userSettings"; tab?: string; log?: import("./components/StaffLog").LogFilter }
+  /** no guildId: on the instance. dutyId: change that one. what/who: picked beforehand */
+  | { kind: "giveDuty"; guildId?: string; dutyId?: string; what?: string; who?: string }
+  | { kind: "markDuty"; duty: import("./duties").Duty }
+  | { kind: "dutyHistory"; id: string }
+  | { kind: "staffPerson"; guildId?: string; userId: string }
+  | { kind: "confirm"; title: string; body: string; /** a list under the words */ points?: string[]; danger?: boolean; confirmLabel?: string; /** asks for a reason (not needed to go on) */ reason?: boolean; onConfirm: (reason: string) => void | Promise<void> }
   | { kind: "profile"; userId: string; guildId: string | null }
   | { kind: "screenPicker"; mode?: "share" | "record" }
   | { kind: "saveGif"; fileId?: string; url?: string; preview?: string }

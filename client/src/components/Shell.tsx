@@ -1,3 +1,4 @@
+import { canOpenServerSettings } from "../duties";
 import { useAllowed } from "../limits";
 import { talkTabs, useFeature } from "../features";
 import { SpaceTypeView } from "./SpaceTypes";
@@ -415,7 +416,7 @@ function GuildBar() {
                   { label: "Invite People", onClick: () => openModal({ kind: "invite", guildId: id }), disabled: !canInvite(id) },
                   { label: "Mark As Read", onClick: () => markGuildRead(id) },
                   { separator: true, label: "" },
-                  { label: "Server Settings", onClick: () => openModal({ kind: "serverSettings", guildId: id }), disabled: !can(id, P.MANAGE_GUILD) && !can(id, P.MANAGE_ROLES) },
+                  { label: "Server Settings", onClick: () => openModal({ kind: "serverSettings", guildId: id }), disabled: !canOpenServerSettings(id) },
                   { label: "Copy Server ID", onClick: () => copy(id, "ID copied") },
                 ])
               }

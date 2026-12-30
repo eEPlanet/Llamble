@@ -1,8 +1,9 @@
 use crate::error::{invite_code, now_ms, new_id, ApiResult, AppError};
 use crate::models::*;
 use crate::perms::{self, require_guild};
+use crate::stafflog::{turned, Line};
 use crate::state::{AuthUser, Shared};
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -199,7 +200,11 @@ pub async fn add_preset_roles(state: &Shared, gid: &str) -> ApiResult<Vec<String
 
 pub async fn add_presets(State(state): State<Shared>, auth: AuthUser, Path(gid): Path<String>) -> ApiResult<Json<Value>> {
     require_guild(&state.db, &gid, &auth.id, perms::MANAGE_ROLES).await?;
-    Ok(Json(json!({ "added": add_preset_roles(&state, &gid).await? })))
+    let added = add_preset_roles(&state, &gid).await?;
+    if !added.is_empty() {
+        Line::by(&auth.id, "roles", "Added the standard roles").note(added.join(", ")).guild(&gid).save(&state).await;
+    }
+    Ok(Json(json!({ "added": added })))
 }
 
 /// Used by parents (and kicks/bans) to take someone out of a server.
@@ -228,6 +233,8 @@ pub async fn update_guild(State(state): State<Shared>, auth: AuthUser, Path(gid)
     require_guild(&state.db, &gid, &auth.id, perms::MANAGE_GUILD).await?;
     let words: Vec<&str> = req.name.iter().chain(&req.description).map(|s| s.as_str()).collect();
     crate::restrict::links_ok(&auth.id, &words)?;
+    let load = || sqlx::query_as::<_, Guild>(&GUILD_SQL).bind(&gid).fetch_one(&state.db);
+    let was = load().await?;
     if let Some(n) = req.name {
         let n: String = n.trim().chars().take(100).collect();
         if !n.is_empty() {
@@ -253,20 +260,66 @@ pub async fn update_guild(State(state): State<Shared>, auth: AuthUser, Path(gid)
     if let Some(d) = req.description {
         sqlx::query("UPDATE guilds SET description = ? WHERE id = ?").bind(d.trim().chars().take(200).collect::<String>()).bind(&gid).execute(&state.db).await?;
     }
-    let g = sqlx::query_as::<_, Guild>(&format!("SELECT {GUILD_COLS} FROM guilds WHERE id = ?"))
-        .bind(&gid).fetch_one(&state.db).await?;
+    let g = load().await?;
     state.emit_guild(&gid, "GUILD_UPDATE", &g).await;
+    log_guild_changes(&state, &auth.id, &json!(was), &json!(g)).await;
     Ok(Json(g))
 }
 
-pub async fn delete_guild(State(state): State<Shared>, auth: AuthUser, Path(gid): Path<String>) -> ApiResult<Json<Value>> {
+static GUILD_SQL: once_cell::sync::Lazy<String> = once_cell::sync::Lazy::new(|| format!("SELECT {GUILD_COLS} FROM guilds WHERE id = ?"));
+
+/// One staff log line for each thing about a server that changed.
+async fn log_guild_changes(state: &Shared, by: &str, was: &Value, g: &Value) {
+    let gid = g["id"].as_str().unwrap_or_default();
+    let differs = |k: &str| was[k] != g[k];
+    let mut lines = vec![];
+    if differs("name") {
+        lines.push(Line::by(by, "settings", "Renamed the server").note(format!("{}, was {}", g["name"].as_str().unwrap_or_default(), was["name"].as_str().unwrap_or_default())));
+    }
+    if differs("icon_file_id") {
+        lines.push(Line::by(by, "settings", if g["icon_file_id"].is_null() { "Removed the server's picture" } else { "Changed the server's picture" }));
+    }
+    if differs("description") {
+        lines.push(Line::by(by, "settings", "Changed the server's description"));
+    }
+    if differs("join_mode") {
+        let how = |v: &Value| match v.as_str().unwrap_or_default() {
+            "open" => "anyone can join",
+            "preview" => "anyone can look first, then join",
+            "request" => "people ask to join",
+            _ => "invite only",
+        };
+        lines.push(Line::by(by, "settings", "Changed how people join").note(format!("{}, was: {}", how(&g["join_mode"]), how(&was["join_mode"]))));
+    }
+    for (k, what) in [("highlights_auto_pictures", "pictures going to Highlights by themselves"), ("highlights_auto_recordings", "recordings going to Highlights by themselves")] {
+        if differs(k) {
+            lines.push(Line::by(by, "settings", turned(g[k].as_bool().unwrap_or(false), what)));
+        }
+    }
+    for l in lines {
+        l.guild(gid).save(state).await;
+    }
+}
+
+/// Why, for the staff log (sent with a kick or a deletion, which carry no body).
+#[derive(Deserialize)]
+pub struct WhyQ {
+    pub reason: Option<String>,
+}
+
+pub async fn delete_guild(State(state): State<Shared>, auth: AuthUser, Path(gid): Path<String>, Query(why): Query<WhyQ>) -> ApiResult<Json<Value>> {
     let owner: String = sqlx::query_scalar("SELECT owner_id FROM guilds WHERE id = ?").bind(&gid).fetch_one(&state.db).await?;
     if owner != auth.id && !auth.is_admin {
         return Err(AppError::forbidden());
     }
     let members = crate::state::guild_member_ids(&state.db, &gid).await;
+    let name: String = sqlx::query_scalar("SELECT name FROM guilds WHERE id = ?").bind(&gid).fetch_one(&state.db).await?;
+    let people: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM members m JOIN users u ON u.id = m.user_id WHERE m.guild_id = ? AND u.is_bot = 0").bind(&gid).fetch_one(&state.db).await?;
+    // for the staff log: what it was, looked up before it goes
+    let line = Line::by(&auth.id, "accounts", format!("Deleted the server “{name}”")).note(format!("It had {people} member{}", if people == 1 { "" } else { "s" })).reason(why.reason.as_deref()).guild(&gid);
     sqlx::query("DELETE FROM guilds WHERE id = ?").bind(&gid).execute(&state.db).await?;
     state.hub.send_users(&members, "GUILD_DELETE", &json!({ "id": gid }));
+    line.guild_named(&name).save(&state).await;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -362,6 +415,8 @@ pub async fn put_space_access(State(state): State<Shared>, auth: AuthUser, Path(
     let ch = load_channel(&state.db, &cid).await?;
     // people who can see it now hear about it; people who can't hear it's gone
     state.emit_space(&ch, "CHANNEL_CREATE", &ch).await;
+    let how = if ch.access == "private" { "chosen people and roles" } else { "everyone in the server" };
+    Line::by(&auth.id, "spaces", "Changed who can come into {space}").note(how).space(&ch).save(&state).await;
     Ok(Json(space_access_json(&state, &cid).await?))
 }
 
@@ -465,6 +520,7 @@ pub async fn create_channel(State(state): State<Shared>, auth: AuthUser, Path(gi
     }
     let ch = load_channel(&state.db, &id).await?;
     state.emit_space(&ch, "CHANNEL_CREATE", &ch).await;
+    Line::by(&auth.id, "spaces", if ch.kind == "category" { "Made the group {space}" } else { "Made the space {space}" }).space(&ch).save(&state).await;
     Ok(Json(ch))
 }
 
@@ -520,8 +576,21 @@ pub async fn update_channel(State(state): State<Shared>, auth: AuthUser, Path(ci
     if let Some(p) = req.position {
         sqlx::query("UPDATE channels SET position = ? WHERE id = ?").bind(p).bind(&cid).execute(&state.db).await?;
     }
+    let was = ch;
     let ch = load_channel(&state.db, &cid).await?;
     state.emit_space(&ch, "CHANNEL_UPDATE", &ch).await;
+    if was.name != ch.name {
+        let l = Line::by(&auth.id, "spaces", "Renamed the space {space}").space(&ch);
+        // a private space's old name stays private too
+        (if ch.access == "private" { l } else { l.note(format!("was {}", was.name)) }).save(&state).await;
+    }
+    if was.topic != ch.topic || was.style != ch.style {
+        Line::by(&auth.id, "spaces", "Changed how {space} looks").space(&ch).save(&state).await;
+    }
+    if was.retention_days != ch.retention_days {
+        let days = ch.retention_days.map(|d| format!("after {d} day{}", if d == 1 { "" } else { "s" })).unwrap_or_else(|| "off".into());
+        Line::by(&auth.id, "spaces", "Changed when old messages in {space} are deleted").note(days).space(&ch).save(&state).await;
+    }
     Ok(Json(ch))
 }
 
@@ -533,6 +602,7 @@ pub async fn delete_channel(State(state): State<Shared>, auth: AuthUser, Path(ci
     sqlx::query("DELETE FROM channels WHERE id = ?").bind(&cid).execute(&state.db).await?;
     crate::town::space_deleted(&state, &cid).await;
     state.emit_guild(&gid, "CHANNEL_DELETE", &json!({ "id": cid, "guild_id": gid })).await;
+    Line::by(&auth.id, "spaces", if ch.kind == "category" { "Deleted the group {space}" } else { "Deleted the space {space}" }).space(&ch).save(&state).await;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -550,7 +620,7 @@ fn role_rank(position: i64, permissions: i64) -> i64 {
     if permissions & perms::ADMINISTRATOR != 0 { ADMIN_TIER + position } else { position }
 }
 
-async fn rank(state: &Shared, gid: &str, uid: &str) -> ApiResult<Option<i64>> {
+pub(crate) async fn rank(state: &Shared, gid: &str, uid: &str) -> ApiResult<Option<i64>> {
     let owner: String = sqlx::query_scalar("SELECT owner_id FROM guilds WHERE id = ?").bind(gid).fetch_one(&state.db).await?;
     if owner == uid {
         return Ok(None);
@@ -559,6 +629,14 @@ async fn rank(state: &Shared, gid: &str, uid: &str) -> ApiResult<Option<i64>> {
         "SELECT r.position, r.permissions FROM member_roles mr JOIN roles r ON r.id = mr.role_id WHERE mr.guild_id = ? AND mr.user_id = ?",
     ).bind(gid).bind(uid).fetch_all(&state.db).await?;
     Ok(Some(roles.into_iter().map(|(p, perm)| role_rank(p, perm)).max().unwrap_or(0)))
+}
+
+/// Someone's highest role, by name ("Moderator"); empty with none.
+pub(crate) async fn standing_name(state: &Shared, gid: &str, uid: &str) -> String {
+    let roles: Vec<(String, i64, i64)> = sqlx::query_as(
+        "SELECT r.name, r.position, r.permissions FROM member_roles mr JOIN roles r ON r.id = mr.role_id WHERE mr.guild_id = ? AND mr.user_id = ?",
+    ).bind(gid).bind(uid).fetch_all(&state.db).await.unwrap_or_default();
+    roles.into_iter().max_by_key(|(_, p, perm)| role_rank(*p, *perm)).map(|r| r.0).unwrap_or_default()
 }
 
 fn below(target: i64, me: Option<i64>) -> bool {
@@ -628,6 +706,7 @@ pub async fn create_role(State(state): State<Shared>, auth: AuthUser, Path(gid):
     let role = sqlx::query_as::<_, Role>("SELECT id, guild_id, name, color, permissions, position, hoist, deny FROM roles WHERE id = ?")
         .bind(&id).fetch_one(&state.db).await?;
     state.emit_guild(&gid, "ROLE_UPDATE", &role).await;
+    Line::by(&auth.id, "roles", format!("Made the role {}", role.name)).guild(&gid).save(&state).await;
     Ok(Json(role))
 }
 
@@ -637,6 +716,7 @@ pub async fn update_role(State(state): State<Shared>, auth: AuthUser, Path((gid,
     if rid != gid {
         require_role_below(&state, &gid, &auth.id, mine, &role).await?;
     }
+    let was = role.clone();
     if let Some(n) = req.name {
         if rid != gid {
             sqlx::query("UPDATE roles SET name = ? WHERE id = ?").bind(n.chars().take(64).collect::<String>()).bind(&rid).execute(&state.db).await?;
@@ -668,6 +748,23 @@ pub async fn update_role(State(state): State<Shared>, auth: AuthUser, Path((gid,
     let role = sqlx::query_as::<_, Role>("SELECT id, guild_id, name, color, permissions, position, hoist, deny FROM roles WHERE id = ?")
         .bind(&rid).fetch_one(&state.db).await?;
     state.emit_guild(&gid, "ROLE_UPDATE", &role).await;
+    let mut what = vec![];
+    if was.name != role.name {
+        what.push(format!("was called {}", was.name));
+    }
+    if was.permissions != role.permissions || was.deny != role.deny {
+        what.push("what it can do".into());
+    }
+    if was.position != role.position {
+        what.push("its place in the list".into());
+    }
+    if was.color != role.color || was.hoist != role.hoist {
+        what.push("how it looks".into());
+    }
+    if !what.is_empty() {
+        let name = if rid == gid { "what everyone can do" } else { role.name.as_str() };
+        Line::by(&auth.id, "roles", format!("Changed {}{name}", if rid == gid { "" } else { "the role " })).note(what.join(", ")).guild(&gid).save(&state).await;
+    }
     Ok(Json(role))
 }
 
@@ -680,6 +777,7 @@ pub async fn delete_role(State(state): State<Shared>, auth: AuthUser, Path((gid,
     require_role_below(&state, &gid, &auth.id, mine, &role).await?;
     sqlx::query("DELETE FROM roles WHERE id = ? AND guild_id = ?").bind(&rid).bind(&gid).execute(&state.db).await?;
     state.emit_guild(&gid, "ROLE_DELETE", &json!({ "id": rid, "guild_id": gid })).await;
+    Line::by(&auth.id, "roles", format!("Deleted the role {}", role.name)).guild(&gid).save(&state).await;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -693,8 +791,13 @@ pub async fn add_member_role(State(state): State<Shared>, auth: AuthUser, Path((
     if uid != auth.id {
         require_outranks(&state, &gid, &auth.id, &uid).await?;
     }
-    sqlx::query("INSERT OR IGNORE INTO member_roles (guild_id, user_id, role_id) SELECT ?, ?, id FROM roles WHERE id = ? AND guild_id = ?")
-        .bind(&gid).bind(&uid).bind(&rid).bind(&gid).execute(&state.db).await?;
+    // where they stood before this: a role given to yourself counts from now on
+    let line = Line::by(&auth.id, "roles", format!("Gave {{target}} the role {}", role.name)).target(&uid).guild(&gid);
+    let n = sqlx::query("INSERT OR IGNORE INTO member_roles (guild_id, user_id, role_id) SELECT ?, ?, id FROM roles WHERE id = ? AND guild_id = ?")
+        .bind(&gid).bind(&uid).bind(&rid).bind(&gid).execute(&state.db).await?.rows_affected();
+    if n > 0 {
+        line.save(&state).await;
+    }
     let m = load_member(&state.db, &gid, &uid).await?;
     state.emit_guild(&gid, "GUILD_MEMBER_UPDATE", &m).await;
     Ok(Json(m))
@@ -707,8 +810,11 @@ pub async fn remove_member_role(State(state): State<Shared>, auth: AuthUser, Pat
     if uid != auth.id {
         require_outranks(&state, &gid, &auth.id, &uid).await?;
     }
-    sqlx::query("DELETE FROM member_roles WHERE guild_id = ? AND user_id = ? AND role_id = ?")
-        .bind(&gid).bind(&uid).bind(&rid).execute(&state.db).await?;
+    let n = sqlx::query("DELETE FROM member_roles WHERE guild_id = ? AND user_id = ? AND role_id = ?")
+        .bind(&gid).bind(&uid).bind(&rid).execute(&state.db).await?.rows_affected();
+    if n > 0 {
+        Line::by(&auth.id, "roles", format!("Took the role {} from {{target}}", role.name)).target(&uid).guild(&gid).save(&state).await;
+    }
     let m = load_member(&state.db, &gid, &uid).await?;
     state.emit_guild(&gid, "GUILD_MEMBER_UPDATE", &m).await;
     Ok(Json(m))
@@ -731,6 +837,9 @@ pub async fn update_member(State(state): State<Shared>, auth: AuthUser, Path((gi
         crate::restrict::links_ok(&auth.id, &[n.as_deref().unwrap_or_default()])?;
         sqlx::query("UPDATE members SET nickname = ? WHERE guild_id = ? AND user_id = ?")
             .bind(n).bind(&gid).bind(&uid).execute(&state.db).await?;
+        if uid != auth.id {
+            Line::by(&auth.id, "people", "Changed {target}'s nickname").target(&uid).guild(&gid).save(&state).await;
+        }
     }
     let m = load_member(&state.db, &gid, &uid).await?;
     state.emit_guild(&gid, "GUILD_MEMBER_UPDATE", &m).await;
@@ -747,7 +856,7 @@ pub(crate) async fn remove_member_inner(state: &Shared, gid: &str, uid: &str) ->
     Ok(())
 }
 
-pub async fn kick_member(State(state): State<Shared>, auth: AuthUser, Path((gid, uid)): Path<(String, String)>) -> ApiResult<Json<Value>> {
+pub async fn kick_member(State(state): State<Shared>, auth: AuthUser, Path((gid, uid)): Path<(String, String)>, Query(why): Query<WhyQ>) -> ApiResult<Json<Value>> {
     let owner: String = sqlx::query_scalar("SELECT owner_id FROM guilds WHERE id = ?").bind(&gid).fetch_one(&state.db).await?;
     if uid == "@me" || uid == auth.id {
         if owner == auth.id {
@@ -763,6 +872,7 @@ pub async fn kick_member(State(state): State<Shared>, auth: AuthUser, Path((gid,
         remove_member_inner(&state, &gid, &uid).await?;
         let guild = crate::api::notifications::guild_brief(&state, &gid).await;
         crate::api::notifications::notify(&state, &uid, "server_removed", Some(&gid), json!({ "guild": guild, "banned": false })).await;
+        Line::by(&auth.id, "people", "Kicked {target}").act("kick").target(&uid).reason(why.reason.as_deref()).guild(&gid).save(&state).await;
     }
     Ok(Json(json!({ "ok": true })))
 }
@@ -781,7 +891,7 @@ pub async fn ban_member(State(state): State<Shared>, auth: AuthUser, Path((gid, 
     }
     require_outranks(&state, &gid, &auth.id, &uid).await?;
     sqlx::query("INSERT OR REPLACE INTO bans (guild_id, user_id, reason, created_at) VALUES (?,?,?,?)")
-        .bind(&gid).bind(&uid).bind(req.reason).bind(now_ms()).execute(&state.db).await?;
+        .bind(&gid).bind(&uid).bind(&req.reason).bind(now_ms()).execute(&state.db).await?;
     if req.delete_messages.unwrap_or(false) {
         sqlx::query("DELETE FROM messages WHERE author_id = ? AND channel_id IN (SELECT id FROM channels WHERE guild_id = ?)")
             .bind(&uid).bind(&gid).execute(&state.db).await?;
@@ -789,12 +899,17 @@ pub async fn ban_member(State(state): State<Shared>, auth: AuthUser, Path((gid, 
     remove_member_inner(&state, &gid, &uid).await?;
     let guild = crate::api::notifications::guild_brief(&state, &gid).await;
     crate::api::notifications::notify(&state, &uid, "server_removed", Some(&gid), json!({ "guild": guild, "banned": true })).await;
+    let l = Line::by(&auth.id, "people", "Banned {target}").act("ban").target(&uid).reason(req.reason.as_deref()).guild(&gid);
+    (if req.delete_messages.unwrap_or(false) { l.note("and deleted everything they wrote here") } else { l }).save(&state).await;
     Ok(Json(json!({ "ok": true })))
 }
 
 pub async fn unban_member(State(state): State<Shared>, auth: AuthUser, Path((gid, uid)): Path<(String, String)>) -> ApiResult<Json<Value>> {
     require_guild(&state.db, &gid, &auth.id, perms::BAN).await?;
-    sqlx::query("DELETE FROM bans WHERE guild_id = ? AND user_id = ?").bind(&gid).bind(&uid).execute(&state.db).await?;
+    let n = sqlx::query("DELETE FROM bans WHERE guild_id = ? AND user_id = ?").bind(&gid).bind(&uid).execute(&state.db).await?.rows_affected();
+    if n > 0 {
+        Line::by(&auth.id, "people", "Lifted the ban on {target}").target(&uid).guild(&gid).save(&state).await;
+    }
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -839,12 +954,20 @@ pub async fn list_invites(State(state): State<Shared>, auth: AuthUser, Path(gid)
 }
 
 pub async fn delete_invite(State(state): State<Shared>, auth: AuthUser, Path(code): Path<String>) -> ApiResult<Json<Value>> {
-    let gid: Option<String> = sqlx::query_scalar("SELECT guild_id FROM invites WHERE code = ?").bind(&code).fetch_one(&state.db).await?;
-    match gid {
-        Some(g) => { require_guild(&state.db, &g, &auth.id, perms::MANAGE_GUILD).await?; }
+    let (gid, creator): (Option<String>, Option<String>) = sqlx::query_as("SELECT guild_id, creator_id FROM invites WHERE code = ?").bind(&code).fetch_one(&state.db).await?;
+    match &gid {
+        Some(g) => { require_guild(&state.db, g, &auth.id, perms::MANAGE_GUILD).await?; }
         None => if !auth.is_admin { return Err(AppError::forbidden()); },
     }
     sqlx::query("DELETE FROM invites WHERE code = ?").bind(&code).execute(&state.db).await?;
+    let mut l = Line::by(&auth.id, "people", "Deleted an invite");
+    if let Some(c) = creator.filter(|c| *c != auth.id) {
+        l = Line::by(&auth.id, "people", "Deleted an invite {target} made").target(&c);
+    }
+    if let Some(g) = &gid {
+        l = l.guild(g);
+    }
+    l.save(&state).await;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -877,6 +1000,9 @@ pub async fn accept_invite(State(state): State<Shared>, auth: AuthUser, Path(cod
             .bind(&auth.id)
             .execute(&state.db)
             .await?;
+        if !auth.is_admin {
+            log_admin_link(&state, &code, &auth.id).await;
+        }
     }
     if let Some(g) = &gid {
         if !crate::kids::join_allowed(&state, &auth.id, g).await? {
@@ -888,6 +1014,15 @@ pub async fn accept_invite(State(state): State<Shared>, auth: AuthUser, Path(cod
     crate::api::auth::consume_invite(&state, &code).await?;
     crate::api::discover::after_invite(&state, &code, &auth.id).await;
     Ok(Json(json!({ "guild_id": gid })))
+}
+
+/// Someone became an admin with an admin invite: said under whoever made the link.
+pub(crate) async fn log_admin_link(state: &Shared, code: &str, uid: &str) {
+    let maker: Option<String> = sqlx::query_scalar("SELECT creator_id FROM invites WHERE code = ?").bind(code).fetch_optional(&state.db).await.ok().flatten().flatten();
+    match maker {
+        Some(m) => Line::by(&m, "accounts", "Made {target} an Admin").note("with an admin invite they sent").target(uid).save(state).await,
+        None => Line::itself("accounts", "{target} became an Admin").note("with an admin invite").target(uid).save(state).await,
+    };
 }
 
 /// Instance admins: create an invite that makes accounts without joining a server (optionally granting admin).
@@ -907,6 +1042,7 @@ pub async fn create_instance_invite(State(state): State<Shared>, auth: AuthUser,
     sqlx::query("INSERT INTO invites (code, guild_id, creator_id, max_uses, expires_at, grants_admin, created_at) VALUES (?,NULL,?,?,?,?,?)")
         .bind(&code).bind(&auth.id).bind(req.max_uses.unwrap_or(1)).bind(exp).bind(req.grants_admin.unwrap_or(false)).bind(now_ms())
         .execute(&state.db).await?;
+    Line::by(&auth.id, "accounts", if req.grants_admin.unwrap_or(false) { "Made an admin invite" } else { "Made an invite to this instance" }).save(&state).await;
     Ok(Json(json!({ "code": code })))
 }
 

@@ -168,6 +168,9 @@ pub async fn register(State(state): State<Shared>, crate::state::ClientIp(ip): c
             .bind(&id)
             .execute(&state.db)
             .await?;
+        if has_master.is_some() {
+            crate::api::guilds::log_admin_link(&state, &req.invite, &id).await;
+        }
     }
     if play {
         crate::play::signed_up(&state, &id, &ip).await;
@@ -392,6 +395,10 @@ pub async fn decide_reset(State(state): State<Shared>, auth: AuthUser, Path(id):
         .bind(&id)
         .execute(&state.db)
         .await?;
+    // a parent looking after their kid's account isn't staff at work
+    if auth.is_admin && !crate::kids::is_guardian(&state, &uid, &auth.id).await {
+        crate::stafflog::Line::by(&auth.id, "accounts", if req.approve { "Let {target} pick a new password" } else { "Said no to {target}'s password reset" }).target(&uid).save(&state).await;
+    }
     let approvers = reset_approvers(&state, &uid).await?;
     state.hub.send_users(&approvers, "RESET_REQUEST_DONE", &json!({ "id": id }));
     Ok(Json(json!({ "ok": true })))

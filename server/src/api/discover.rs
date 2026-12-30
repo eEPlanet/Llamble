@@ -248,7 +248,7 @@ async fn staff_of(state: &Shared, gid: &str) -> Vec<String> {
     let mut out = vec![];
     for u in ids {
         if let Ok(p) = perms::guild_perms(&state.db, gid, &u).await {
-            if is_staff(p) {
+            if is_staff(p) || (p & perms::VIEW != 0 && crate::duties::holds(state, &u, "joins", Some(gid)).await.is_some()) {
                 out.push(u);
             }
         }
@@ -310,7 +310,7 @@ pub async fn cancel_request(State(state): State<Shared>, auth: AuthUser, Path(gi
 
 async fn require_staff(state: &Shared, gid: &str, uid: &str) -> ApiResult<()> {
     let p = perms::require_guild(&state.db, gid, uid, perms::VIEW).await?;
-    if !is_staff(p) {
+    if !is_staff(p) && crate::duties::holds(state, uid, "joins", Some(gid)).await.is_none() {
         return Err(AppError::forbidden());
     }
     Ok(())
@@ -361,6 +361,8 @@ pub async fn decide(State(state): State<Shared>, auth: AuthUser, Path((gid, uid,
     for s in &staff {
         crate::api::notifications::clear_ref(&state, s, "join_request", &rf).await;
     }
+    crate::stafflog::Line::by(&auth.id, "people", if what == "approve" { "Let {target} in" } else { "Said no to {target} joining" }).target(&uid).guild(&gid).save(&state).await;
+    crate::duties::settled(&state, "joins", Some(&gid), &auth.id).await;
     Ok(Json(json!({ "ok": true, "pending_parent": pending_parent })))
 }
 

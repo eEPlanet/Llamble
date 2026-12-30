@@ -104,6 +104,7 @@ Every other server setting is in the app for admins: **Settings → Settings & U
 - **Server roles:** every server gets **Admin / Supervisor / Moderator / Guest** below its Owner.
   - Supervisor is meant to be tuned: tick the powers you want them to have.
   - Guest can read and listen but not post or talk.
+- **Staff duties and a staff log:** give someone a duty (go through the reports, answer people asking to join, or one you write) with a day and a time. They get a reminder, and you're told if it's late. The staff log shows what staff did, to them and the people above them; it never copies the words of a message, and nobody can change or clear it.
 - **Kid accounts:** made in **Settings → Family**, no invite needed. Each kid is linked to one or more parent accounts (any regular account). Parents can:
   - read all the kid's chats, DMs included
   - approve who the kid may DM, and which servers they may join (servers run by chosen people are OK'd automatically)

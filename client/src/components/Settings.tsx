@@ -1,5 +1,8 @@
 import { talkTabs } from "../features";
 import { FeaturesPage } from "./Features";
+import { canGiveDuties, hasStaffLog, useDuties } from "../duties";
+import { MyDuties, StaffDuties } from "./StaffDuties";
+import { StaffLog, type LogFilter } from "./StaffLog";
 import { RestrictButtons, restrictedLine, useRestrictOptions } from "./Restricted";
 import { listenHome } from "../playlink";
 import { AppDevices, AppsAdmin, MyAppData } from "./Apps";
@@ -145,8 +148,10 @@ function ServerGameHosting({ guildId }: { guildId: string }) {
   );
 }
 
-export function ServerSettings({ guildId, tab: initial }: { guildId: string; tab?: string }) {
-  const [tab, setTab] = useState(initial || "overview");
+export function ServerSettings({ guildId, tab: initial, log }: { guildId: string; tab?: string; log?: LogFilter }) {
+  const [tab, setTab] = useState(initial || (can(guildId, P.MANAGE_GUILD) ? "overview" : "members"));
+  // the "Answer people asking to join" duty comes with the page it's about
+  const joins = useDuties((s) => s.mine.some((d) => d.kind === "joins" && d.guild?.id === guildId));
   const guild = useStore((s) => s.guilds[guildId]);
   const me = useStore((s) => s.me)!;
   useStore((s) => s.roles[guildId]);
@@ -162,8 +167,10 @@ export function ServerSettings({ guildId, tab: initial }: { guildId: string; tab
         { id: "roles", label: "Roles", hidden: !can(guildId, P.MANAGE_ROLES) },
         { id: "members", label: "Members" },
         { id: "invites", label: "Invites", hidden: !can(guildId, P.MANAGE_GUILD) },
-        { id: "requests", label: "Requests to join", hidden: !isStaff(guildId) || (guild.join_mode || "invite") === "invite" || guild.join_mode === "open" },
+        { id: "requests", label: "Requests to join", hidden: (!isStaff(guildId) && !joins) || (guild.join_mode || "invite") === "invite" || guild.join_mode === "open" },
         { id: "bans", label: "Bans", hidden: !can(guildId, P.BAN) },
+        { id: "staffduties", label: "Staff duties", hidden: !canGiveDuties(guildId) },
+        { id: "stafflog", label: "Staff log", hidden: !hasStaffLog(guildId) },
         { id: "bot", label: "AI Bot", hidden: !can(guildId, P.MANAGE_GUILD) },
         { id: "games", label: "Games", hidden: !can(guildId, P.MANAGE_GUILD) },
         { id: "spacetypes", label: "Space types", hidden: !can(guildId, P.MANAGE_CHANNELS) },
@@ -176,6 +183,8 @@ export function ServerSettings({ guildId, tab: initial }: { guildId: string; tab
       {tab === "invites" && <Invites guildId={guildId} />}
       {tab === "requests" && <JoinRequests guildId={guildId} />}
       {tab === "bans" && <Bans guildId={guildId} />}
+      {tab === "staffduties" && <StaffDuties guildId={guildId} />}
+      {tab === "stafflog" && <StaffLog guildId={guildId} filter={log} />}
       {tab === "bot" && <BotSettings guildId={guildId} />}
       {tab === "games" && <ServerGameHosting guildId={guildId} />}
       {tab === "spacetypes" && <ServerSpaceTypes guildId={guildId} />}
@@ -192,8 +201,9 @@ export function ServerSettings({ guildId, tab: initial }: { guildId: string; tab
                 body: `Type-free confirmation: '${guild.name}' and all its messages will be gone.`,
                 danger: true,
                 confirmLabel: "Delete Server",
-                onConfirm: async () => {
-                  await api(`/api/guilds/${guildId}`, { method: "DELETE" });
+                reason: true,
+                onConfirm: async (why) => {
+                  await api(`/api/guilds/${guildId}${why ? `?reason=${encodeURIComponent(why)}` : ""}`, { method: "DELETE" });
                   closeModal();
                 },
               })
@@ -644,12 +654,13 @@ function BotSettings({ guildId }: { guildId: string }) {
 
 // =================== User settings ===================
 
-export function UserSettings({ tab: initial }: { tab?: string }) {
+export function UserSettings({ tab: initial, log }: { tab?: string; log?: LogFilter }) {
   const [tab, setTab] = useState(initial || "account");
   const me = useStore((s) => s.me)!;
   const talk = useStore((s) => talkTabs(s).join());
   const ownsServer = useStore((s) => Object.values(s.guilds).some((g) => g.owner_id === s.me?.id));
   const gamesManager = useGames((s) => !!s.manager);
+  const duties = useDuties((s) => s.mine);
   return (
     <SettingsFrame
       title="My Settings"
@@ -671,7 +682,8 @@ export function UserSettings({ tab: initial }: { tab?: string }) {
         { id: "sessions", label: "Devices" },
         { id: "appdata", label: "My data in apps" }, // (stays with apps turned off: it's still their data)
         { id: "blocked", label: "Blocked" },
-        { id: "reports", label: "Reports", hidden: !me.is_admin && !ownsServer },
+        { id: "reports", label: "Reports", hidden: !me.is_admin && !ownsServer && !duties.some((d) => d.kind === "reports") },
+        { id: "duties", label: "My duties", hidden: !duties.length && tab !== "duties" && tab !== "mylog" },
         { id: "family", label: "Family", hidden: !!me.is_kid },
         // the Llamble server itself (the NAS): not the "servers" people chat in
         { id: "nas-section", label: "My Llamble Instance (NAS)", section: true, hidden: !me.is_admin },
@@ -679,6 +691,8 @@ export function UserSettings({ tab: initial }: { tab?: string }) {
         { id: "demo", label: "Demo account", hidden: !me.is_admin },
         { id: "server", label: "Settings & Updates", hidden: me.instance_role !== "master" },
         { id: "features", label: "Features", hidden: me.instance_role !== "master" },
+        { id: "staffduties", label: "Staff duties", hidden: !me.is_admin },
+        { id: "stafflog", label: "Staff log", hidden: !me.is_admin },
         { id: "aimodel", label: "AI Model", hidden: me.instance_role !== "master" },
         { id: "gamesadmin", label: "Games on this Llamble", hidden: !me.is_admin && !gamesManager },
         { id: "appsadmin", label: "Apps on this Llamble", hidden: !me.is_admin && !gamesManager },
@@ -714,6 +728,10 @@ export function UserSettings({ tab: initial }: { tab?: string }) {
       {tab === "demo" && <DemoAccount />}
       {tab === "blocked" && <BlockedPeople />}
       {tab === "reports" && <Reports />}
+      {tab === "duties" && <MyDuties seeLog={() => setTab("mylog")} />}
+      {tab === "mylog" && <StaffLog mine />}
+      {tab === "staffduties" && <StaffDuties />}
+      {tab === "stafflog" && <StaffLog filter={log} />}
       {tab === "family" && <Family />}
       {tab === "remote" && <RemoteAccess />}
       {tab === "server" && <ServerConfig />}
@@ -1495,6 +1513,7 @@ type Report = {
 /** Reports people sent about messages or people (admins see all; a server's owner sees their server's). */
 function Reports() {
   const me = useStore((s) => s.me)!;
+  const ownsServer = useStore((s) => Object.values(s.guilds).some((g) => g.owner_id === s.me?.id));
   const [list, setList] = useState<Report[] | null>(null);
   const load = () => api("/api/reports").then(setList).catch((e) => (toast(e.message, "error"), setList([])));
   useEffect(() => {
@@ -1509,7 +1528,7 @@ function Reports() {
     <div>
       <h2>Reports</h2>
       <p className="muted small">
-        Messages and people that someone here reported. {me.is_admin ? "As an admin you see every report on this Llamble; a server's owner also sees reports from their server." : "You see reports from the servers you own."}{" "}
+        Messages and people that someone here reported. {me.is_admin ? "As an admin you see every report on this Llamble; a server's owner also sees reports from their server." : ownsServer ? "You see reports from the servers you own, and any a duty of yours covers." : "You see the ones your duty covers."}{" "}
         Each keeps a copy of the message, even if it's deleted later.{me.is_admin ? " To remove an account, use Accounts." : ""}
       </p>
       {list === null ? (
@@ -1543,7 +1562,7 @@ function Reports() {
                     Delete message
                   </button>
                 )}
-                {r.guild && (
+                {r.guild && (me.is_admin || can(r.guild.id, P.BAN)) && (
                   <button className="btn danger" onClick={() => act(r, "ban")}>
                     Ban from {r.guild.name}
                   </button>

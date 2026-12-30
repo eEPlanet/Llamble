@@ -136,6 +136,14 @@ pub fn app_notice(user: &str, app: &str, app_name: &str, title: &str, body: &str
     }));
 }
 
+/// A short notice about something that isn't a chat (a duty that's due): not on Do Not Disturb.
+pub fn notice(user: &str, title: &str, body: &str) {
+    if crate::gateway::STATUSES.get(user).map(|s| s.as_str() == "dnd").unwrap_or(false) {
+        return;
+    }
+    send(user, &json!({ "tag": format!("notice:{}", crate::error::now_ms()), "title": title, "body": body }));
+}
+
 /// Someone is calling: the phone rings (full screen, with Answer / Decline) even with Llamble closed.
 pub fn call(user: &str, channel_id: &str, ring_id: u64, caller: &str, party: Option<&str>, from: &str, guest: bool, urgent: bool) {
     send(user, &json!({

@@ -375,6 +375,7 @@ pub async fn put_settings(State(state): State<Shared>, auth: AuthUser, Json(req)
         return Err(AppError::bad("Set up remote access (a domain with HTTPS) first: HTTPS isn't working yet"));
     }
     save(&state, &s).await?;
+    crate::stafflog::settings_changed(&state, &auth.id, &json!(before), &json!(s)).await;
     if before.bot_name != s.bot_name {
         let _ = sqlx::query("UPDATE users SET display_name = ? WHERE id = ?").bind(&s.bot_name).bind(&state.bot_id).execute(&state.db).await;
         if let Ok(u) = crate::models::get_user(&state.db, &state.bot_id).await {

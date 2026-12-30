@@ -1,3 +1,5 @@
+import { DutyHistory, GiveDuty, MarkDuty } from "./StaffDuties";
+import { StaffPerson } from "./StaffLog";
 import { useSpaceTypes } from "../spacetypes";
 import { useCanCall, useCanMessage, useFeature } from "../features";
 import { AddAppSpace, useSpaceApps } from "./Apps";
@@ -70,9 +72,17 @@ function ModalBody({ m }: { m: ModalSpec }) {
     case "saveGif":
       return <SaveGif fileId={m.fileId} url={m.url} preview={m.preview} />;
     case "serverSettings":
-      return <ServerSettings guildId={m.guildId} tab={m.tab} />;
+      return <ServerSettings key={m.guildId + m.tab + JSON.stringify(m.log)} guildId={m.guildId} tab={m.tab} log={m.log} />;
     case "userSettings":
-      return <UserSettings tab={m.tab} />;
+      return <UserSettings key={m.tab + JSON.stringify(m.log)} tab={m.tab} log={m.log} />;
+    case "giveDuty":
+      return <GiveDuty guildId={m.guildId} dutyId={m.dutyId} what={m.what} who={m.who} />;
+    case "markDuty":
+      return <MarkDuty duty={m.duty} />;
+    case "dutyHistory":
+      return <DutyHistory id={m.id} />;
+    case "staffPerson":
+      return <StaffPerson guildId={m.guildId} userId={m.userId} />;
     case "prompt":
       return <Prompt {...m} />;
     case "kidChats":
@@ -676,8 +686,9 @@ function Prompt(m: Extract<ModalSpec, { kind: "prompt" }>) {
 }
 
 function Confirm(m: Extract<ModalSpec, { kind: "confirm" }>) {
+  const [reason, setReason] = useState("");
   const { busy, error, run } = useSubmit(async () => {
-    await m.onConfirm();
+    await m.onConfirm(reason.trim());
   });
   return (
     <div className="modal">
@@ -690,12 +701,18 @@ function Confirm(m: Extract<ModalSpec, { kind: "confirm" }>) {
           ))}
         </ul>
       )}
+      {m.reason && (
+        <label>
+          Reason (if you want)
+          <input maxLength={200} value={reason} placeholder="Shown in the staff log" onChange={(e) => setReason(e.target.value)} onKeyDown={(e) => e.key === "Enter" && !busy && run()} autoFocus />
+        </label>
+      )}
       {error && <div className="form-error">{error}</div>}
       <div className="modal-foot">
         <button className="btn link" onClick={closeModal}>
           Cancel
         </button>
-        <button className={"btn " + (m.danger ? "red" : "primary")} disabled={busy} onClick={() => run()} autoFocus>
+        <button className={"btn " + (m.danger ? "red" : "primary")} disabled={busy} onClick={() => run()} autoFocus={!m.reason}>
           {m.confirmLabel || "Confirm"}
         </button>
       </div>

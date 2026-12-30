@@ -571,10 +571,12 @@ pub async fn put_settings(State(state): State<Shared>, auth: AuthUser, Json(r): 
         return Err(AppError::forbidden_msg("Only the Master Admin changes who can sign up"));
     }
     let mut s = state.s();
+    let before = json!(s);
     if let Some(v) = r.signups_open {
         s.play_signups_open = v;
     }
     crate::settings::save(&state, &s).await?;
+    crate::stafflog::settings_changed(&state, &auth.id, &before, &json!(s)).await;
     Ok(Json(json!({ "play": on(), "signups_open": s.play_signups_open })))
 }
 

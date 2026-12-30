@@ -293,6 +293,7 @@ pub async fn put(State(state): State<Shared>, auth: AuthUser, Json(r): Json<Chan
         return Err(AppError::bad("Link this instance to your Llamble account first (Settings, Games)."));
     }
     let mut s = state.s();
+    let before = json!(s);
     let f = &mut s.features;
     for (to, v) in [
         (&mut f.dms, r.dms),
@@ -313,6 +314,7 @@ pub async fn put(State(state): State<Shared>, auth: AuthUser, Json(r): Json<Chan
         }
     }
     crate::settings::save(&state, &s).await?;
+    crate::stafflog::settings_changed(&state, &auth.id, &before, &json!(s)).await;
     Ok(Json(page(&state).await?))
 }
 

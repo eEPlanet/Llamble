@@ -2,6 +2,7 @@ use crate::error::{now_ms, new_id, ApiResult, AppError};
 use crate::models::*;
 use crate::perms::{self, require_channel};
 use crate::state::{AuthUser, Shared};
+use crate::stafflog::Line;
 use axum::extract::{Path, Query, State};
 use axum::Json;
 use serde::Deserialize;
@@ -384,7 +385,22 @@ pub async fn delete_message(State(state): State<Shared>, auth: AuthUser, Path(mi
     crate::api::forum::delete_thread(&state, &mid).await;
     sqlx::query("DELETE FROM messages WHERE id = ?").bind(&mid).execute(&state.db).await?;
     state.emit_channel(&ch, "MESSAGE_DELETE", &json!({ "id": mid, "channel_id": ch.id })).await;
+    log_deleted(&state, &auth.id, &ch, &[row.author_id]).await;
     Ok(Json(json!({ "ok": true })))
+}
+
+/// Staff deleted other people's messages: how many, whose and where. Never what they said.
+async fn log_deleted(state: &Shared, by: &str, ch: &Channel, authors: &[String]) {
+    if ch.guild_id.is_none() {
+        return;
+    }
+    let mut n: std::collections::BTreeMap<&String, usize> = Default::default();
+    for a in authors.iter().filter(|a| *a != by) {
+        *n.entry(a).or_default() += 1;
+    }
+    for (a, n) in n {
+        Line::by(by, "messages", "Deleted {n} by {target} in {space}").act("delete").count(n).target(a).space(ch).save(state).await;
+    }
 }
 
 /// Remove a message for everyone (no permission checks: callers decide).
@@ -597,6 +613,7 @@ pub async fn bulk_delete(State(state): State<Shared>, auth: AuthUser, Path(cid):
         return Err(AppError::bad("up to 500 at a time"));
     }
     let mut done = vec![];
+    let mut whose = vec![];
     for id in req.ids {
         let author: Option<String> = sqlx::query_scalar("SELECT author_id FROM messages WHERE id = ? AND channel_id = ?").bind(&id).bind(&cid).fetch_optional(&state.db).await?;
         let Some(author) = author else { continue };
@@ -605,8 +622,10 @@ pub async fn bulk_delete(State(state): State<Shared>, auth: AuthUser, Path(cid):
         }
         sqlx::query("DELETE FROM messages WHERE id = ?").bind(&id).execute(&state.db).await?;
         done.push(id);
+        whose.push(author);
     }
     emit_bulk(&state, &ch, &done).await;
+    log_deleted(&state, &auth.id, &ch, &whose).await;
     Ok(Json(json!({ "deleted": done.len() })))
 }
 
@@ -628,6 +647,9 @@ pub async fn clear_channel(State(state): State<Shared>, auth: AuthUser, Path(cid
     }
     let n = sqlx::query("DELETE FROM messages WHERE channel_id = ?").bind(&cid).execute(&state.db).await?.rows_affected();
     state.emit_channel(&ch, "CHANNEL_CLEARED", &json!({ "channel_id": cid })).await;
+    if ch.guild_id.is_some() && n > 0 {
+        Line::by(&auth.id, "messages", "Cleared {space}: deleted all {n}").act("delete").count(n as usize).space(&ch).save(&state).await;
+    }
     Ok(Json(json!({ "deleted": n })))
 }
 
@@ -643,6 +665,9 @@ pub async fn delete_user_messages(State(state): State<Shared>, auth: AuthUser, P
         sqlx::query("DELETE FROM messages WHERE channel_id = ? AND author_id = ?").bind(&ch.id).bind(&uid).execute(&state.db).await?;
         total += ids.len();
         emit_bulk(&state, &ch, &ids).await;
+    }
+    if total > 0 && uid != auth.id {
+        Line::by(&auth.id, "messages", "Deleted everything {target} wrote ({n})").act("delete").count(total).target(&uid).guild(&gid).save(&state).await;
     }
     Ok(Json(json!({ "deleted": total })))
 }

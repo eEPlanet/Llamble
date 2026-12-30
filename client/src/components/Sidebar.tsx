@@ -1,3 +1,4 @@
+import { canOpenServerSettings } from "../duties";
 import { useAllowed } from "../limits";
 import { canMessage, familyOnly, featureOn, talkTabs, useFeature } from "../features";
 import { isAppView } from "../apps";
@@ -48,7 +49,7 @@ function GuildHeader({ guildId }: { guildId: string }) {
   if (!guild) return null;
   const items = [
     { label: "Invite People", onClick: () => openModal({ kind: "invite", guildId }), disabled: !canInvite(guildId) },
-    { label: "Server Settings", onClick: () => openModal({ kind: "serverSettings", guildId }), disabled: !can(guildId, P.MANAGE_GUILD) && !can(guildId, P.MANAGE_ROLES) && !can(guildId, P.BAN) },
+    { label: "Server Settings", onClick: () => openModal({ kind: "serverSettings", guildId }), disabled: !canOpenServerSettings(guildId) },
     { label: "AI Bot", onClick: () => openModal({ kind: "serverSettings", guildId, tab: "bot" }), disabled: !can(guildId, P.MANAGE_GUILD) },
     { separator: true, label: "" },
     { label: "Add a Space", onClick: () => openModal({ kind: "createChannel", guildId }), disabled: !can(guildId, P.MANAGE_CHANNELS) },
@@ -516,14 +517,14 @@ export function userMenu(e: React.MouseEvent, userId: string, guildId: string | 
         label: `Kick ${user?.display_name}`,
         danger: true,
         onClick: () =>
-          openModal({ kind: "confirm", title: `Kick ${user?.display_name}`, body: "They can rejoin with a new invite.", danger: true, confirmLabel: "Kick", onConfirm: () => api(`/api/guilds/${guildId}/members/${userId}`, { method: "DELETE" }) }),
+          openModal({ kind: "confirm", title: `Kick ${user?.display_name}`, body: "They can rejoin with a new invite.", danger: true, confirmLabel: "Kick", reason: true, onConfirm: (why) => api(`/api/guilds/${guildId}/members/${userId}${why ? `?reason=${encodeURIComponent(why)}` : ""}`, { method: "DELETE" }) }),
       });
     if (can(guildId, P.BAN) && g.owner_id !== userId)
       items.push({
         label: `Ban ${user?.display_name}`,
         danger: true,
         onClick: () =>
-          openModal({ kind: "confirm", title: `Ban ${user?.display_name}`, body: "They will be removed and can't rejoin.", danger: true, confirmLabel: "Ban", onConfirm: () => api(`/api/guilds/${guildId}/bans/${userId}`, { method: "PUT", body: {} }) }),
+          openModal({ kind: "confirm", title: `Ban ${user?.display_name}`, body: "They will be removed and can't rejoin.", danger: true, confirmLabel: "Ban", reason: true, onConfirm: (reason) => api(`/api/guilds/${guildId}/bans/${userId}`, { method: "PUT", body: { reason } }) }),
       });
   }
   if (guildId && can(guildId, P.MANAGE_GUILD) && userId !== useStore.getState().me?.id)

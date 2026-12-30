@@ -23,6 +23,7 @@ pub mod voice;
 
 use crate::error::{random_token, ApiResult, AppError};
 use crate::models::{UserPublic, USER_COLS};
+use crate::stafflog::Line;
 use crate::state::{AuthUser, Shared};
 use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::routing::{delete, get, patch, post, put};
@@ -368,6 +369,8 @@ pub fn router(state: Shared) -> Router<Shared> {
         .merge(crate::town::routes())
         .merge(crate::bugs::routes())
         .merge(crate::support::routes())
+        .merge(crate::stafflog::routes())
+        .merge(crate::duties::routes())
         .route("/api/bot/dm", post(bot_dm))
         .route("/api/guilds/{gid}/bot", get(crate::bot::get_settings).patch(crate::bot::update_settings))
 }
@@ -542,12 +545,16 @@ async fn admin_set_role(State(state): State<Shared>, auth: AuthUser, Path(uid): 
     if req.role == "admin" && crate::restrict::is(&uid) {
         return Err(AppError::bad("Make them a full member first."));
     }
+    let was = role_of(&state, &uid).await?;
     sqlx::query("UPDATE users SET instance_role = ?, is_admin = ? WHERE id = ? AND is_bot = 0")
         .bind(&req.role)
         .bind(req.role == "admin")
         .bind(&uid)
         .execute(&state.db)
         .await?;
+    if was != req.role {
+        Line::by(&auth.id, "accounts", if req.role == "admin" { "Made {target} an Admin" } else { "Made {target} a regular member" }).target(&uid).save(&state).await;
+    }
     state.hub.kick_user(&uid);
     Ok(Json(json!({ "user": crate::models::get_user(&state.db, &uid).await? })))
 }
@@ -566,6 +573,7 @@ async fn admin_transfer_master(State(state): State<Shared>, auth: AuthUser, Json
     if kid || bot || crate::restrict::is(&req.user_id) {
         return Err(AppError::bad("that account can't be the Master Admin"));
     }
+    Line::by(&auth.id, "accounts", "Made {target} the Master Admin").target(&req.user_id).save(&state).await;
     let mut tx = state.db.begin().await?;
     sqlx::query("UPDATE users SET instance_role = 'admin', is_admin = 1 WHERE id = ?").bind(&auth.id).execute(&mut *tx).await?;
     sqlx::query("UPDATE users SET instance_role = 'master', is_admin = 1 WHERE id = ?").bind(&req.user_id).execute(&mut *tx).await?;
@@ -605,6 +613,8 @@ async fn admin_delete_user(State(state): State<Shared>, auth: AuthUser, Path(uid
     }
     sqlx::query("UPDATE users SET username = 'deleted-' || id, display_name = 'Deleted User', password_hash = '!', recovery_hash = NULL, email = NULL, instance_role = 'user', avatar_file_id = NULL, is_admin = 0, bio = '', banner = '', erased = 1 WHERE id = ?")
         .bind(&uid).execute(&state.db).await?;
+    // no name: an erased account's name goes with it
+    Line::by(&auth.id, "accounts", "Deleted an account").save(&state).await;
     crate::api::voice::remove_from_voice(&state, &uid, None).await;
     state.hub.kick_user(&uid);
     Ok(Json(json!({ "ok": true })))
@@ -683,6 +693,10 @@ async fn admin_held(State(state): State<Shared>, auth: AuthUser, axum::extract::
         out.push(json!({ "id": id, "channel_id": cid, "guild_id": gid, "author_id": author, "author": username, "content": content, "created_at": created, "deleted_at": deleted, "files": files }));
     }
     let s = crate::settings::get(&state).await;
+    if q.before.is_none() {
+        let l = Line::by(&auth.id, "messages", if q.user_id.is_some() { "Looked at the deleted posts kept from {target}" } else { "Looked at the deleted posts being kept" });
+        (match &q.user_id { Some(u) => l.target(u), None => l }).save(&state).await;
+    }
     Ok(Json(json!({ "on": s.hold_deleted, "days": s.hold_days, "messages": out })))
 }
 
@@ -701,5 +715,6 @@ async fn admin_reset_password(State(state): State<Shared>, auth: AuthUser, Path(
     }
     sqlx::query("DELETE FROM sessions WHERE user_id = ?").bind(&uid).execute(&state.db).await?;
     state.hub.kick_user(&uid);
+    Line::by(&auth.id, "accounts", "Reset {target}'s password").target(&uid).save(&state).await;
     Ok(Json(json!({ "temporary_password": temp })))
 }

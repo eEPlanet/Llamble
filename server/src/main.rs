@@ -7,6 +7,7 @@ mod checkin;
 mod config;
 mod db;
 mod demo;
+mod duties;
 mod email;
 mod error;
 mod features;
@@ -29,6 +30,7 @@ mod spaces;
 mod town;
 mod soundboard;
 mod state;
+mod stafflog;
 mod support;
 mod voice_server;
 mod tools;
@@ -130,6 +132,8 @@ async fn main() -> anyhow::Result<()> {
     town::init(&state).await;
     restrict::migrate(&state.db).await?;
     restrict::start(state.clone());
+    stafflog::migrate(&state.db).await?;
+    duties::migrate(&state.db).await?;
     bugs::init(&state).await;
     support::init(&state).await;
     play::init(&state).await;
@@ -158,6 +162,7 @@ async fn main() -> anyhow::Result<()> {
     checkin::start(state.clone());
     api::alarms::start(state.clone());
     api::schedule::start(state.clone());
+    duties::start(state.clone());
 
     let mut app = api::router(state.clone());
     if let Ok(web) = std::env::var("LLAMBLE_WEB_DIR") {
@@ -173,6 +178,8 @@ async fn main() -> anyhow::Result<()> {
         .with_state(state.clone())
         // the app gateway answers its own CORS (phone apps send Authorization from their own origin)
         .merge(apps::gateway_routes().with_state(state.clone()))
+        // the staff log: a line for each settings page that's saved
+        .layer(axum::middleware::from_fn_with_state(state.clone(), stafflog::watch))
         // Llamble Play: games and voice only for players (both listeners)
         .layer(axum::middleware::from_fn_with_state(state.clone(), play::guard));
     remote::init(state.clone(), app.clone());
@@ -306,6 +313,8 @@ async fn janitor(state: Shared) {
         if removed > 0 {
             tracing::info!("auto-delete: removed {removed} old messages");
         }
+        stafflog::purge(&state).await;
+        duties::purge(&state).await;
         let _ = sqlx::query("DELETE FROM sessions WHERE last_seen < ?").bind(now_ms() - 90 * day).execute(&state.db).await;
         let _ = sqlx::query("DELETE FROM embed_cache WHERE fetched_at < ?").bind(now_ms() - 7 * day).execute(&state.db).await;
         if let Ok(mut rd) = tokio::fs::read_dir(state.cfg.proxy_dir()).await {

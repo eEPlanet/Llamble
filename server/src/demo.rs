@@ -154,7 +154,7 @@ async fn wipe(state: &Shared) {
     }
     for gid in qq.fetch_all(&state.db).await.unwrap_or_default() {
         let owner: String = sqlx::query_scalar("SELECT owner_id FROM guilds WHERE id = ?").bind(&gid).fetch_one(&state.db).await.unwrap_or_default();
-        let _ = guilds::delete_guild(State(state.clone()), as_user(&owner), Path(gid)).await;
+        let _ = guilds::delete_guild(State(state.clone()), as_user(&owner), Path(gid), axum::extract::Query(guilds::WhyQ { reason: None })).await;
     }
     // their chats with each other
     let q = format!("SELECT DISTINCT channel_id FROM dm_members WHERE user_id IN ({list})");

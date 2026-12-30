@@ -1,5 +1,6 @@
 import { openAppLink } from "../apps";
 import { featureOn } from "../features";
+import { daysFrom, everyWords, OPEN_WORDS, openDuty, sinceDay, waitingWords } from "../duties";
 // The Notifications desk (Home), its section on the Home board, and the invite card that
 // shows in chats.
 import { goToForumPost } from "../forumnav";
@@ -34,6 +35,9 @@ export function openMessage(home: string | undefined, channelId: string, message
 /** What a notification says, and what tapping it does. */
 function describe(n: Notice): { text: string; who?: any; guild?: any; open?: () => void } {
   const d = n.data || {};
+  const me = useStore.getState().me?.id;
+  const inGuild = d.guild?.name ? ` in ${d.guild.name}` : "";
+  const myDuties = () => openModal({ kind: "userSettings", tab: "duties" });
   switch (n.kind) {
     case "server_invite":
       return {
@@ -99,6 +103,35 @@ function describe(n: Notice): { text: string; who?: any; guild?: any; open?: () 
       return { text: `${d.app_name || "An app"}: ${d.title || ""}${d.title && d.body ? " · " : ""}${d.body || ""}`, open: () => openAppLink(d.app, d.open) };
     case "support_answer":
       return { text: "Llamble support answered you", open: () => openModal({ kind: "support", ticket: d.number }) };
+    case "duty_given":
+      return { text: `${d.from?.id === me ? "You gave yourself" : `${nameOf(d.from)} gave you`} a duty${inGuild}: “${d.title}”, ${everyWords(d)}`, who: d.from, open: myDuties };
+    case "duty_due":
+      return {
+        text: `${d.late_days != null ? (d.late_days ? `${d.late_days} day${d.late_days === 1 ? "" : "s"} late` : "Late") : d.due_at && daysFrom(d.due_at, n.created_at) > 0 ? "Coming up" : "Your duty today"}: “${d.title}”${inGuild}${d.waiting ? ` (${waitingWords(d.duty, d.waiting)})` : ""}`,
+        open: myDuties,
+      };
+    case "duty_late":
+      return {
+        text: `A duty is late: ${nameOf(d.who)} hasn't done “${d.title}”${inGuild}${d.since ? ` since ${sinceDay(d.since)}` : ""}.${d.waiting ? ` ${waitingWords(d.duty, d.waiting)}.` : ""}${d.reminded ? ` ${nameOf(d.who)} was reminded.` : ""}`,
+        who: d.who,
+        open: () => openModal(d.guild ? { kind: "serverSettings", guildId: d.guild.id, tab: "staffduties" } : { kind: "userSettings", tab: "staffduties" }),
+      };
+    case "duty_cover":
+      return { text: `You're covering “${d.title}”${inGuild} for ${nameOf(d.who)} this time${d.note ? `: “${d.note}”` : ""}`, who: d.who, open: myDuties };
+    case "duty_cant":
+      return {
+        text: `${nameOf(d.by)} can't do “${d.title}”${inGuild} this time${d.note ? `: “${d.note}”` : ""}. ${d.cover ? `${nameOf(d.cover)} covers it.` : "Nobody covers it."}`,
+        who: d.by,
+        open: () => openModal(d.guild ? { kind: "serverSettings", guildId: d.guild.id, tab: "staffduties" } : { kind: "userSettings", tab: "staffduties" }),
+      };
+    case "duty_ended":
+      return { text: `“${d.title}”${inGuild} isn't your duty anymore`, guild: d.guild };
+    case "duty_left":
+      return {
+        text: `Nobody has the duty “${d.title}”${inGuild} now: ${nameOf(d.who)} can't hold it anymore`,
+        who: d.who,
+        open: () => openModal(d.guild ? { kind: "serverSettings", guildId: d.guild.id, tab: "staffduties" } : { kind: "userSettings", tab: "staffduties" }),
+      };
     default:
       return { text: "Something new" };
   }
@@ -175,6 +208,23 @@ function NoticeRow({ n, compact }: { n: Notice; compact?: boolean }) {
                 Decline
               </button>
             </>
+          )}
+          {n.kind === "duty_late" && (
+            <>
+              {OPEN_WORDS[d.duty] && (
+                <button className="btn small primary" onClick={() => openDuty({ kind: d.duty, guild: d.guild })}>
+                  {OPEN_WORDS[d.duty]}
+                </button>
+              )}
+              <button className="btn small" onClick={() => openModal({ kind: "giveDuty", guildId: d.guild?.id, dutyId: d.duty_id })}>
+                Give it to someone else
+              </button>
+            </>
+          )}
+          {(n.kind === "duty_due" || n.kind === "duty_cover") && OPEN_WORDS[d.duty] && (
+            <button className="btn small primary" onClick={() => openDuty({ kind: d.duty, guild: d.guild })}>
+              {OPEN_WORDS[d.duty]}
+            </button>
           )}
           <button className="btn small link" title="Clear" onClick={() => clearNotice(n.id)}>
             ✕

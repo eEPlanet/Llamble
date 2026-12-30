@@ -9,6 +9,7 @@ import "./alarms"; // alarms (ringing, local backup timers)
 import { AlarmRinging, AlarmSuggestion } from "./components/Alarms";
 import { connectGateway, disconnectGateway } from "./gateway";
 import { wireNotices } from "./notifications";
+import { wireDuties } from "./duties";
 import { wireViewing } from "./viewing";
 import { Login } from "./components/Login";
 import { Shell } from "./components/Shell";
@@ -93,6 +94,7 @@ export default function App() {
     keepPlaySession();
     loadPlay();
     wireNotices();
+    wireDuties();
     wireViewing();
     connectGateway();
     initAiWorker();

@@ -735,6 +735,7 @@ pub async fn lock(State(state): State<Shared>, auth: AuthUser, Path(cid): Path<S
     sqlx::query("UPDATE channels SET locked = ? WHERE id = ?").bind(req.locked).bind(&cid).execute(&state.db).await?;
     let ch = load_channel(&state.db, &cid).await?;
     state.emit_space(&ch, "CHANNEL_UPDATE", &ch).await;
+    crate::stafflog::Line::by(&auth.id, "spaces", if req.locked { "Locked the space {space}" } else { "Unlocked the space {space}" }).space(&ch).save(&state).await;
     Ok(Json(serde_json::to_value(&ch).unwrap()))
 }
 

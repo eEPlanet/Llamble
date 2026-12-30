@@ -432,6 +432,10 @@ pub async fn delete(State(state): State<Shared>, auth: AuthUser, Path(id): Path<
     let who = audience(&state, &r).await;
     sqlx::query("DELETE FROM news WHERE id = ?").bind(&id).execute(&state.db).await?;
     state.hub.send_users(&who, "NEWS_DELETE", &json!({ "id": id, "scope": r.scope, "guild_id": r.guild_id }));
+    if r.author_id != auth.id {
+        let l = crate::stafflog::Line::by(&auth.id, "messages", "Deleted a news post by {target}").target(&r.author_id);
+        (match &r.guild_id { Some(g) => l.guild(g), None => l }).save(&state).await;
+    }
     Ok(Json(json!({ "ok": true })))
 }
 

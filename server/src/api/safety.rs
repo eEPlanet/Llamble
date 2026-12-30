@@ -128,6 +128,16 @@ async fn handlers(state: &Shared, guild_id: Option<&str>) -> Vec<String> {
             }
         }
     }
+    // whoever holds the "Go through the reports" duty, here or for that server
+    let mut more = crate::duties::holders(state, "reports", None).await;
+    if guild_id.is_some() {
+        more.extend(crate::duties::holders(state, "reports", guild_id).await);
+    }
+    for u in more {
+        if !ids.contains(&u) {
+            ids.push(u);
+        }
+    }
     ids
 }
 
@@ -183,8 +193,8 @@ pub async fn report(State(state): State<Shared>, auth: AuthUser, Json(req): Json
     };
     let preview: String = snapshot["content"].as_str().unwrap_or_default().chars().take(140).collect();
     for h in handlers(&state, guild_id.as_deref()).await {
-        if h == user_id {
-            continue; // nobody handles a report about themselves
+        if h == user_id || (!is_handler(&state, &h, guild_id.as_deref()).await && !duty_covers(&state, &h, guild_id.as_deref(), &user_id).await) {
+            continue; // nobody handles a report about themselves, or (as a duty) someone above them
         }
         crate::api::notifications::notify(&state, &h, "report", Some(&id), json!({ "about": about, "reason": req.reason, "guild": guild, "preview": preview, "message": message_id.is_some() })).await;
     }
@@ -199,10 +209,56 @@ async fn may_handle(state: &Shared, auth: &AuthUser, guild_id: Option<&str>, abo
     if auth.is_admin && !crate::demo::is_demo(&auth.id) {
         return true;
     }
-    match guild_id {
-        Some(g) => sqlx::query_scalar::<_, String>("SELECT owner_id FROM guilds WHERE id = ?").bind(g).fetch_optional(&state.db).await.ok().flatten().as_deref() == Some(auth.id.as_str()),
+    is_handler(state, &auth.id, guild_id).await || duty_covers(state, &auth.id, guild_id, about).await
+}
+
+/// Handles these without being given the duty: an admin, or the server's owner.
+async fn is_handler(state: &Shared, uid: &str, guild_id: Option<&str>) -> bool {
+    if crate::demo::is_demo(uid) {
+        return match guild_id {
+            Some(g) => owns(state, g, uid).await,
+            None => false,
+        };
+    }
+    crate::stafflog::instance_level(state, uid).await > 0 || match guild_id {
+        Some(g) => owns(state, g, uid).await,
         None => false,
     }
+}
+
+async fn owns(state: &Shared, g: &str, uid: &str) -> bool {
+    sqlx::query_scalar::<_, String>("SELECT owner_id FROM guilds WHERE id = ?").bind(g).fetch_optional(&state.db).await.ok().flatten().as_deref() == Some(uid)
+}
+
+/// The "Go through the reports" duty lets its holder handle reports, except ones about
+/// someone at or above them.
+async fn duty_covers(state: &Shared, uid: &str, guild_id: Option<&str>, about: &str) -> bool {
+    if uid == about {
+        return false;
+    }
+    if crate::duties::holds(state, uid, "reports", None).await.is_some() {
+        return crate::stafflog::instance_level(state, about).await == 0;
+    }
+    let Some(g) = guild_id else { return false };
+    if crate::duties::holds(state, uid, "reports", Some(g)).await.is_none() {
+        return false;
+    }
+    let (Ok(mine), Ok(theirs)) = (crate::api::guilds::rank(state, g, uid).await, crate::api::guilds::rank(state, g, about).await) else { return false };
+    // two people with no roles stand level: the duty still covers those
+    matches!((mine, theirs), (None, _) | (Some(_), Some(0))) || matches!((mine, theirs), (Some(m), Some(t)) if t < m)
+}
+
+/// The open reports this person can deal with: how many, and since when.
+pub async fn waiting_for(state: &Shared, guild_id: Option<&str>, uid: &str) -> (i64, Option<i64>) {
+    let rows: Vec<(String, Option<String>, i64)> = sqlx::query_as("SELECT user_id, guild_id, created_at FROM reports WHERE status = 'open' AND (?1 IS NULL OR guild_id = ?1) ORDER BY created_at LIMIT 500").bind(guild_id).fetch_all(&state.db).await.unwrap_or_default();
+    let (mut n, mut since) = (0, None);
+    for (about, g, at) in rows {
+        if about != uid && (is_handler(state, uid, g.as_deref()).await || duty_covers(state, uid, g.as_deref(), &about).await) {
+            n += 1;
+            since = since.or(Some(at));
+        }
+    }
+    (n, since)
 }
 
 type ReportRow = (String, String, String, Option<String>, Option<String>, Option<String>, String, String, String, String, Option<String>, Option<i64>, i64);
@@ -274,6 +330,10 @@ pub async fn resolve(State(state): State<Shared>, auth: AuthUser, Path(id): Path
         "ban" => {
             let gid = r.5.clone().ok_or_else(|| AppError::bad("bans are for server messages; to remove an account, use Accounts"))?;
             let owner: String = sqlx::query_scalar("SELECT owner_id FROM guilds WHERE id = ?").bind(&gid).fetch_one(&state.db).await?;
+            // the reports duty alone doesn't let anyone ban: that still takes the server's Ban members
+            if !is_handler(&state, &auth.id, Some(&gid)).await {
+                perms::require_guild(&state.db, &gid, &auth.id, perms::BAN).await.map_err(|_| AppError::forbidden_msg("You need Ban members in that server to ban someone"))?;
+            }
             if r.2 == owner {
                 return Err(AppError::bad("that's the server's owner; they can't be banned from their own server"));
             }
@@ -287,6 +347,17 @@ pub async fn resolve(State(state): State<Shared>, auth: AuthUser, Path(id): Path
         _ => return Err(AppError::bad("action must be dismiss, delete or ban")),
     };
     sqlx::query("UPDATE reports SET status = ?, handled_by = ?, handled_at = ? WHERE id = ?").bind(status).bind(&auth.id).bind(now_ms()).bind(&id).execute(&state.db).await?;
+    let what = match status {
+        "deleted" => "removed the post",
+        "banned" => "banned them",
+        _ => "nothing needed doing",
+    };
+    let mut l = crate::stafflog::Line::by(&auth.id, "reports", "Closed a report about {target}").note(what).target(&r.2);
+    if let Some(g) = &r.5 {
+        l = l.guild(g);
+    }
+    l.save(&state).await;
+    crate::duties::settled(&state, "reports", r.5.as_deref(), &auth.id).await;
     // everyone who was told about it sees it's been dealt with
     let told: Vec<String> = sqlx::query_scalar("SELECT user_id FROM notifications WHERE kind = 'report' AND ref_id = ?").bind(&id).fetch_all(&state.db).await.unwrap_or_default();
     for u in told {

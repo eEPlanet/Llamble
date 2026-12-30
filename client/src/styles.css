@@ -2577,3 +2577,51 @@ button.first-opt, .first-opt-head { cursor: pointer; }
 .ft-foot { display: flex; justify-content: flex-end; }
 .confirm-points { margin: 8px 0 4px; padding-left: 20px; line-height: 1.45; }
 .confirm-points li { margin: 6px 0; }
+
+/* Staff duties and the staff log */
+.staff-bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 14px 0 4px; }
+.staff-bar select, .duty-modal .staff-bar select { width: auto; max-width: 100%; margin: 0; }
+.settings-body .staff-bar .btn { margin-top: 0; }
+.staff-row { display: flex; align-items: center; gap: 12px; padding: 12px 4px; border-bottom: 1px solid var(--bg-3); }
+.log-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--faint); flex: none; }
+.log-dot.green { background: var(--green); }
+.log-dot.amber { background: var(--yellow); }
+.log-dot.red { background: var(--red); }
+.staff-row-text { flex: 1; min-width: 0; }
+.staff-row-text b { display: block; color: var(--text-strong); font-weight: 600; overflow-wrap: anywhere; }
+.staff-row-text small { display: block; margin-top: 1px; font-size: 13px; line-height: 1.4; color: var(--muted); overflow-wrap: anywhere; }
+.staff-row-end { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex: none; }
+.staff-row-end:empty { display: none; }
+.settings-body .staff-row .btn { margin-top: 0; }
+.duty-pill { border-radius: 999px; padding: 3px 10px; font-size: 12.5px; font-weight: 700; white-space: nowrap; }
+.duty-pill.red { background: color-mix(in srgb, var(--red) 20%, transparent); color: color-mix(in srgb, var(--red) 75%, var(--text-strong)) !important; }
+.duty-pill.green { background: color-mix(in srgb, var(--green) 18%, transparent); }
+.duty-pill.amber { background: color-mix(in srgb, var(--yellow) 18%, transparent); color: var(--yellow); }
+.log-day { margin: 18px 4px 0; font-size: 13px; font-weight: 700; color: var(--muted); }
+.log-time { font-size: 13px; color: var(--muted); white-space: nowrap; }
+.log-name { color: inherit; border-radius: 3px; }
+.log-name:hover { color: var(--link); text-decoration: underline; }
+.log-name:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
+.log-foot { margin-top: 18px; line-height: 1.5; }
+.log-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 20px; }
+.settings-body .log-save { margin: 0; padding: 0; color: var(--link); }
+.log-keep { display: flex; align-items: center; gap: 8px; }
+.log-keep select { width: auto; margin: 0; padding: 6px 8px; font-size: 13px; }
+.staff-empty { margin: 18px 0; }
+.modal.duty-modal { width: 500px; }
+.duty-kinds { display: grid; gap: 8px; }
+.duty-title { margin-top: 8px; }
+.duty-hint { margin: 6px 0 0; }
+.duty-fixed { color: var(--text-strong); }
+.modal.duty-modal .duty-late { width: auto; margin: 0 2px; padding: 4px 6px; font-size: 14px; }
+.staff-person .staff-row { padding: 9px 0; }
+@media (max-width: 760px) {
+  .staff-row { flex-wrap: wrap; column-gap: 12px; row-gap: 8px; }
+  .staff-row-text { flex-basis: calc(100% - 22px); }
+  .staff-row-end { flex: 1; justify-content: flex-start; padding-left: 22px; }
+  .staff-row-end .btn { min-height: 36px; }
+  /* a log line's time stays at the end of its first line */
+  .staff-row:has(.log-time) { flex-wrap: nowrap; }
+  .staff-row:has(.log-time) .staff-row-text { flex-basis: 0; }
+  .staff-row:has(.log-time) .staff-row-end { flex: none; padding-left: 0; }
+}
