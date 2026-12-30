@@ -61,6 +61,17 @@ RUN cd /sd && cmake -B build -DSD_VULKAN=ON -DSD_BUILD_SHARED_LIBS=ON -DGGML_NAT
 COPY tools/ggml_check.c /tmp/ggml_check.c
 RUN gcc -O1 -o /opt/sd-check /tmp/ggml_check.c -ldl
 
+# restic and rclone: backups of the whole instance, to this machine, a PC, a server or cloud
+# storage (server/src/backup). Pinned, and checked against the checksums of their releases.
+FROM ubuntu:26.04 AS backup
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl bzip2 unzip
+RUN cd /tmp && curl -fsSLO https://github.com/restic/restic/releases/download/v0.20.0/restic_0.20.0_linux_amd64.bz2 \
+    && curl -fsSLO https://github.com/rclone/rclone/releases/download/v1.76.1/rclone-v1.76.1-linux-amd64.zip \
+    && printf '%s  %s\n' 0ccd9fa7885074a24603b051e01bf9bd8b5e45d6a1791e9d9887e9e9372107f7 restic_0.20.0_linux_amd64.bz2 \
+         76e009a1d5d9325eeec3f9e0f6140c48f7b06a8cc66cec4d8ce8f1024ffa6c31 rclone-v1.76.1-linux-amd64.zip | sha256sum -c - \
+    && mkdir -p /opt/backup && bunzip2 -c restic_0.20.0_linux_amd64.bz2 > /opt/backup/restic \
+    && unzip -q rclone-v1.76.1-linux-amd64.zip && cp rclone-v1.76.1-linux-amd64/rclone /opt/backup/ && chmod 755 /opt/backup/*
+
 FROM ubuntu:26.04
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates ffmpeg libgomp1 curl bzip2 libvulkan1 mesa-vulkan-drivers \
     && rm -rf /var/lib/apt/lists/*
@@ -70,6 +81,7 @@ COPY --from=sherpa /opt/sherpa /opt/sherpa
 COPY --from=ming /opt/ming /opt/ming
 COPY --from=sdcpp /opt/sd /opt/sd
 COPY --from=sdcpp /opt/sd-check /usr/local/bin/llamble-sd-check
+COPY --from=backup /opt/backup/ /usr/local/bin/
 COPY --from=server /src/target/release/llamble-server /usr/local/bin/llamble-server
 COPY --from=web /web/dist /app/web
 ARG LLAMBLE_VERSION=0.0.0
@@ -79,6 +91,7 @@ ENV LD_LIBRARY_PATH=/opt/llama:/opt/sherpa/lib \
     LLAMBLE_DATA=/data LLAMBLE_WEB_DIR=/app/web LLAMBLE_BIND=0.0.0.0:8080
 # fail the image build if llama-server can't run here (missing libs etc.)
 RUN /opt/llama/llama-server --version && /opt/livekit/livekit-server --version \
+    && restic version && rclone version \
     && ! ldd /opt/sherpa/bin/sherpa-onnx-offline /opt/sherpa/bin/sherpa-onnx-offline-tts | grep -q "not found" \
     && ! ldd /opt/ming/ming-tts-wgpu | grep -q "not found" && /opt/ming/ming-tts-wgpu --help >/dev/null \
     && ! ldd /opt/sd/sd-cli | grep -q "not found" \

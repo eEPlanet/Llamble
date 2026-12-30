@@ -146,6 +146,17 @@ export function GiveDuty({ guildId, dutyId, what: firstWhat, who: firstWho }: { 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [ending, setEnding] = useState(false);
+  const [canRun, setCanRun] = useState(true);
+  const [canChange, setCanChange] = useState(false);
+  // a copy once a week is plenty
+  const pick = (w: string) => {
+    setWhat(w);
+    if (w === "backups" && what !== w) {
+      setEvery("week");
+      setDay(0);
+      setLateDays(2);
+    }
+  };
 
   useEffect(() => {
     Promise.all([api<DutyList>(dutiesPath(guildId)), api<{ people: Who[] }>(dutiesPath(guildId) + "?people=1")])
@@ -167,6 +178,12 @@ export function GiveDuty({ guildId, dutyId, what: firstWhat, who: firstWho }: { 
           setTell(d.tell);
           setLateDays(d.tell_after_days);
           setCover(d.cover?.id || "");
+          setCanRun(d.opens.run !== false);
+          setCanChange(!!d.opens.change);
+        } else if (firstWhat === "backups") {
+          setEvery("week");
+          setDay(0);
+          setLateDays(2);
         } else if (!firstWhat) setWhat(l.kinds[0]?.id || "custom");
       })
       .catch((e) => setError(e.message));
@@ -182,7 +199,7 @@ export function GiveDuty({ guildId, dutyId, what: firstWhat, who: firstWho }: { 
     try {
       // the time zone is the giver's; changing something else leaves the old one alone
       const tz = old && old.time === time ? old.tz : TZ || "UTC";
-      const body = { kind: what, title: title.trim(), who, cover: cover || null, every, on_day: day, on_month: month, time, tz, remind, tell, late_days: lateDays, opens: old?.opens };
+      const body = { kind: what, title: title.trim(), who, cover: cover || null, every, on_day: day, on_month: month, time, tz, remind, tell, late_days: lateDays, opens: what === "backups" ? { run: canRun, change: canChange } : old?.opens };
       await api(old ? `/api/duties/${old.id}` : dutiesPath(guildId), { method: old ? "PATCH" : "POST", body });
       closeModal();
       dutiesChanged();
@@ -235,7 +252,7 @@ export function GiveDuty({ guildId, dutyId, what: firstWhat, who: firstWho }: { 
       ) : (
         <div className="duty-kinds" role="radiogroup" aria-label="What">
           {list.kinds.map((k) => (
-            <button type="button" key={k.id} role="radio" aria-checked={what === k.id} className={"rs-tile" + (what === k.id ? " on" : "")} onClick={() => setWhat(k.id)}>
+            <button type="button" key={k.id} role="radio" aria-checked={what === k.id} className={"rs-tile" + (what === k.id ? " on" : "")} onClick={() => pick(k.id)}>
               <b>{k.title}</b>
               <span>{k.done}</span>
             </button>
@@ -249,6 +266,28 @@ export function GiveDuty({ guildId, dutyId, what: firstWhat, who: firstWho }: { 
         {people.map(option)}
       </select>
       {who && !standing && what !== "custom" && <p className="muted small duty-hint">This lets them do it even without a role: only this, and nothing else staff can do.</p>}
+      {what === "backups" && (
+        <>
+          <div className="profile-section">What they can do</div>
+          <label className="check">
+            <input type="checkbox" checked disabled />
+            See if backups worked, and get told when one fails
+          </label>
+          <label className="check">
+            <input type="checkbox" checked disabled />
+            Download a copy (always locked: they can't open it)
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={canRun} onChange={(e) => setCanRun(e.target.checked)} />
+            Back up now
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={canChange} onChange={(e) => setCanChange(e.target.checked)} />
+            Change the schedule and places
+          </label>
+          <p className="muted small duty-hint">Restoring, moving and the backup password stay with the Master Admin.</p>
+        </>
+      )}
       <div className="profile-section">How often</div>
       <div className="staff-bar">
         <select aria-label="How often" value={every} onChange={(e) => pickEvery(e.target.value as Every)}>

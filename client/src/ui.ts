@@ -32,7 +32,8 @@ export type ModalSpec =
   | { kind: "report"; userId: string; messageId?: string }
   | { kind: "addAppSpace"; app: string }
   | { kind: "bugReport"; report?: "bug" | "idea" }
-  | { kind: "support"; ticket?: number };
+  | { kind: "support"; ticket?: number }
+  | { kind: "backup"; v: import("./components/Backups").BackupView };
 
 export interface MenuItem {
   label: string;

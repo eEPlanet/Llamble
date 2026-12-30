@@ -86,6 +86,8 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
     if (res.status === 401 && path !== "/api/auth/login" && (!opts.server || opts.server === session.server) && token === session.token) window.dispatchEvent(new CustomEvent("llamble:unauthorized", { detail: data?.error }));
     // the server only accepts HTTPS now: move to its secure address for good
     if (res.status === 426 && data?.https_url && !opts.server) moveToHttps(String(data.https_url));
+    // the Master Admin moved this instance to another machine: say where it is now
+    if (res.status === 410 && data?.code === "moved" && !opts.server) window.dispatchEvent(new CustomEvent("llamble:moved", { detail: data.to }));
     throw new ApiError(res.status, data?.error || `Request failed (${res.status})`);
   }
   return data as T;

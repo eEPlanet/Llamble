@@ -2625,3 +2625,56 @@ button.first-opt, .first-opt-head { cursor: pointer; }
   .staff-row:has(.log-time) .staff-row-text { flex-basis: 0; }
   .staff-row:has(.log-time) .staff-row-end { flex: none; padding-left: 0; }
 }
+/* ---------- backups, restoring and moving ---------- */
+.backups .grow, .backup-stat .grow { min-width: 0; }
+.backup-stat { display: flex; align-items: center; gap: 14px; background: var(--bg-1); border-radius: 8px; padding: 14px 18px; margin: 14px 0 4px; border-left: 3px solid var(--green); }
+.backup-stat.some { border-left-color: var(--yellow); }
+.backup-stat.bad { border-left-color: var(--red); }
+.settings-body .backup-stat .btn, .settings-body .perm-row .btn, .login-card .backup-stat .btn { margin-top: 0; flex-shrink: 0; }
+.backup-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--green); flex-shrink: 0; }
+.backup-dot.some { background: var(--yellow); }
+.backup-dot.bad { background: var(--red); }
+.backup-dot.off { background: var(--faint); }
+.backup-picks { display: flex; gap: 8px; flex-wrap: wrap; }
+.backup-picks select { width: auto; margin: 0; }
+.backups .profile-section { margin-top: 26px; }
+.backup-warn { background: rgba(242, 184, 75, 0.1); border-left: 3px solid var(--yellow); border-radius: 6px; padding: 10px 13px; font-size: 13.5px; line-height: 1.5; margin-top: 14px; text-align: left; }
+.backup-warn .check-row { margin: 8px 0 0; }
+.modal .check-row, .login-card .check-row { text-transform: none; font-size: 15px; font-weight: 400; letter-spacing: 0; color: var(--text); }
+.modal .check-row input, .login-card .check-row input { width: auto; margin: 0; flex: none; }
+.backup-code { font: 700 25px/1.35 ui-monospace, Consolas, monospace; letter-spacing: 0.06em; color: var(--text-strong); background: var(--bg-0); border-radius: 8px; padding: 14px 10px; text-align: center; margin: 10px 0; cursor: copy; user-select: all; overflow-wrap: anywhere; }
+.backup-code.words { font-size: 19px; letter-spacing: 0; }
+.backup-code-in { font-family: ui-monospace, Consolas, monospace; letter-spacing: 0.05em; }
+.backup-bar { height: 8px; border-radius: 4px; background: var(--bg-0); overflow: hidden; margin: 12px 0 6px; }
+.backup-bar i { display: block; height: 100%; background: var(--brand); border-radius: 4px; transition: width 0.4s; }
+.backup-bar.busy i { width: 30%; animation: backup-busy 1.4s ease-in-out infinite alternate; }
+@keyframes backup-busy { from { margin-left: 0; } to { margin-left: 70%; } }
+@media (prefers-reduced-motion: reduce) { .backup-bar.busy i { animation: none; width: 100%; opacity: 0.5; } }
+.backup-two { display: flex; gap: 10px; }
+.backup-two > label { min-width: 0; flex: 1; }
+.backup-points { padding-left: 18px; line-height: 1.5; font-size: 14.5px; }
+.backup-points li { margin-bottom: 6px; }
+.modal.backup-place { width: 540px; }
+.backup-steps { margin: 14px 0 4px; font-size: 14.5px; }
+.backup-steps > div { display: flex; gap: 11px; padding: 7px 0; color: var(--faint); }
+.backup-steps > div > span:first-child { width: 18px; text-align: center; font-weight: 800; }
+.backup-steps .done, .backup-steps .now { color: var(--text); }
+.backup-steps .done > span:first-child { color: var(--green); }
+.backup-steps .now > span:first-child { color: var(--brand); }
+.backup-ports { width: 100%; border-collapse: collapse; font-size: 14px; margin: 8px 0; }
+.backup-ports td { padding: 8px 6px; border-bottom: 1px solid var(--bg-3); }
+.backup-ports td:last-child { text-align: right; font-weight: 600; color: var(--text-strong); overflow-wrap: anywhere; }
+.login-card .backup-stat .small, .login-card .backup-warn .small, .login-card .moved-back .small { text-align: left; margin-top: 0; }
+.login-card { max-height: 94vh; overflow-y: auto; }
+.moved-back { border-top: 1px solid var(--bg-3); margin-top: 22px; padding-top: 14px; }
+.moved-back .btn { margin-top: 10px; }
+.moved-card .btn.wide { width: 100%; margin-top: 10px; }
+@media (max-width: 700px) {
+  .backups .perm-row { flex-wrap: wrap; gap: 8px 12px; }
+  .backup-stat { flex-wrap: wrap; }
+  .backup-stat .btn.primary { width: 100%; }
+  .backups .member-trow { flex-wrap: nowrap; align-items: flex-start; }
+  .backups .member-trow .backup-dot { margin-top: 7px; }
+  .backup-two { flex-direction: column; gap: 0; }
+  .backup-code { font-size: 20px; }
+}

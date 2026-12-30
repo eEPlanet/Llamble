@@ -45,9 +45,9 @@ pub struct Kind {
 }
 
 pub const KINDS: [Kind; 4] = [
-    Kind { id: "backups", title: "Look after backups", done: "Done when they download a copy", area: "backups", instance: true, guild: false, on: false },
     Kind { id: "reports", title: "Go through the reports", done: "Done when no report is left waiting", area: "reports", instance: true, guild: true, on: true },
     Kind { id: "joins", title: "Answer people asking to join", done: "Done when nobody is left waiting", area: "people", instance: false, guild: true, on: true },
+    Kind { id: "backups", title: "Look after backups", done: "Done when they download a copy", area: "backups", instance: true, guild: false, on: true },
     Kind { id: "custom", title: "Something else", done: "You write it, they mark it done", area: "duties", instance: true, guild: true, on: true },
 ];
 
@@ -285,7 +285,6 @@ pub async fn holders(state: &Shared, kind: &str, gid: Option<&str>) -> Vec<Strin
 
 /// This person just did the thing a ready-made duty is about: tick it off if it's theirs.
 /// Add the staff log line for what they did first; the duty then shows on that line.
-#[allow(dead_code)] // for the backups page, which switches its kind on
 pub async fn finished(state: &Shared, kind: &str, gid: Option<&str>, uid: &str) {
     let ds: Vec<Duty> = sqlx::query_as::<_, Duty>(&format!("SELECT {COLS} FROM duties WHERE ended_at IS NULL AND kind = ? AND guild_id IS ?")).bind(kind).bind(gid).fetch_all(&state.db).await.unwrap_or_default();
     for d in ds {
@@ -517,6 +516,7 @@ async fn check(state: &Shared, auth: &AuthUser, gid: Option<&str>, r: &Give) -> 
         return Err(AppError::bad("That time zone isn't one I know"));
     }
     let opens = r.opens.clone().filter(|o| o.as_object().map(|m| m.len() <= 20 && m.values().all(|v| v.is_boolean())).unwrap_or(false)).unwrap_or_else(|| json!({}));
+    let opens = if r.kind == "backups" { crate::backup::duty::switches(&opens) } else { opens };
     Ok(Duty {
         id: new_id(),
         guild_id: gid.map(str::to_string),
@@ -542,7 +542,8 @@ async fn data(state: &Shared, d: &Duty) -> Value {
         Some(g) => guild_brief(state, g).await,
         None => Value::Null,
     };
-    json!({ "duty": d.kind, "duty_id": d.id, "title": d.title, "guild": guild, "who": who(state, &d.who).await, "from": who(state, &d.from_id).await, "every": d.every, "on_day": d.on_day, "on_month": d.on_month, "time": d.time })
+    let v = json!({ "duty": d.kind, "duty_id": d.id, "title": d.title, "guild": guild, "who": who(state, &d.who).await, "from": who(state, &d.from_id).await, "every": d.every, "on_day": d.on_day, "on_month": d.on_month, "time": d.time });
+    if d.kind == "backups" { with(v, crate::backup::duty::newest(state).await) } else { v }
 }
 
 fn with(mut v: Value, more: Value) -> Value {

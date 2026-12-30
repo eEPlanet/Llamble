@@ -38,7 +38,7 @@ pub fn https_port() -> u16 {
 /// The number https_port() is published under on the machine, when an install gives it another one
 /// (LLAMBLE_HTTPS_HOST_PORT, e.g. TrueNAS's app catalog or Llamble Play beside your own Llamble).
 /// Only shown to the admin: it's the port their router has to forward to.
-fn https_host_port() -> u16 {
+pub fn https_host_port() -> u16 {
     env_port("LLAMBLE_HTTPS_HOST_PORT").unwrap_or_else(https_port)
 }
 

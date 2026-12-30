@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, normalizeServer, session, setSession } from "../api";
 import { Setup } from "./Setup";
+import { Moved } from "./Backups";
 import { useStore } from "../store";
 import { openModal } from "../ui";
 import { ForgotPassword } from "./Recovery";
@@ -24,6 +25,7 @@ export function Login({ onDone, onBack, backLabel = "Back" }: { onDone: (token: 
   const [preview, setPreview] = useState<any>(null);
   const [needsSetup, setNeedsSetup] = useState<string | null>(null);
   const [inSetup, setInSetup] = useState(false);
+  const [moved, setMoved] = useState<{ server: string; to: string[] } | null>(null);
   // Llamble Play: sign-up for adults, with no invite once sign-ups are open
   const play = usePlay();
   // everyone uses their Llamble account; a name and password there is for staff (and early testers)
@@ -45,6 +47,7 @@ export function Login({ onDone, onBack, backLabel = "Back" }: { onDone: (token: 
       api("/api/info", { server: srv, token: null })
         .then((i) => {
           usePlay.setState({ on: !!i.play, open: !!i.play_signups_open, loaded: true });
+          setMoved(i.moved ? { server: srv, to: i.moved.to || [] } : null);
           if (i.setup_required) {
             setNeedsSetup(srv);
             if (srv === session.server || location.origin === srv) setInSetup(true);
@@ -138,8 +141,9 @@ export function Login({ onDone, onBack, backLabel = "Back" }: { onDone: (token: 
       </div>
     );
   }
+  if (moved) return <Moved server={moved.server} to={moved.to} go={(u) => (location.origin === moved.server ? (location.href = u) : setServer(u))} />;
   if (inSetup && needsSetup) {
-    return <Setup server={needsSetup} onDone={onDone} onCancel={() => setInSetup(false)} />;
+    return <Setup server={needsSetup} onDone={onDone} onCancel={() => setInSetup(false)} onRestored={() => (setNeedsSetup(null), setInSetup(false))} />;
   }
 
   return (

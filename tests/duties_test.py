@@ -46,7 +46,7 @@ no(a.post(t["sue"], D, {**base("mo"), "title": "  "}), 400)
 no(a.post(t["sue"], D, {**base("mo"), "cover": i["mo"]}), 400)
 no(a.post(t["sue"], D, {**base("mo"), "cover": i["ada"]}), 403)
 no(a.post(t["mom"], D, {**base("mo"), "kind": "backups"}), 400)       # not a server's
-no(a.post(t["mom"], "/api/admin/duties", {**base("mo"), "kind": "backups"}), 400)  # not switched on yet
+no(a.post(t["jo"], "/api/admin/duties", {**base("mo"), "kind": "backups"}), 403)   # only the Master Admin gives that one
 no(a.post(t["mo"], "/api/admin/duties", base("cy")), 403)
 no(a.post(t["jo"], "/api/admin/duties", base("mom")), 403)
 no(a.post(t["ada"], D, {**base("mo"), "kind": "reports"}), 403)       # only who handles reports gives that

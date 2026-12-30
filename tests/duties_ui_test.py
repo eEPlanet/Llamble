@@ -57,7 +57,7 @@ with sync_playwright() as p:
     # ---- the instance: give duties
     mine(mom, "Staff duties"); expect(mom.locator(".staff-empty")).to_contain_text("No duties yet")
     mom.click("text=+ Give a duty"); w = mom.locator(".duty-modal")
-    expect(w.locator(".rs-tile b")).to_have_text(["Go through the reports", "Something else"])
+    expect(w.locator(".rs-tile b")).to_have_text(["Go through the reports", "Look after backups", "Something else"])
     expect(w.locator("button:has-text('Give this duty')")).to_be_disabled()
     w.locator("[aria-label='Who']").select_option(label="Jo, Admin"); shot(mom, "2-give-a-duty", ".duty-modal"); check(fits(mom, ".duty-modal"))
     w.locator("button:has-text('Give this duty')").click(); expect(w).to_have_count(0)

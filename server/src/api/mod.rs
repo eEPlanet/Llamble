@@ -43,7 +43,7 @@ fn setup_window() -> std::time::Duration {
 }
 
 /// Seconds left before setup closes (0 once it has).
-fn setup_left_s() -> u64 {
+pub fn setup_left_s() -> u64 {
     setup_window().saturating_sub(STARTED.elapsed()).as_secs()
 }
 
@@ -58,6 +58,7 @@ pub fn router(state: Shared) -> Router<Shared> {
         // shared invite links open the web app's sign-up page
         .route("/invite/{code}", get(invite_redirect))
         .route("/api/setup", post(setup))
+        .merge(crate::backup::api::routes())
         .route("/api/admin/ai", get(crate::ai::get_status).post(crate::ai::set_model).delete(crate::ai::disable))
         .route("/api/admin/ai/quants", get(crate::ai::get_quants))
         .route("/api/admin/ai/models", get(crate::ai::list_models).delete(crate::ai::delete_model))
@@ -375,7 +376,7 @@ pub fn router(state: Shared) -> Router<Shared> {
         .route("/api/guilds/{gid}/bot", get(crate::bot::get_settings).patch(crate::bot::update_settings))
 }
 
-async fn setup_required(state: &Shared) -> bool {
+pub async fn setup_required(state: &Shared) -> bool {
     sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM users WHERE is_bot = 0")
         .fetch_one(&state.db)
         .await
@@ -399,6 +400,9 @@ async fn setup(State(state): State<Shared>, Json(req): Json<SetupReq>) -> ApiRes
     let _g = LOCK.lock().await;
     if !setup_required(&state).await {
         return Err(AppError::conflict("setup is already complete — sign in instead"));
+    }
+    if crate::backup::transfer::setting_up() {
+        return Err(AppError::conflict("This instance is being restored from a backup or moved here right now."));
     }
     if setup_left_s() == 0 {
         return Err(AppError::forbidden_msg(format!("Setup closed for safety. Restart your Llamble server, then finish setup within {} minutes.", setup_window().as_secs() / 60)));
@@ -452,6 +456,8 @@ async fn info(State(state): State<Shared>) -> Json<Value> {
         "setup_required": setup_required(&state).await,
         // seconds before setup closes (it reopens when the server restarts)
         "setup_left_s": setup_left_s(),
+        // the Master Admin is moving it to another machine: closed for a moment
+        "moving": crate::backup::transfer::paused(),
         "name": "Llamble",
         "version": env!("CARGO_PKG_VERSION"),
         "voice_enabled": crate::voice_server::enabled(&state),

@@ -96,10 +96,11 @@ export function openDuty(d: { kind: string; guild?: { id: string } | null }) {
   closeModal();
   if (d.kind === "reports") openModal({ kind: "userSettings", tab: "reports" });
   else if (d.kind === "joins" && d.guild) openModal({ kind: "serverSettings", guildId: d.guild.id, tab: "requests" });
+  else if (d.kind === "backups") openModal({ kind: "userSettings", tab: "backups" });
   else openModal({ kind: "userSettings", tab: "duties" });
 }
 /** What the button that goes there says. */
-export const OPEN_WORDS: Record<string, string> = { reports: "Open the reports", joins: "Open the requests" };
+export const OPEN_WORDS: Record<string, string> = { reports: "Open the reports", joins: "Open the requests", backups: "Open Backups" };
 
 // ------------------------------------------------------------------ words
 

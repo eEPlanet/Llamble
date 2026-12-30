@@ -45,6 +45,9 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 chrono-tz = "0.10.4"
 rrule = "0.14.0"
+age = { version = "0.13", default-features = false }
+tar = { version = "0.4", default-features = false }
+libsqlite3-sys = "0.30"
 
 # the Windows server locks game and app servers into an AppContainer (sandbox_win.rs)
 [target.'cfg(windows)'.dependencies]

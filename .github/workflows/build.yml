@@ -340,6 +340,11 @@ jobs:
           gh release download $tag --repo ggml-org/llama.cpp --pattern $llama --dir $d
           Rename-Item "$d\$llama" "llama-win-x64.zip"
           gh release download latest --repo BtbN/FFmpeg-Builds --pattern "ffmpeg-master-latest-win64-lgpl-shared.zip" --dir $d
+          # restic and rclone (backups): the same pinned versions as in the Dockerfile
+          gh release download v0.20.0 --repo restic/restic --pattern "restic_0.20.0_windows_amd64.zip" --dir $d
+          gh release download v1.76.1 --repo rclone/rclone --pattern "rclone-v1.76.1-windows-amd64.zip" --dir $d
+          $sums = @{ "restic_0.20.0_windows_amd64.zip" = "bba9061c3dce081701ab353ec8cb73a78be73b71a538aad560f2d1067602b7fe"; "rclone-v1.76.1-windows-amd64.zip" = "dd427474e0cdb8bf1461c742340c893f153ec7bede92e5c1c80659248ec1dfa8" }
+          foreach ($f in $sums.Keys) { if ((Get-FileHash "$d\$f" -Algorithm SHA256).Hash -ne $sums[$f]) { throw "$f isn't the file we checked" } }
           Get-ChildItem $d
       - name: Put it together
         shell: pwsh
@@ -355,6 +360,10 @@ jobs:
           # the exe may sit in a subfolder: take the folder that has llama-server.exe
           $srv = (Get-ChildItem "$env:RUNNER_TEMP\ll" -Recurse -Filter llama-server.exe)[0]
           Copy-Item "$($srv.DirectoryName)\*" $s\llama\ -Recurse
+          # next to the server, which looks for them there
+          Expand-Archive $d\restic_0.20.0_windows_amd64.zip "$env:RUNNER_TEMP\bk"; Expand-Archive $d\rclone-v1.76.1-windows-amd64.zip "$env:RUNNER_TEMP\bk"
+          Copy-Item (Get-ChildItem "$env:RUNNER_TEMP\bk" -Recurse -Filter "restic*.exe")[0] $s\bin\restic.exe
+          Copy-Item (Get-ChildItem "$env:RUNNER_TEMP\bk" -Recurse -Filter rclone.exe)[0] $s\bin\
           Expand-Archive (Get-ChildItem $d\ffmpeg-*.zip)[0] "$env:RUNNER_TEMP\ff"
           Copy-Item "$env:RUNNER_TEMP\ff\*\bin\*" $s\ffmpeg\
           "0.2.${{ github.run_number }}" | Set-Content -NoNewline $s\version.txt
@@ -365,6 +374,7 @@ jobs:
         run: |
           $s = "$env:RUNNER_TEMP\stage"
           & $s\livekit\livekit-server.exe --version
+          & $s\bin\restic.exe version; & $s\bin\rclone.exe version
           & $s\llama\llama-server.exe --version
           & $s\ffmpeg\ffmpeg.exe -hide_banner -version | Select-Object -First 1
           $env:LLAMBLE_DATA = "$env:RUNNER_TEMP\data"; $env:LLAMBLE_BIND = "0.0.0.0:8090"; $env:LLAMBLE_WEB_DIR = "$s\web"

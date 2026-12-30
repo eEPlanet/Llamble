@@ -3,12 +3,20 @@ import { openModal } from "../ui";
 import { api, setSession } from "../api";
 import { useStore } from "../store";
 import { ModelPicker } from "./ModelPicker";
+import { RestoreSetup, SetupLeft, SetupStart, type StartChoice } from "./RestoreSetup";
 
 /** First-run wizard: shown when the server has no accounts yet. */
 // shown once the admin finishes setup
 let recoveryCode = "";
 
-export function Setup({ server, onDone, onCancel }: { server: string; onDone: (token: string) => void; onCancel?: () => void }) {
+export function Setup({ server, onDone, onCancel, onRestored }: { server: string; onDone: (token: string) => void; onCancel?: () => void; onRestored: () => void }) {
+  // a page that was reloaded in the middle of a move or restore goes back to it
+  const [how, setHow] = useState<StartChoice | null>(() => (sessionStorage.getItem("llamble.setupHow") as StartChoice) || null);
+  const pick = (c: StartChoice | null) => {
+    if (c && c !== "new") sessionStorage.setItem("llamble.setupHow", c);
+    else sessionStorage.removeItem("llamble.setupHow");
+    setHow(c);
+  };
   const [step, setStep] = useState<1 | 2>(1);
   const [username, setUsername] = useState("");
   const [display, setDisplay] = useState("");
@@ -66,6 +74,13 @@ export function Setup({ server, onDone, onCancel }: { server: string; onDone: (t
     if (recoveryCode) setTimeout(() => openModal({ kind: "recoveryCode", code: recoveryCode }), 800);
   };
 
+  if (how !== "new")
+    return (
+      <div className="login-bg">
+        <div className="titlebar-drag" />
+        {how ? <RestoreSetup server={server} how={how} onBack={() => pick(null)} onReady={() => (pick(null), onRestored())} /> : <SetupStart left={left} onPick={pick} onCancel={onCancel} />}
+      </div>
+    );
   return (
     <div className="login-bg">
       <div className="titlebar-drag" />
@@ -76,20 +91,12 @@ export function Setup({ server, onDone, onCancel }: { server: string; onDone: (t
             <span>2. AI model</span>
           </div>
           <img className="login-logo" src="./logo-banner.jpg" alt="Llamble" />
-          <h1>Set up your Llamble server</h1>
+          <h1>Set up your Llamble instance</h1>
           <p className="muted">
-            This server has no accounts yet. The account you create here is the <b>owner/admin</b>.
+            This instance has no accounts yet. The account you create here is the <b>owner/admin</b>.
           </p>
           <div className="muted small center">{server}</div>
-          {left === 0 ? (
-            <div className="form-error">
-              Setup closed for safety. Restart your Llamble server (the Restart button where you installed it), then come back and finish setup within 10 minutes.
-            </div>
-          ) : left !== null && left < 600 ? (
-            <div className="muted small center">
-              For safety, setup closes in {Math.floor(left / 60)}:{String(left % 60).padStart(2, "0")}. Restarting the server opens it again.
-            </div>
-          ) : null}
+          <SetupLeft left={left} />
           <label>
             Username
             <input value={username} onChange={(e) => setUsername(e.target.value)} autoFocus autoComplete="username" />
@@ -114,13 +121,11 @@ export function Setup({ server, onDone, onCancel }: { server: string; onDone: (t
           <button className="btn primary wide" disabled={busy || !username || password.length < 8}>
             {busy ? "Creating…" : "Create admin account"}
           </button>
-          {onCancel && (
-            <p className="small center">
-              <a href="#" onClick={(e) => (e.preventDefault(), onCancel())}>
-                Back
-              </a>
-            </p>
-          )}
+          <p className="small center">
+            <a href="#" onClick={(e) => (e.preventDefault(), pick(null))}>
+              Back
+            </a>
+          </p>
         </form>
       ) : (
         <div className="login-card wide-card">

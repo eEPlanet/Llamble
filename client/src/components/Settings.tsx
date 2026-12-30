@@ -3,6 +3,7 @@ import { FeaturesPage } from "./Features";
 import { canGiveDuties, hasStaffLog, useDuties } from "../duties";
 import { MyDuties, StaffDuties } from "./StaffDuties";
 import { StaffLog, type LogFilter } from "./StaffLog";
+import { Backups } from "./Backups";
 import { RestrictButtons, restrictedLine, useRestrictOptions } from "./Restricted";
 import { listenHome } from "../playlink";
 import { AppDevices, AppsAdmin, MyAppData } from "./Apps";
@@ -693,6 +694,7 @@ export function UserSettings({ tab: initial, log }: { tab?: string; log?: LogFil
         { id: "features", label: "Features", hidden: me.instance_role !== "master" },
         { id: "staffduties", label: "Staff duties", hidden: !me.is_admin },
         { id: "stafflog", label: "Staff log", hidden: !me.is_admin },
+        { id: "backups", label: "Backups", hidden: me.instance_role !== "master" && !duties.some((d) => d.kind === "backups") },
         { id: "aimodel", label: "AI Model", hidden: me.instance_role !== "master" },
         { id: "gamesadmin", label: "Games on this Llamble", hidden: !me.is_admin && !gamesManager },
         { id: "appsadmin", label: "Apps on this Llamble", hidden: !me.is_admin && !gamesManager },
@@ -736,6 +738,7 @@ export function UserSettings({ tab: initial, log }: { tab?: string; log?: LogFil
       {tab === "remote" && <RemoteAccess />}
       {tab === "server" && <ServerConfig />}
       {tab === "features" && <FeaturesPage />}
+      {tab === "backups" && <Backups />}
       {tab === "aimodel" && (
         <div>
           <h2>AI Model (on this server)</h2>

@@ -1,6 +1,7 @@
 mod ai;
 mod api;
 mod apps;
+mod backup;
 mod bot;
 mod bugs;
 mod checkin;
@@ -45,8 +46,50 @@ use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+    let r = rt.block_on(run());
+    rt.shutdown_timeout(Duration::from_secs(10));
+    r?;
+    if *backup::restore::RESTART.borrow() {
+        start_again()?;
+    }
+    Ok(())
+}
+
+/// After a restore or a move: begin again from the top, as the same process (a container stops
+/// when its first process does). On Windows the tray app starts the server again.
+fn start_again() -> anyhow::Result<()> {
+    tracing::info!("starting again");
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        kill_children();
+        return Err(std::process::Command::new(std::env::current_exe()?).args(std::env::args_os().skip(1)).exec().into());
+    }
+    #[cfg(not(unix))]
+    Ok(())
+}
+
+/// Voice and model servers we started would outlive the restart and keep their ports.
+#[cfg(unix)]
+fn kill_children() {
+    let me = std::process::id().to_string();
+    for e in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<i32>().ok()) else { continue };
+        let stat = std::fs::read_to_string(e.path().join("stat")).unwrap_or_default();
+        // "pid (name) state ppid …": the name can hold anything, so read from its end
+        if stat.rsplit(')').next().and_then(|r| r.split_whitespace().nth(1)) == Some(&me) {
+            // SAFETY: signals and reaps our own direct children.
+            unsafe {
+                libc::kill(pid, libc::SIGKILL);
+                libc::waitpid(pid, std::ptr::null_mut(), 0);
+            }
+        }
+    }
+}
+
+async fn run() -> anyhow::Result<()> {
     // first, before anything writes to stdout. Windows: start a game or app server in its app container (sandbox_win.rs)
     #[cfg(windows)]
     if std::env::args().nth(1).as_deref() == Some("sandbox-run") {
@@ -71,12 +114,20 @@ async fn main() -> anyhow::Result<()> {
     for d in [cfg.data_dir.clone(), cfg.files_dir(), cfg.thumbs_dir(), cfg.proxy_dir()] {
         std::fs::create_dir_all(&d)?;
     }
+    let resetting = std::env::args().nth(1).as_deref() == Some("reset-password");
+    if !resetting {
+        // a backup being restored takes its place now, before anything opens the database
+        backup::restore::at_start(&cfg.data_dir)?;
+    }
     let pool = db::connect(&cfg.data_dir).await?;
+    if let Some(v) = backup::transfer::moved(&cfg.data_dir).filter(|_| !resetting) {
+        return run_moved(cfg, pool, v).await;
+    }
 
     // recovery from the container's shell (TrueNAS: Apps → llamble → Shell):
     //   llamble-server reset-password            lists accounts
     //   llamble-server reset-password <username> sets a temporary password
-    if std::env::args().nth(1).as_deref() == Some("reset-password") {
+    if resetting {
         return reset_password_cli(&pool, std::env::args().nth(2)).await;
     }
 
@@ -163,15 +214,9 @@ async fn main() -> anyhow::Result<()> {
     api::alarms::start(state.clone());
     api::schedule::start(state.clone());
     duties::start(state.clone());
+    backup::start(state.clone());
 
-    let mut app = api::router(state.clone());
-    if let Ok(web) = std::env::var("LLAMBLE_WEB_DIR") {
-        let index = std::path::Path::new(&web).join("index.html");
-        if index.exists() {
-            tracing::info!("serving web client from {web}");
-            app = app.fallback_service(ServeDir::new(&web).fallback(ServeFile::new(index)));
-        }
-    }
+    let app = with_web(api::router(state.clone()));
     let app = app
         .layer(CorsLayer::new().allow_origin(Any).allow_methods(Any).allow_headers(Any))
         .layer(TraceLayer::new_for_http())
@@ -181,7 +226,9 @@ async fn main() -> anyhow::Result<()> {
         // the staff log: a line for each settings page that's saved
         .layer(axum::middleware::from_fn_with_state(state.clone(), stafflog::watch))
         // Llamble Play: games and voice only for players (both listeners)
-        .layer(axum::middleware::from_fn_with_state(state.clone(), play::guard));
+        .layer(axum::middleware::from_fn_with_state(state.clone(), play::guard))
+        // closed for a moment while the instance moves to another machine
+        .layer(axum::middleware::from_fn(backup::transfer::guard));
     remote::init(state.clone(), app.clone());
     voice_server::refresh(state.clone());
     api::voice::watch_calls(state.clone());
@@ -196,19 +243,62 @@ async fn main() -> anyhow::Result<()> {
     // the plain-HTTP listener: HTTPS (remote.rs) serves the same app without this guard
     let app = app.layer(axum::middleware::from_fn_with_state(state.clone(), settings::plain_http_guard));
     let listener = tokio::net::TcpListener::bind(&cfg.bind).await?;
-    axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).with_graceful_shutdown(shutdown()).await?;
+    // it answers: if this start was a restore, it worked
+    backup::restore::healthy(&cfg.data_dir);
+    serve(listener, app, shutdown()).await?;
+    // everything written is in the database file itself before a restart
+    state.db.close().await;
     Ok(())
 }
 
-async fn shutdown() {
+/// Serve until asked to stop. For a restart, someone's long download doesn't hold it up.
+async fn serve(listener: tokio::net::TcpListener, app: axum::Router, stop: impl std::future::Future<Output = ()> + Send + 'static) -> anyhow::Result<()> {
+    let s = axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).with_graceful_shutdown(stop);
+    tokio::select! {
+        r = s => r?,
+        _ = async {
+            backup::restore::wait_restart().await;
+            tokio::time::sleep(Duration::from_secs(20)).await;
+        } => {}
+    }
+    Ok(())
+}
+
+fn with_web<S: Clone + Send + Sync + 'static>(app: axum::Router<S>) -> axum::Router<S> {
+    if let Ok(web) = std::env::var("LLAMBLE_WEB_DIR") {
+        let index = std::path::Path::new(&web).join("index.html");
+        if index.exists() {
+            tracing::info!("serving web client from {web}");
+            return app.fallback_service(ServeDir::new(&web).fallback(ServeFile::new(index)));
+        }
+    }
+    app
+}
+
+/// This instance has moved: only the page that says where to, until the Master Admin opens it again.
+async fn run_moved(cfg: config::Config, pool: sqlx::SqlitePool, v: serde_json::Value) -> anyhow::Result<()> {
+    tracing::warn!("this instance has moved to {}. Only the page saying so is served here.", v["to"]);
+    let app = with_web(backup::transfer::moved_router(cfg.data_dir.clone(), pool.clone(), v)).layer(CorsLayer::new().allow_origin(Any).allow_methods(Any).allow_headers(Any));
+    serve(tokio::net::TcpListener::bind(&cfg.bind).await?, app, stop_asked()).await?;
+    pool.close().await;
+    Ok(())
+}
+
+/// Ctrl+C, the container stopping, or a restart of our own.
+async fn stop_asked() {
     let ctrl_c = tokio::signal::ctrl_c();
+    let again = backup::restore::wait_restart();
     #[cfg(unix)]
     {
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).unwrap();
-        tokio::select! { _ = ctrl_c => {}, _ = term.recv() => {} }
+        tokio::select! { _ = ctrl_c => {}, _ = term.recv() => {}, _ = again => {} }
     }
     #[cfg(not(unix))]
-    let _ = ctrl_c.await;
+    tokio::select! { _ = ctrl_c => {}, _ = again => {} }
+}
+
+async fn shutdown() {
+    stop_asked().await;
     // close every app connection politely, spread out (see gateway::SHUTDOWN), then stop
     tracing::info!("stopping: closing app connections");
     let _ = gateway::SHUTDOWN.send(true);

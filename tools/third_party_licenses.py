@@ -21,6 +21,8 @@ LiveKit server .............. Apache-2.0   https://github.com/livekit/livekit
 llama.cpp (llama-server) .... MIT          https://github.com/ggml-org/llama.cpp
 stable-diffusion.cpp ........ MIT          https://github.com/leejet/stable-diffusion.cpp
 sherpa-onnx ................. Apache-2.0   https://github.com/k2-fsa/sherpa-onnx
+restic ...................... BSD-2-Clause https://github.com/restic/restic
+rclone ...................... MIT          https://github.com/rclone/rclone
 FFmpeg ...................... LGPL-2.1+ / GPL-2.0+ (Ubuntu package, unmodified; source:
                               https://launchpad.net/ubuntu/+source/ffmpeg)
 Ubuntu base image packages .. various      https://ubuntu.com/legal/open-source-licenses

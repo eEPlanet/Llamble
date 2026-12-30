@@ -94,7 +94,7 @@ pub fn allowed(method: &axum::http::Method, path: &str) -> bool {
         return true;
     }
     let get = method == Method::GET || method == Method::HEAD;
-    const OPEN: [&str; 19] = [
+    const OPEN: [&str; 21] = [
         "/api/health",
         "/api/info",
         "/api/instance",
@@ -116,6 +116,9 @@ pub fn allowed(method: &axum::http::Method, path: &str) -> bool {
         "/api/play/",
         // Help: contact support, report a bug (its /server list checks for admins)
         "/api/support",
+        // moving the instance and downloading a backup (each checks its own code or link)
+        "/api/move/",
+        "/api/backups/",
         "/api/bugs",
     ];
     if OPEN.iter().any(|p| path == p.trim_end_matches('/') || path.starts_with(p)) {

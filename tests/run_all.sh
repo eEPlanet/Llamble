@@ -95,4 +95,11 @@ NEWS_KEY=$(python3 -c "import base64;from cryptography.hazmat.primitives.asymmet
 run news LLAMBLE_NEWS_TEST_KEY=$NEWS_KEY -- news_test.py http://127.0.0.1:8099
 run news_store LLAMBLE_NEWS_TEST=1 LLAMBLE_VERSION=0.2.88 LLAMBLE_NEWS_FIRST_SECS=600 -- news_test.py http://127.0.0.1:8099 store
 run login_guard LLAMBLE_BIND=0.0.0.0:8099 -- login_guard_test.py http://${LAN_IP:-127.0.0.1}:8099
+# Backups start servers of their own, so the five parts run side by side (needs restic and rclone:
+# LLAMBLE_RESTIC and LLAMBLE_RCLONE, or on the PATH)
+pkill -f llamble-server 2>/dev/null
+if [ -x "$(command -v "${LLAMBLE_RESTIC:-restic}")" ] && [ -x "$(command -v "${LLAMBLE_RCLONE:-rclone}")" ]; then
+  B=$(mktemp -d); for p in local places setup move duty; do (LLAMBLE_BIN="$BIN" timeout 240 python3 backup_test.py $p >"$B/$p" 2>&1; echo $? >"$B/$p.rc") & J[${#J[@]}]=$!; done; wait "${J[@]}"
+  for p in local places setup move duty; do if [ "$(cat "$B/$p.rc")" = 0 ]; then echo "PASS backup_$p"; else echo "FAIL backup_$p (see $B/$p)"; tail -5 "$B/$p"; FAIL=1; fi; done
+else echo "SKIP backups (set LLAMBLE_RESTIC and LLAMBLE_RCLONE)"; fi
 exit $FAIL

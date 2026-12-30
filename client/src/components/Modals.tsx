@@ -23,6 +23,7 @@ import { useBlocked, REASONS } from "../safety";
 import { SafetyLinks } from "./Safety";
 import { BugReportModal } from "./BugReport";
 import { SupportModal } from "./Help";
+import { BackupModal } from "./Backups";
 import { InviteKind, RestrictedInvite, RestrictModal } from "./Restricted";
 
 export function Modals() {
@@ -107,6 +108,8 @@ function ModalBody({ m }: { m: ModalSpec }) {
       return <ReportModal userId={m.userId} messageId={m.messageId} />;
     case "support":
       return <SupportModal ticket={m.ticket} />;
+    case "backup":
+      return <BackupModal v={m.v} />;
     case "bugReport":
       return <BugReportModal kind={m.report} />;
   }

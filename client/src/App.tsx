@@ -19,6 +19,7 @@ import { atPlay, homeLlamble, isApp, keepPlaySession, leavePlay, playSignedOut }
 import { FirstRun } from "./components/PlayStart";
 import { currentChannelId, homeOf, memberName, mentionsMe, onEvent, selectChannel, totalUnreadBadge, useStore } from "./store";
 import { openModal } from "./ui";
+import { Moved } from "./components/Backups";
 import { toggleDeafen, toggleMute } from "./voice";
 import { gamePanelAction, llambleKey } from "./gamehub";
 import { sounds } from "./sounds";
@@ -59,6 +60,19 @@ export default function App() {
   // Llamble Play: players get the Play app, staff the normal one
   const playOn = usePlay((p) => p.on);
   const me = useStore((s) => s.me);
+  const [moved, setMoved] = useState<string[] | null>(null);
+  useEffect(() => {
+    const f = (e: Event) => (disconnectGateway(), setMoved((e as CustomEvent).detail || []));
+    window.addEventListener("llamble:moved", f);
+    return () => window.removeEventListener("llamble:moved", f);
+  }, []);
+  // after a restore the whole page loads again: back to where they were
+  useEffect(() => {
+    const tab = me && sessionStorage.getItem("llamble.settings");
+    if (!tab) return;
+    sessionStorage.removeItem("llamble.settings");
+    openModal({ kind: "userSettings", tab });
+  }, [!!me]);
 
   // already signed in: offer to join right away
   useEffect(() => {
@@ -181,6 +195,18 @@ export default function App() {
   );
 
   if (emailReset && !resetDone) return <EmailResetLanding server={location.origin} id={emailReset.id} secret={emailReset.secret} onDone={(t) => (setResetDone(true), setToken(t))} />;
+  if (moved && token)
+    return (
+      <Moved
+        server={session.server}
+        to={moved}
+        go={(u) => {
+          // everyone's sign-in moved along; a browser has to open the new address itself
+          if (location.origin === session.server) location.href = u;
+          else (setSession(u, token), location.reload());
+        }}
+      />
+    );
   if (!token || !session.server) {
     if (atPlay()) return <Login onDone={(t) => setToken(t)} onBack={() => leavePlay()} backLabel={homeLlamble() ? "Back to your Llamble" : "Back"} />;
     if (isApp() && first && !localStorage.getItem("llamble.server")) return <FirstRun onJoin={() => setFirst(false)} />;

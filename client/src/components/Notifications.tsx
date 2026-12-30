@@ -5,7 +5,8 @@ import { daysFrom, everyWords, OPEN_WORDS, openDuty, sinceDay, waitingWords } fr
 // shows in chats.
 import { goToForumPost } from "../forumnav";
 import { useEffect, useState } from "react";
-import { api } from "../api";
+import { api, formatBytes } from "../api";
+import { downloadBackup, low, when } from "./Backups";
 import { clearNotice, markRead, openCardChat, useNotices, type Notice } from "../notifications";
 import { openFriend, openHome, selectChannel, useStore } from "../store";
 import { openModal, toast, useUI } from "../ui";
@@ -106,6 +107,11 @@ function describe(n: Notice): { text: string; who?: any; guild?: any; open?: () 
     case "duty_given":
       return { text: `${d.from?.id === me ? "You gave yourself" : `${nameOf(d.from)} gave you`} a duty${inGuild}: “${d.title}”, ${everyWords(d)}`, who: d.from, open: myDuties };
     case "duty_due":
+      if (d.duty === "backups")
+        return {
+          text: `${d.late_days ? `${d.late_days} day${d.late_days === 1 ? "" : "s"} late: t` : "T"}ime to download a backup.${d.newest_at ? ` The newest one is from ${low(when(d.newest_at))}, ${formatBytes(d.newest_bytes)}.` : " There isn't one yet, so back up first."}`,
+          open: () => openDuty({ kind: "backups" }),
+        };
       return {
         text: `${d.late_days != null ? (d.late_days ? `${d.late_days} day${d.late_days === 1 ? "" : "s"} late` : "Late") : d.due_at && daysFrom(d.due_at, n.created_at) > 0 ? "Coming up" : "Your duty today"}: “${d.title}”${inGuild}${d.waiting ? ` (${waitingWords(d.duty, d.waiting)})` : ""}`,
         open: myDuties,
@@ -132,6 +138,8 @@ function describe(n: Notice): { text: string; who?: any; guild?: any; open?: () 
         who: d.who,
         open: () => openModal(d.guild ? { kind: "serverSettings", guildId: d.guild.id, tab: "staffduties" } : { kind: "userSettings", tab: "staffduties" }),
       };
+    case "backup_failed":
+      return { text: `Backups to ${d.place} need a look. ${d.why || ""}`.trim(), open: () => openModal({ kind: "userSettings", tab: "backups" }) };
     default:
       return { text: "Something new" };
   }
@@ -221,7 +229,12 @@ function NoticeRow({ n, compact }: { n: Notice; compact?: boolean }) {
               </button>
             </>
           )}
-          {(n.kind === "duty_due" || n.kind === "duty_cover") && OPEN_WORDS[d.duty] && (
+          {(n.kind === "duty_due" || n.kind === "duty_cover") && d.duty === "backups" && d.newest_at && (
+            <button className="btn small primary" disabled={busy} onClick={() => act(() => downloadBackup())}>
+              Download
+            </button>
+          )}
+          {(n.kind === "duty_due" || n.kind === "duty_cover") && OPEN_WORDS[d.duty] && !(d.duty === "backups" && d.newest_at) && (
             <button className="btn small primary" onClick={() => openDuty({ kind: d.duty, guild: d.guild })}>
               {OPEN_WORDS[d.duty]}
             </button>

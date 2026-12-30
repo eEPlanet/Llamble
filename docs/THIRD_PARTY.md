@@ -8,6 +8,9 @@ Full list with every license text: `client/src/legal/third-party-licenses.txt` (
 | canvas-confetti | /confetti, /snow, /hearts chat effects | ISC |
 | fireworks-js | /fireworks chat effect | MIT |
 | LiveKit (server + livekit-client) | voice, video, screen share | Apache-2.0 |
+| restic 0.20.0 | storing backups | BSD-2-Clause |
+| rclone 1.76.1 | carrying backups to shared folders, servers and cloud storage | MIT |
+| BIP 39 English word list | the words in backup passwords | MIT |
 | Built-in soundboard clips (`client/public/sounds`) | soundboard | made for Llamble from scratch by `tools/make_sounds.py`; same license as Llamble |
 | stable-diffusion.cpp | pictures on the NAS and on lent GPUs | MIT |
 | FLUX.2 [klein] 4B / Z-Image Turbo (downloaded when turned on) | picture models | Apache-2.0 |

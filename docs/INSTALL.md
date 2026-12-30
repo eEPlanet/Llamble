@@ -174,7 +174,27 @@ Don't go back to an older version over the same data: newer versions may have ch
 
 ## Backups
 
-Everything is in `/data` inside the container (the volume or folder above): the SQLite database (`llamble.db`, WAL mode), uploads, and models. To back up, stop Llamble (`docker compose stop`), copy the whole folder, and start it again (`docker compose start`). Snapshots of a ZFS dataset or a Proxmox VM backup work too.
+**Settings → Backups** (Master Admin) backs up the whole instance while it runs: accounts, messages, files, settings, apps, games and the instance's own key. AI models and voices are left out, because they download again by themselves.
+
+- Turn on **Back up by itself**, and add at least one place that isn't this machine: a shared folder on a PC or NAS, a server with SFTP, or cloud storage (Backblaze B2, Cloudflare R2, Wasabi, Amazon S3 and others that work the same way).
+- Backups are locked with a **backup password** before they leave the machine. Save it somewhere else: without it nobody can open them.
+- **Download** gives you one locked file to keep. It's a tar inside an [age](https://age-encryption.org) file, so it can also be opened without Llamble: `age -d "Llamble backup.llamble-backup" | tar x`. The places are ordinary [restic](https://restic.net) repositories.
+- **Restore** goes back to a backup. How things were is backed up first, so you can undo it.
+
+On a new install, the first page can **restore from a backup** (a file or a place).
+
+### Move to another machine
+
+1. Install Llamble in the new place, the same version or newer, and open it.
+2. On the old one, open **Settings → Backups → Move this instance**. It shows its address and a move code.
+3. On the new one, choose **Move an instance here** and type those in. The old one keeps working while files are copied, and closes for a moment for the last changes. Everyone stays signed in.
+4. Send your router's ports to the new machine. The new instance lists them.
+
+The old copy then only says where the instance went. Its data stays where it is until you delete it.
+
+### Copying the files yourself
+
+Everything is in `/data` inside the container (the volume or folder above). Stop Llamble (`docker compose stop`), copy the whole folder, and start it again (`docker compose start`). Snapshots of a ZFS dataset or a Proxmox VM backup work too.
 
 ## Something wrong?
 

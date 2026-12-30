@@ -441,6 +441,8 @@ pub async fn plain_http_guard(
     let open = peer.ip().is_loopback()
         || path == "/api/health"
         || path == "/api/https-info"
+        // a move between two instances is locked with its own code
+        || path.starts_with("/api/move/")
         || path.starts_with("/.well-known/")
         || std::env::var("LLAMBLE_ALLOW_HTTP").map(|v| v == "1").unwrap_or(false)
         || !get(&state).await.require_https;
