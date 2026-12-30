@@ -46,6 +46,7 @@ import { reasonLabel, unblock } from "../safety";
 import { Recordings } from "./Library";
 import { ACCENTS, DEFAULT_ACCENT, THEMES, applyAccent, resetAccent, applyTheme, currentAccent, currentTheme, customAccent, customBase, setCustomAccent, setCustomBase, themeFromBase } from "../theme";
 import { androidListener, androidSend, isAndroidApp } from "../android";
+import { SilenceSettings } from "./Silence";
 import { WalkieSettings } from "./Walkie";
 import { HelpTab } from "./Help";
 import { appUpdates, setTestBuilds, useTestBuilds } from "../testbuilds";
@@ -675,6 +676,7 @@ export function UserSettings({ tab: initial, log }: { tab?: string; log?: LogFil
         { id: "voice", label: "Voice & Video" },
         { id: "ai", label: "Lend My GPU", hidden: !window.llambleNative },
         { id: "notifications", label: "Notifications" },
+        { id: "silence", label: "Silence" },
         { id: "voicemail", label: "Voicemail", hidden: !callsHere },
         { id: "walkie", label: "Walkie", hidden: !walkieHere },
         { id: "schedule", label: "Schedule & alarms" },
@@ -717,6 +719,7 @@ export function UserSettings({ tab: initial, log }: { tab?: string; log?: LogFil
       {tab === "ai" && <AiSettings />}
       {tab === "notifications" && <NotifSettings />}
       {tab === "voicemail" && <GreetingSettings />}
+      {tab === "silence" && <SilenceSettings />}
       {tab === "walkie" && <WalkieSettings />}
       {tab === "schedule" && <ScheduleSettings />}
       {tab === "overlay" && <OverlaySettings />}
@@ -1413,7 +1416,7 @@ function NotifSettings() {
       {flag("sounds", "Sounds", "Message, join/leave, and mute sounds")}
       {flag("effects", "Screen effects", "Confetti, fireworks and the like when someone sends /confetti, /fireworks...")}
       {flag("autoEffects", "Effects from words", "\"Happy birthday\" and \"congrats\" set off confetti by themselves")}
-      <p className="muted small">Set your status to Do Not Disturb (click your avatar) to silence everything.</p>
+      <p className="muted small">To silence calls, messages or everything for a while, tap the bell next to your name.</p>
       {isAndroidApp && <PhoneNotifications />}
       {window.llambleNative && (
         <div className="perm-row">

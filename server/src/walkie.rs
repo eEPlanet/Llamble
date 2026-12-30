@@ -8,7 +8,8 @@
 //!  - ring: the phone makes a sound, and nothing plays until they tap
 //!  - save: nothing happens; it waits in Voicemail
 //!  - off:  this person can't be reached by Walkie from here (the sender is told only that)
-//! Everyone starts with Walkie off, and everyone they haven't picked starts blocked.
+//! Everyone starts with Walkie on, and it only rings until they pick who plays out loud.
+//! When it keeps quiet, and who gets through then, is the bell's business (silence.rs).
 //!
 //! What a server can't know (silent switch, headphones, a phone call) is checked by the phone,
 //! which says back what it did. A phone that was away gets what it missed when it's back.
@@ -17,7 +18,6 @@ use crate::models::{load_channel, load_message, Channel};
 use crate::state::{AuthUser, Shared};
 use axum::extract::{Path, State};
 use axum::Json;
-use chrono::{Datelike, TimeZone, Timelike};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::SqlitePool;
@@ -36,50 +36,24 @@ const LATE_MS: i64 = 12 * 3_600_000;
 pub struct Choice {
     /// loud | ring | block
     pub how: String,
-    /// what gets through mute times, silent and Do Not Disturb: never | urgent | always
-    pub through: String,
 }
 impl Default for Choice {
     fn default() -> Self {
-        Choice { how: "block".into(), through: "urgent".into() }
-    }
-}
-
-/// A time of the day (and days of the week) when Walkie keeps quiet.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-#[serde(default)]
-pub struct Mute {
-    pub name: String,
-    pub on: bool,
-    /// days it STARTS on, 0 = Sunday … 6 = Saturday
-    pub days: Vec<u8>,
-    pub start: String,
-    pub end: String,
-    /// save | ring | headphones
-    pub then: String,
-}
-impl Default for Mute {
-    fn default() -> Self {
-        Mute { name: "Night".into(), on: true, days: (0..7).collect(), start: "22:00".into(), end: "07:00".into(), then: "save".into() }
+        Choice { how: "block".into() }
     }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct Prefs {
-    /// 0: saved by the first version, where Walkie started off and "everyone else" started
-    /// blocked (see `prefs`)
-    #[serde(default)]
+    /// 2: the quiet settings moved to the bell (silence.rs takes older ones over)
     pub v: u32,
-    /// off | silent (everything is saved until they turn it on) | on
+    /// off | on
     pub mode: String,
     /// DM or party id -> what it may do
     pub places: BTreeMap<String, Choice>,
     /// DMs and parties they haven't picked: ring | block
     pub others: String,
-    pub mutes: Vec<Mute>,
-    /// quick mute: until then (ms); 0 = not muted
-    pub muted_until: i64,
     /// silent, vibrate or Do Not Disturb on the phone: Walkie keeps quiet too
     pub follow_phone: bool,
     /// on a call: it waits instead of talking over it
@@ -92,93 +66,40 @@ pub struct Prefs {
     pub max_secs: i64,
     /// how many from one person before they answer; the rest are saved. 0 = no limit
     pub in_a_row: i64,
-    /// their time zone, for the mute times
-    pub tz: String,
 }
 impl Default for Prefs {
     fn default() -> Self {
         Prefs {
-            v: 1,
+            v: 2,
             mode: "on".into(),
             places: BTreeMap::new(),
             others: "ring".into(),
-            mutes: vec![],
-            muted_until: 0,
             follow_phone: true,
             wait_call: true,
             headphones: false,
             volume: 70,
             max_secs: 30,
             in_a_row: 0,
-            tz: String::new(),
         }
-    }
-}
-
-fn hm(s: &str) -> Option<i64> {
-    let (h, m) = s.split_once(':')?;
-    let (h, m) = (h.trim().parse::<i64>().ok()?, m.trim().parse::<i64>().ok()?);
-    ((0..24).contains(&h) && (0..60).contains(&m)).then_some(h * 60 + m)
-}
-
-impl Mute {
-    /// Is it this time now? `day`: 0 = Sunday. The same start and end means the whole day.
-    fn now(&self, day: u8, min: i64) -> bool {
-        let (Some(start), Some(end)) = (hm(&self.start), hm(&self.end)) else { return false };
-        let yesterday = (day + 6) % 7;
-        self.on
-            && if start < end {
-                min >= start && min < end && self.days.contains(&day)
-            } else {
-                // over midnight: the evening belongs to today, the morning to yesterday
-                (min >= start && self.days.contains(&day)) || (min < end && self.days.contains(&yesterday))
-            }
     }
 }
 
 impl Prefs {
     fn clean(mut self) -> ApiResult<Self> {
         let one = |v: &str, of: &[&str], what: &str| if of.contains(&v) { Ok(()) } else { Err(AppError::bad(format!("{what} must be one of: {}", of.join(", ")))) };
-        one(&self.mode, &["off", "silent", "on"], "mode")?;
+        one(&self.mode, &["off", "on"], "mode")?;
         one(&self.others, &["ring", "block"], "others")?;
         for c in self.places.values() {
             one(&c.how, &["loud", "ring", "block"], "how")?;
-            one(&c.through, &["never", "urgent", "always"], "through")?;
         }
-        if self.mutes.len() > 20 || self.places.len() > 1000 {
+        if self.places.len() > 1000 {
             return Err(AppError::bad("that's too many"));
         }
-        for m in &mut self.mutes {
-            one(&m.then, &["save", "ring", "headphones"], "then")?;
-            if hm(&m.start).is_none() || hm(&m.end).is_none() {
-                return Err(AppError::bad("mute times look like 22:00"));
-            }
-            m.name = m.name.trim().chars().take(40).collect();
-            m.days.retain(|d| *d < 7);
-            m.days.sort();
-            m.days.dedup();
-        }
-        self.v = 1;
+        self.v = 2;
         self.volume = self.volume.clamp(10, 100);
         self.max_secs = self.max_secs.clamp(5, MAX_SECS);
         self.in_a_row = self.in_a_row.clamp(0, 50);
-        if self.tz.parse::<chrono_tz::Tz>().is_err() {
-            self.tz = String::new();
-        }
         Ok(self)
-    }
-    /// The mute time they're in, if any.
-    fn muted_now(&self, now: i64) -> Option<&Mute> {
-        let tz = self.tz.parse::<chrono_tz::Tz>().unwrap_or(chrono_tz::UTC);
-        let t = tz.timestamp_millis_opt(now).single()?;
-        let (day, min) = (t.weekday().num_days_from_sunday() as u8, t.hour() as i64 * 60 + t.minute() as i64);
-        // the quietest one wins when two overlap
-        let rank = |m: &&Mute| match m.then.as_str() {
-            "save" => 0,
-            "ring" => 1,
-            _ => 2,
-        };
-        self.mutes.iter().filter(|m| m.now(day, min)).min_by_key(rank)
     }
 }
 
@@ -235,19 +156,7 @@ pub fn on() -> bool {
 
 pub async fn prefs(state: &Shared, uid: &str) -> Prefs {
     let v: Option<String> = sqlx::query_scalar("SELECT value FROM walkie_prefs WHERE user_id = ?").bind(uid).fetch_optional(&state.db).await.ok().flatten();
-    let mut p: Prefs = v.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-    if p.v == 0 {
-        // the old starting points, which nobody picked: now everyone rings and there's no limit.
-        // Off, Silent and each person's own choice stay
-        if p.others == "block" {
-            p.others = "ring".into();
-        }
-        if p.in_a_row == 3 {
-            p.in_a_row = 0;
-        }
-        p.v = 1;
-    }
-    p
+    v.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
 }
 
 async fn save(state: &Shared, uid: &str, p: &Prefs) -> ApiResult<()> {
@@ -280,8 +189,8 @@ async fn siblings(state: &Shared, a: &str, b: &str) -> bool {
 }
 
 /// How this person takes Walkie from `from` in this DM or party, before the time of day and
-/// mutes. None: not at all.
-async fn choice(state: &Shared, ch: &Channel, from: &str, to: &str, p: &Prefs) -> Option<Choice> {
+/// silence. None: not at all.
+async fn choice(state: &Shared, ch: &Channel, from: &str, to: &str, p: &Prefs) -> Option<&'static str> {
     if let Some(r) = crate::restrict::of(to) {
         if r.limits.walkie == "off" || r.limits.text == "off" || crate::restrict::locked(to).is_some() {
             return None;
@@ -300,53 +209,51 @@ async fn choice(state: &Shared, ch: &Channel, from: &str, to: &str, p: &Prefs) -
             "family" => parent || siblings(state, to, from).await,
             _ => parent,
         };
-        let through = if parent && k.parents_through { "always" } else { "never" };
-        return Some(Choice { how: if loud { "loud" } else { "ring" }.into(), through: through.into() });
+        return Some(if loud { "loud" } else { "ring" });
     }
     if p.mode == "off" {
         return None;
     }
-    let c = match p.places.get(&ch.id) {
-        Some(c) => c.clone(),
-        None => Choice { how: p.others.clone(), through: "never".into() },
-    };
-    (c.how != "block").then_some(c)
+    match p.places.get(&ch.id).map(|c| c.how.as_str()).unwrap_or(&p.others) {
+        "loud" => Some("loud"),
+        "block" => None,
+        _ => Some("ring"),
+    }
 }
 
 /// What happens to a Walkie message from `from` when it reaches `to` right now.
 pub async fn plan(state: &Shared, ch: &Channel, from: &str, to: &str, urgent: bool, secs: i64) -> (Plan, Prefs) {
-    let mut p = prefs(state, to).await;
-    let Some(c) = choice(state, ch, from, to, &p).await else { return (OFF, p) };
-    let kid = crate::kids::is_kid(state, to).await;
-    if kid && !crate::kids::settings(state, to).await.walkie.can_turn_off {
-        // (their own mutes don't count, and neither does turning it off)
-        p.mode = "on".into();
-        p.muted_until = 0;
-        p.mutes.clear();
+    let p = prefs(state, to).await;
+    let Some(how) = choice(state, ch, from, to, &p).await else { return (OFF, p) };
+    let (mut through, mut quiet) = (false, crate::silence::What::default());
+    let mut theirs = true;
+    if crate::kids::is_kid(state, to).await {
+        // a parent decides whether a kid can silence it
+        let k = crate::kids::settings(state, to).await.walkie;
+        through = k.parents_through && crate::kids::is_guardian(state, to, from).await;
+        theirs = k.can_turn_off;
     }
-    let how: &'static str = if c.how == "loud" { "loud" } else { "ring" };
-    let through = c.through == "always" || (urgent && c.through == "urgent");
+    if theirs {
+        through = through || crate::silence::through(state, ch, from, to, urgent).await;
+        quiet = crate::silence::now(state, to).await;
+    }
     if through {
         // (only through headphones means that for everyone: without them even an urgent one rings)
         return (Plan { how, through, headphones: p.headphones }, p);
     }
     let save = Plan { how: "save", through: false, headphones: false };
     let now = now_ms();
-    if p.mode == "silent" || p.muted_until > now || crate::kids::quiet_now(state, to).await.is_some() {
-        return (save, p);
-    }
-    if crate::gateway::STATUSES.get(to).map(|s| s.as_str() == "dnd").unwrap_or(false) {
+    if quiet.walkie == "save" || crate::kids::quiet_now(state, to).await.is_some() {
         return (save, p);
     }
     if p.in_a_row > 0 && in_a_row(state, &ch.id, from, to, now).await >= p.in_a_row {
         return (save, p);
     }
     let mut out = Plan { how, through: false, headphones: p.headphones };
-    match p.muted_now(now).map(|m| m.then.as_str()) {
-        Some("save") => return (save, p),
-        Some("ring") => out.how = "ring",
-        Some(_) => out.headphones = true,
-        None => {}
+    match quiet.walkie.as_str() {
+        "ring" => out.how = "ring",
+        "headphones" => out.headphones = true,
+        _ => {}
     }
     if secs > p.max_secs + 2 {
         out.how = "ring"; // longer than they want to hear unasked
@@ -527,7 +434,7 @@ pub async fn missed(state: &Shared, uid: &str) -> Vec<Value> {
         }
         let (again, p) = plan(state, &ch, &msg.author.id, uid, urgent, 0).await;
         // ("in a row" counts the messages themselves, so only the other reasons to be quiet matter here)
-        if again.how == "off" || (again.how == "save" && !through && (p.mode == "silent" || p.muted_until > now || p.muted_now(now).is_some() || crate::kids::quiet_now(state, uid).await.is_some())) {
+        if again.how == "off" || (again.how == "save" && !through && (crate::silence::now(state, uid).await.walkie == "save" || crate::kids::quiet_now(state, uid).await.is_some())) {
             continue;
         }
         let how = if how == "loud" && again.how != "ring" && (now - at < 60_000 || through) { "loud" } else { "ring" };
@@ -699,6 +606,10 @@ async fn view(state: &Shared, uid: &str) -> ApiResult<Value> {
         }
     }
     let kid = if crate::kids::is_kid(state, uid).await { Some(crate::kids::settings(state, uid).await.walkie) } else { None };
+    // (an app from before the bell reads these two)
+    let mut p = json!(p);
+    p["mutes"] = json!([]);
+    p["muted_until"] = json!(0);
     Ok(json!({ "prefs": p, "reach": out, "kid": kid, "keep_hours": state.s().walkie_keep_hours, "limit": crate::restrict::of(uid).map(|r| r.limits.walkie.clone()) }))
 }
 
@@ -727,7 +638,7 @@ pub async fn put(State(state): State<Shared>, auth: AuthUser, Json(req): Json<Va
     let mut p: Prefs = serde_json::from_value(cur).map_err(|e| AppError::bad(e.to_string()))?;
     if crate::kids::is_kid(&state, &auth.id).await && !crate::kids::settings(&state, &auth.id).await.walkie.can_turn_off {
         // the sound settings are theirs; being reachable isn't
-        p = Prefs { mode: before.mode.clone(), places: before.places.clone(), others: before.others.clone(), mutes: before.mutes.clone(), muted_until: before.muted_until, ..p };
+        p = Prefs { mode: before.mode.clone(), places: before.places.clone(), others: before.others.clone(), ..p };
     }
     let p = p.clean()?;
     save(&state, &auth.id, &p).await?;
@@ -752,32 +663,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mute_times() {
-        let night = Mute { days: vec![0], ..Default::default() }; // Sunday 22:00 to Monday 07:00
-        assert!(night.now(0, 22 * 60) && night.now(1, 6 * 60 + 59));
-        assert!(!night.now(1, 7 * 60) && !night.now(1, 23 * 60) && !night.now(0, 60));
-        let school = Mute { start: "08:00".into(), end: "15:00".into(), days: vec![1, 2], ..Default::default() };
-        assert!(school.now(1, 8 * 60) && !school.now(1, 15 * 60) && !school.now(3, 9 * 60));
-        let all_day = Mute { start: "00:00".into(), end: "00:00".into(), days: vec![6], ..Default::default() };
-        assert!(all_day.now(6, 0) && all_day.now(6, 1439) && !all_day.now(0, 0));
-        assert!(!Mute { on: false, ..night }.now(0, 23 * 60));
-    }
-
-    #[test]
-    fn mute_uses_their_time_zone_and_the_quietest_wins() {
-        let ring = Mute { start: "20:00".into(), end: "23:00".into(), then: "ring".into(), ..Default::default() };
-        let p = Prefs { tz: "America/New_York".into(), mutes: vec![ring, Mute::default()], ..Default::default() };
-        // 2026-12-30 01:30 UTC is 8:30 PM in New York; 03:30 UTC is 10:30 PM
-        assert_eq!(p.muted_now(1_798_594_200_000).unwrap().then, "ring");
-        assert_eq!(p.muted_now(1_798_601_400_000).unwrap().then, "save");
-        assert!(p.muted_now(1_798_650_000_000).is_none());
-    }
-
-    #[test]
     fn bad_settings_are_refused() {
         assert!(Prefs { mode: "loud".into(), ..Default::default() }.clean().is_err());
-        assert!(Prefs { mutes: vec![Mute { start: "25:00".into(), ..Default::default() }], ..Default::default() }.clean().is_err());
-        let p = Prefs { volume: 900, max_secs: 1, tz: "Nowhere".into(), ..Default::default() }.clean().unwrap();
-        assert_eq!((p.volume, p.max_secs, p.tz.as_str()), (100, 5, ""));
+        let p = Prefs { volume: 900, max_secs: 1, ..Default::default() }.clean().unwrap();
+        assert_eq!((p.volume, p.max_secs), (100, 5));
     }
 }

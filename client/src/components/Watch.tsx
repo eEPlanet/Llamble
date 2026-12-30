@@ -115,7 +115,7 @@ export function WatchView({ channel }: { channel: Channel }) {
               <button className={"call-btn" + (v.muted ? " off" : "")} onClick={toggleMute} title={v.muted ? "Mic off: click to talk" : "Mute your mic"} disabled={!v.canSpeak}>
                 <Icon name={v.muted ? "micOff" : "mic"} size={22} />
               </button>
-              <button className={"call-btn" + (v.deafened ? " off" : "")} onClick={toggleDeafen} title={v.deafened ? "Silent is on: you hear nobody and nobody hears you (movies and shared screens keep playing)" : "Silent: mic off and hear nobody (movies and shared screens keep playing)"}>
+              <button className={"call-btn" + (v.deafened ? " off" : "")} onClick={toggleDeafen} title={v.deafened ? "You hear nobody and nobody hears you (movies and shared screens keep playing)" : "Mic off and hear nobody (movies and shared screens keep playing)"}>
                 <Icon name={v.deafened ? "headsetOff" : "headset"} size={22} />
               </button>
               <FriendsButton call />

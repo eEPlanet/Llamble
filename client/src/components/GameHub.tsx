@@ -1297,7 +1297,7 @@ function LobbyVoiceBar({ lobby, pickRoom }: { lobby: Lobby; pickRoom: () => void
       <button className={"call-btn" + (v.muted ? " off" : "")} onClick={toggleMute} title={v.muted ? "Mic off: tap to talk" : "Mute your mic"} aria-label={v.muted ? "Unmute" : "Mute"}>
         <Icon name={v.muted ? "micOff" : "mic"} size={22} />
       </button>
-      <button className={"call-btn" + (v.deafened ? " off" : "")} onClick={toggleDeafen} title={v.deafened ? "Silent is on: you hear nobody and nobody hears you" : "Silent: mic off and hear nobody"} aria-label="Silent">
+      <button className={"call-btn" + (v.deafened ? " off" : "")} onClick={toggleDeafen} title={v.deafened ? "You hear nobody and nobody hears you" : "Mic off and hear nobody"} aria-label="Silent">
         <Icon name={v.deafened ? "headsetOff" : "headset"} size={22} />
       </button>
       <button className="call-btn hang" onClick={() => setGameVoiceWanted(null)} title="Hang up (you stay in the lobby)" aria-label="Hang up">

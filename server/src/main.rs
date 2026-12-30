@@ -37,6 +37,7 @@ mod voice_server;
 mod tools;
 mod tts;
 mod voicebot;
+mod silence;
 mod walkie;
 
 use crate::error::{invite_code, now_ms};
@@ -177,6 +178,7 @@ async fn run() -> anyhow::Result<()> {
     voicebot::migrate(&state.db).await?;
     tts::migrate(&state.db).await?;
     walkie::migrate(&state.db).await?;
+    silence::migrate(&state.db).await?;
     settings::load_into_cache(&state).await;
     sandbox::clear_scratch(&state.cfg.data_dir);
     games::init(&state).await;

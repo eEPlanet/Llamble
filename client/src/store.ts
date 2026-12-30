@@ -449,6 +449,7 @@ export function handleEvent(t: string, d: any) {
       const myStatus = d.my_status || { status: "online", hide_activity: false };
       presences[d.user.id] = myStatus.status === "invisible" ? "offline" : myStatus.status;
       localStorage.setItem("llamble.status", myStatus.status);
+      import("./silence").then((q) => q.absorbSilence(d.silence));
       const voiceStates: Record<string, VoiceState> = {};
       for (const v of d.voice_states) voiceStates[v.user_id] = v;
       if (!st.selectedGuild.startsWith("@") && !st.guilds[st.selectedGuild]) st.selectedGuild = "@home";
@@ -635,6 +636,9 @@ export function handleEvent(t: string, d: any) {
       set({ readStates: { ...s.readStates, [d.channel_id]: d.last_read_id }, mentions });
       break;
     }
+    case "SILENCE":
+      import("./silence").then((q) => q.absorbSilence(d));
+      break;
     case "WALKIE":
       import("./walkie").then((w) => w.onWalkie(d));
       break;

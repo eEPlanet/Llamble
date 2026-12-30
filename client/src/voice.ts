@@ -1,3 +1,4 @@
+import { quiet } from "./silence";
 import { useGames } from "./games";
 import { areaFor, cropToWindow, stopArea } from "./sharearea";
 import { startNativeSound, type NativeSound } from "./appsound";
@@ -751,12 +752,12 @@ async function connect(channelId: string, rejoining: boolean) {
       bump();
     })
     .on(RoomEvent.ParticipantConnected, () => {
-      sounds.join();
+      if (!quiet("other")) sounds.join();
       if (vget().friendsOnly) applyListeners();
       bump();
     })
     .on(RoomEvent.ParticipantDisconnected, (p) => {
-      sounds.leave();
+      if (!quiet("other")) sounds.leave();
       audioBox.querySelectorAll(`audio[data-uid="${p.identity}"]`).forEach((e) => e.remove());
       bump();
     })

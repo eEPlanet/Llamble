@@ -1,6 +1,7 @@
 // Runs the "You're the only one here" rule (alone.ts) for the voice room you're in, and tells
 // you with a notification when the app isn't in front (it's how you find out you're still in
 // there). The notice itself is AloneBar in components/Calls.tsx.
+import { quiet } from "./silence";
 import { create } from "zustand";
 import { ALONE_MS, NOT_ALONE, aloneStay, aloneStep, type Alone } from "./alone";
 import { useStore } from "./store";
@@ -32,7 +33,7 @@ function tick() {
 
 function tell(name: string, channel_id?: string, guild_id?: string | null) {
   if (!document.hidden && document.hasFocus()) return;
-  if (localStorage.getItem("llamble.status") === "dnd") return;
+  if (quiet("other")) return;
   if (localStorage.getItem("llamble.notifications") === "off" || !("Notification" in window)) return;
   try {
     if (Notification.permission !== "granted") return;

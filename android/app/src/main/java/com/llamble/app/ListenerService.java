@@ -196,11 +196,11 @@ public class ListenerService extends Service {
             JSONObject m = new JSONObject(data);
             String kind = m.optString("kind");
             if ("call".equals(kind)) {
-                Notify.call(this, m.optString("tag"), m.optString("title"), m.optString("body"), m.optString("channel_id"), m.optLong("ring_id"), m.optString("from"), m.isNull("party") ? null : m.optString("party"), m.optBoolean("guest"), m.optBoolean("urgent"));
+                Notify.call(this, m.optString("tag"), m.optString("title"), m.optString("body"), m.optString("channel_id"), m.optLong("ring_id"), m.optString("from"), m.isNull("party") ? null : m.optString("party"), m.optBoolean("guest"), m.optBoolean("urgent"), m.optBoolean("through", m.optBoolean("urgent")));
                 return;
             }
             if ("urgent".equals(kind)) {
-                Notify.urgent(this, m.optString("tag"), m.optString("title"), m.optString("body"), m.optString("channel_id"));
+                Notify.urgent(this, m.optString("tag"), m.optString("title"), m.optString("body"), m.optString("channel_id"), m.optBoolean("through", true));
                 return;
             }
             if ("walkie".equals(kind)) {

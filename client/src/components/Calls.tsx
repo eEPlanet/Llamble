@@ -1,6 +1,7 @@
 // The phone-style call screens (calls.ts): a full-screen "X is calling" with Accept / Decline
 // for the person being rung; the dialer-style call screen (who, the timer, mute, where the
 // sound comes out, video, add people, hang up); and a small bar when it's minimized.
+import { quiet } from "../silence";
 import { useAllowed } from "../limits";
 import { useFeature } from "../features";
 import { useCallsIn } from "./Sidebar";
@@ -179,7 +180,7 @@ function CallScreen() {
     const fresh = theirCams.filter((id) => !prevCams.current.includes(id));
     prevCams.current = theirCams;
     if (!fresh.length) return;
-    sounds.videoOn();
+    if (!quiet("other")) sounds.videoOn();
     const who = users[fresh[0]]?.display_name ?? "Someone";
     toast(cur?.kind === "earpiece" ? `${who} turned on their camera. Tap Speaker to see them.` : `${who} turned on their camera.`);
   }, [theirCams.join(",")]);

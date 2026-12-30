@@ -14,29 +14,17 @@ import { sendVoice, startRecording, type Recording } from "./voicemsg";
 
 export interface WalkieChoice {
   how: "loud" | "ring" | "block";
-  through: "never" | "urgent" | "always";
-}
-export interface WalkieMute {
-  name: string;
-  on: boolean;
-  days: number[];
-  start: string;
-  end: string;
-  then: "save" | "ring" | "headphones";
 }
 export interface WalkiePrefs {
-  mode: "off" | "silent" | "on";
+  mode: "off" | "on";
   places: Record<string, WalkieChoice>;
   others: "ring" | "block";
-  mutes: WalkieMute[];
-  muted_until: number;
   follow_phone: boolean;
   wait_call: boolean;
   headphones: boolean;
   volume: number;
   max_secs: number;
   in_a_row: number;
-  tz: string;
 }
 export interface KidWalkie {
   on: boolean;
@@ -54,7 +42,6 @@ interface WalkieState {
 }
 export const useWalkie = create<WalkieState>(() => ({ prefs: null, reach: {}, kid: null, limit: null }));
 
-export const TZ = Intl.DateTimeFormat().resolvedOptions().timeZone;
 export const walkieOn = () => !!useStore.getState().config.walkie?.on;
 const absorb = (d: any) => useWalkie.setState({ prefs: d.prefs, reach: d.off ? {} : d.reach, kid: d.kid ?? null, limit: d.limit ?? null });
 
@@ -70,19 +57,11 @@ export async function saveWalkie(patch: Partial<WalkiePrefs>) {
   const before = useWalkie.getState().prefs;
   if (before) useWalkie.setState({ prefs: { ...before, ...patch } });
   try {
-    absorb(await api("/api/walkie", { method: "PATCH", body: { ...patch, tz: TZ } }));
+    absorb(await api("/api/walkie", { method: "PATCH", body: patch }));
   } catch (e: any) {
     useWalkie.setState({ prefs: before });
     toast(e.message, "error");
   }
-}
-
-/** The next morning at 7:00, on this device's clock (before 6 AM that's still today). */
-export function morning7() {
-  const d = new Date();
-  if (d.getHours() >= 6) d.setDate(d.getDate() + 1);
-  d.setHours(7, 0, 0, 0);
-  return d.getTime();
 }
 
 // ---------------------------------------------------------------- talking

@@ -1,5 +1,6 @@
 // A voice message in the chat (play, its text version, urgent + "Got it"), the recorder in the
 // composer, and the full-screen alert for urgent ones.
+import { quiet, urgentGetsThrough } from "../silence";
 import { useEffect, useRef, useState } from "react";
 import { api, media, session, upload } from "../api";
 import { ackVoice, beep, fmtMs, greetingOf, playAudio, playGreeting, saveRecording, sendVoice, stopSaying, startRecording, type Greeting, type Recording, type VmTarget } from "../voicemsg";
@@ -232,6 +233,7 @@ export function UrgentAlert() {
 export function maybeUrgent(m: Message) {
   const me = useStore.getState().me?.id;
   if (!m.voice?.urgent || m.author.id === me) return;
+  if (quiet("messages") && !urgentGetsThrough(useStore.getState().channels[m.channel_id], m.author.id)) return;
   useUrgent.setState({ msg: m });
 }
 /** Keep the alert's copy fresh (text version arriving, someone saying Got it). */

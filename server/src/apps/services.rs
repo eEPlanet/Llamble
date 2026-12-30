@@ -98,7 +98,7 @@ async fn notify(state: &Shared, app: &str, m: &Value, id: &Value, p: &Value) -> 
             continue;
         }
         crate::api::notifications::notify(state, &who, "app", Some(app), json!({ "app": app, "app_name": name, "title": title, "body": body, "open": open })).await;
-        crate::pushes::app_notice(&who, app, &name, &title, &body, &open);
+        crate::pushes::app_notice(state, &who, app, &name, &title, &body, &open).await;
         sent += 1;
     }
     ok(id, json!({ "sent": sent }))

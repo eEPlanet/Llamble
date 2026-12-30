@@ -118,7 +118,14 @@ final class Notify {
         }
     }
 
-    static void call(Context c, String tag, String caller, String body, String channelId, long ringId, String from, String party, boolean guest, boolean urgent) {
+    /** Does it ring like an alarm, over silent and Do Not Disturb? An urgent one does, unless this
+     *  phone is silenced and its owner hasn't let that person through (Settings, Silence). Someone
+     *  who's always let through does when the phone is silenced. */
+    private static boolean alarm(Context c, boolean urgent, boolean through) {
+        return Walkie.silenced(c) ? through : urgent;
+    }
+
+    static void call(Context c, String tag, String caller, String body, String channelId, long ringId, String from, String party, boolean guest, boolean urgent, boolean through) {
         // the full-screen part only SHOWS the ringing call (Accept / Decline inside the app);
         // it must never answer by itself: Android opens it whenever the phone is woken
         Intent ring = new Intent(c, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP)
@@ -130,8 +137,7 @@ final class Notify {
         PendingIntent answerPi = PendingIntent.getActivity(c, ("a" + tag).hashCode(), answer, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         Intent decline = new Intent(c, CallAction.class).putExtra("channel_id", channelId).putExtra("tag", tag);
         PendingIntent declinePi = PendingIntent.getBroadcast(c, ("d" + tag).hashCode(), decline, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        // an urgent call rings like an alarm, through Do Not Disturb
-        Notification.Builder b = new Notification.Builder(c, urgent ? URGENT : RINGING)
+        Notification.Builder b = new Notification.Builder(c, alarm(c, urgent, through) ? URGENT : RINGING)
                 .setSmallIcon(R.drawable.ic_stat)
                 .setContentTitle(caller)
                 .setContentText(body)
@@ -151,7 +157,11 @@ final class Notify {
     }
 
     /** An urgent voice message: alarm sound until opened, full screen like a call. */
-    static void urgent(Context c, String tag, String title, String body, String channelId) {
+    static void urgent(Context c, String tag, String title, String body, String channelId, boolean through) {
+        if (!alarm(c, true, through)) {
+            message(c, tag, title, body, channelId, null);
+            return;
+        }
         PendingIntent open = open(c, tag, false, channelId, null);
         Notification.Builder b = new Notification.Builder(c, URGENT)
                 .setSmallIcon(R.drawable.ic_stat)

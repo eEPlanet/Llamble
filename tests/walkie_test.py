@@ -1,5 +1,5 @@
 # Walkie: on for everyone and it rings; each person picks who can reach them and how;
-# mute times, quick mute, "in a row", urgent; a phone that was away; one device plays it;
+# the bell (silence_test.py has the rest of it), "in a row", urgent; a phone that was away; one device plays it;
 # kids and their parents; restricted members; the instance switch and auto-delete.
 import io, json, math, sqlite3, struct, sys, threading, time, wave, datetime, requests
 B, DATA = sys.argv[1], sys.argv[2]
@@ -41,6 +41,9 @@ def post_voice(t, cid, voice, **more):
     return requests.post(f"{B}/api/channels/{cid}/messages", headers=H(t), json={"content": "", "attachments": [{"id": f.json()["id"]}], "voice": voice, **more})
 def say(t, cid, urgent=False, ms=2000, **more): return post_voice(t, cid, {"duration_ms": ms, "urgent": urgent, "walkie": True}, **more)
 def settings(t, **kw): return ok(requests.patch(B + "/api/walkie", headers=H(t), json=kw))
+WK = {"calls": False, "walkie": "save", "messages": False, "other": False}
+def sil(t, **kw): return ok(requests.patch(B + "/api/silence", headers=H(t), json=kw))
+def thru(t, **kw): return sil(t, through={dm: kw["v"]})
 def get(t): return ok(requests.get(B + "/api/walkie", headers=H(t)))
 def state(t, cid, mid): return [x for x in ok(requests.get(f"{B}/api/channels/{cid}/messages", headers=H(t))) if x["id"] == mid][0]["voice"]["walkie"]
 
@@ -82,13 +85,7 @@ check(len(ok(requests.get(f"{B}/api/channels/{dm}/messages", headers=H(M)))) == 
 # on, but everyone blocked: told the same
 settings(D, mode="on", others="block"); r2 = say(M, dm); check(r2.status_code == 409 and r2.text == r.text, r2.text)
 check(dm not in get(M)["reach"])
-# saved by the first version: its starting points become the new ones, choices stay
-def raw(uid, **v):
-    c = sqlite3.connect(DATA + "/llamble.db", timeout=20); c.execute("INSERT OR REPLACE INTO walkie_prefs VALUES (?,?)", (uid, json.dumps(v))); c.commit(); c.close()
-raw(s_id, mode="on", others="block", in_a_row=3, places={sdm0: {"how": "block", "through": "never"}}); o = get(S)["prefs"]
-check(o["others"] == "ring" and o["in_a_row"] == 0 and o["places"][sdm0]["how"] == "block", o)
-settings(S, others="block"); check(get(S)["prefs"]["others"] == "block", "chosen since: it stays")
-raw(s_id, mode="off", others="block"); check(get(S)["prefs"]["mode"] == "off", "off stays off")
+settings(S, others="block"); check(get(S)["prefs"]["others"] == "block"); settings(S, mode="off")
 # the rest starts from everyone blocked
 settings(M, others="block", in_a_row=3); settings(D, in_a_row=3)
 
@@ -128,32 +125,34 @@ def quiet(why, urgent=False):
     check(not phone.of(i), why); check(state(M, dm, i)["to"][d_id] == "saved", why); check(i in box(D), why); return i
 ME = lambda: ok(requests.post(f"{B}/api/channels/{dm}/messages", headers=H(D), json={"content": "ok"}))  # (answers, so "in a row" starts over)
 settings(D, places={dm: P("loud")})
+thru(D, v="urgent")
 # in a row
 ME(); [phone.wait(ok(say(M, dm))["id"], "loud") for _ in range(3)]; quiet("a 4th in a row is saved")
 i = ok(say(M, dm, True))["id"]; check(phone.wait(i, "loud")["through"] is True, "urgent isn't counted out")
 ME(); phone.wait(ok(say(M, dm))["id"], "loud"); settings(D, in_a_row=0)
-# silent until turned on, quick mute: urgent gets through, unless they said never
-settings(D, mode="silent"); quiet("silent")
+# silenced with the bell: urgent gets through, unless they said never
+sil(D, until=-1, what=WK, through={}); quiet("silenced"); quiet("nobody gets through until they're picked", True); thru(D, v="urgent")
 i = ok(say(M, dm, True))["id"]; p = phone.wait(i, "loud"); check(p["through"] and p["title"] == "URGENT: maya" and p["urgent"], p)
-settings(D, places={dm: P("loud", "never")}); quiet("never means never", True)
-settings(D, places={dm: P("loud", "always")}); check(phone.wait(ok(say(M, dm))["id"], "loud")["through"])
-settings(D, mode="on", places={dm: P("loud")}, muted_until=int(time.time() * 1000) + 60000); quiet("quick mute")
-settings(D, muted_until=int(time.time() * 1000) - 1); phone.wait(ok(say(M, dm))["id"], "loud")
+thru(D, v="never"); quiet("never means never", True)
+thru(D, v="always"); check(phone.wait(ok(say(M, dm))["id"], "loud")["through"]); thru(D, v="urgent")
+sil(D, until=int(time.time() * 1000) + 60000); quiet("for a while")
+sil(D, until=-1, what={**WK, "walkie": "no", "calls": True}); phone.wait(ok(say(M, dm))["id"], "loud")
+sil(D, until=int(time.time() * 1000) - 1, what=WK); phone.wait(ok(say(M, dm))["id"], "loud")
 # mute times, in their own time zone
 now = datetime.datetime.now(datetime.timezone.utc)
 hm = lambda off: (now + datetime.timedelta(minutes=off)).strftime("%H:%M")
-def mute(then, a=-60, b=60, tz="UTC"): return settings(D, tz=tz, mutes=[{"name": "Work", "on": True, "days": [0, 1, 2, 3, 4, 5, 6], "start": hm(a), "end": hm(b), "then": then}])
+def mute(then, a=-60, b=60, tz="UTC"): return sil(D, tz=tz, times=[{"name": "Work", "on": True, "days": [0, 1, 2, 3, 4, 5, 6], "start": hm(a), "end": hm(b), "what": {**WK, "walkie": then}}])
 mute("save"); quiet("mute time")
 check(phone.wait(ok(say(M, dm, True))["id"], "loud")["through"])
 mute("ring"); phone.wait(ok(say(M, dm))["id"], "ring")
 mute("headphones"); check(phone.wait(ok(say(M, dm))["id"], "loud")["headphones"])
-settings(D, headphones=True, places={dm: P("loud", "always")}); q = phone.wait(ok(say(M, dm))["id"], "loud"); check(q["through"] and q["headphones"], "headphones only, even for the ones that get through"); settings(D, headphones=False, places={dm: P("loud", "urgent")})
+settings(D, headphones=True); thru(D, v="always"); q = phone.wait(ok(say(M, dm))["id"], "loud"); check(q["through"] and q["headphones"], "headphones only, even for the ones that get through"); settings(D, headphones=False); thru(D, v="urgent")
 mute("save", 60, 120); phone.wait(ok(say(M, dm))["id"], "loud")
-mute("save", tz="Asia/Tokyo"); phone.wait(ok(say(M, dm))["id"], "loud"); settings(D, mutes=[], tz="UTC")
+mute("save", tz="Asia/Tokyo"); phone.wait(ok(say(M, dm))["id"], "loud"); sil(D, times=[], tz="UTC")
 # longer than they take unasked: rings. Far too long: refused
 phone.wait(ok(say(M, dm, ms=60000))["id"], "ring")
 check(say(M, dm, ms=300000).status_code == 400)
-for bad in ({"mode": "loud"}, {"others": "loud"}, {"places": {dm: {"how": "x"}}}, {"mutes": [{"start": "9pm"}]}, {"mutes": [{"then": "x"}]}):
+for bad in ({"mode": "loud"}, {"others": "loud"}, {"places": {dm: {"how": "x"}}}, {"mode": "silent"}):
     check(requests.patch(B + "/api/walkie", headers=H(D), json=bad).status_code == 400, bad)
 
 # the phone was away: from the last minute it still plays, urgent plays, older rings, heard or muted ones don't come back
@@ -165,10 +164,10 @@ for i in (a, c): db.execute("UPDATE messages SET created_at = created_at - 36000
 db.commit()
 phone = Phone(D)
 check(phone.wait(a, "ring")["late"]); phone.wait(b, "loud"); check(phone.wait(c, "loud")["through"]); check(not phone.of(h))
-phone.off(); settings(D, mode="silent"); phone = Phone(D); time.sleep(0.3)
+phone.off(); sil(D, until=-1); phone = Phone(D); time.sleep(0.3)
 check(not phone.of(b) and phone.of(c), "muted since: only the urgent one")
 for i in (a, b, c): ok(become(D, i, "heard"))
-phone.off(); settings(D, mode="on"); phone = Phone(D); check(not phone.got)
+phone.off(); sil(D, until=0); phone = Phone(D); check(not phone.got)
 
 # a party: each person by their own settings; people with it off aren't reached
 i = say(M, party); check(i.status_code == 409 and "Nobody here" in i.text)
@@ -241,7 +240,7 @@ ok(requests.put(B + "/api/admin/settings", headers=H(M), json={"walkie_keep_hour
 feat = lambda **kw: ok(requests.put(B + "/api/admin/features", headers=H(M), json=kw))
 vm = lambda t: requests.get(B + "/api/voicemail", headers=H(t))
 # calls off: Voicemail is still there for missed Walkie messages
-settings(D, mode="silent"); missed = ok(say(M, dm))["id"]; feat(calls=False); check(missed in str(ok(vm(D)))); feat(calls=True)
+sil(D, until=-1); missed = ok(say(M, dm))["id"]; feat(calls=False); check(missed in str(ok(vm(D)))); feat(calls=True)
 # off for the whole instance (Settings, Features)
 feat(dms=False, parties=False); check(ok(requests.get(B + "/api/admin/features", headers=H(M)))["on"]["walkie"]); check(requests.patch(B + "/api/walkie", headers=H(M), json={"mode": "on"}).status_code == 403); feat(dms=True, parties=True)
 feat(walkie=False); check(missed not in str(ok(vm(D))))

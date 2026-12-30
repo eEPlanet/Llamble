@@ -79,8 +79,8 @@ fn send(user: &str, notice: &Value) {
 }
 
 /// A new message: tell the phones of whoever it's for (DMs, and @mentions of them,
-/// @everyone or @here in a channel they can see). Never the author, never someone on
-/// Do Not Disturb.
+/// @everyone or @here in a channel they can see). Never the author, never someone who
+/// silenced messages.
 pub async fn message_created(state: &Shared, ch: &Channel, msg: &Value, author_id: &str) {
     if LISTENERS.is_empty() {
         return;
@@ -92,6 +92,7 @@ pub async fn message_created(state: &Shared, ch: &Channel, msg: &Value, author_i
         return; // walkie() does
     }
     let content = msg["content"].as_str().unwrap_or_default();
+    let of_call = content == crate::api::voice::MISSED || msg["voice"]["voicemail"].as_bool() == Some(true);
     let everyone = content.contains("@everyone") || content.contains("@here");
     let audience = crate::state::channel_audience(&state.db, ch).await;
     let author = msg["author"]["display_name"].as_str().or(msg["author"]["username"].as_str()).unwrap_or("Someone").to_string();
@@ -113,11 +114,13 @@ pub async fn message_created(state: &Shared, ch: &Channel, msg: &Value, author_i
         if uid == author_id || !LISTENERS.contains_key(&uid) {
             continue;
         }
-        if crate::gateway::STATUSES.get(&uid).map(|s| s.as_str() == "dnd").unwrap_or(false) {
-            continue;
-        }
         let for_them = ch.guild_id.is_none() || content.contains(&format!("<@{uid}>")) || everyone;
         if !for_them || crate::restrict::no_text(&uid) {
+            continue;
+        }
+        // what a silenced call leaves behind is as quiet as the call was
+        let quiet = crate::silence::now(state, &uid).await;
+        if quiet.messages || (of_call && quiet.calls) {
             continue;
         }
         if ch.guild_id.is_some() && crate::perms::require_channel(&state.db, ch, &uid, crate::perms::VIEW).await.is_err() {
@@ -134,7 +137,10 @@ pub async fn message_created(state: &Shared, ch: &Channel, msg: &Value, author_i
 }
 
 /// An app's notice (notify.send): the app's name, its title and body, and where it opens.
-pub fn app_notice(user: &str, app: &str, app_name: &str, title: &str, body: &str, open: &Value) {
+pub async fn app_notice(state: &Shared, user: &str, app: &str, app_name: &str, title: &str, body: &str, open: &Value) {
+    if crate::silence::now(state, user).await.other {
+        return;
+    }
     send(user, &json!({
         "tag": format!("app:{app}:{}", crate::error::now_ms()),
         "title": if title.is_empty() { app_name.to_string() } else { format!("{title} ({app_name})") },
@@ -144,22 +150,25 @@ pub fn app_notice(user: &str, app: &str, app_name: &str, title: &str, body: &str
     }));
 }
 
-/// A short notice about something that isn't a chat (a duty that's due): not on Do Not Disturb.
-pub fn notice(user: &str, title: &str, body: &str) {
-    if crate::gateway::STATUSES.get(user).map(|s| s.as_str() == "dnd").unwrap_or(false) {
+/// A short notice about something that isn't a chat (a duty that's due), unless they silenced those.
+pub async fn notice(state: &Shared, user: &str, title: &str, body: &str) {
+    if crate::silence::now(state, user).await.other {
         return;
     }
     send(user, &json!({ "tag": format!("notice:{}", crate::error::now_ms()), "title": title, "body": body }));
 }
 
 /// Someone is calling: the phone rings (full screen, with Answer / Decline) even with Llamble closed.
-pub fn call(user: &str, channel_id: &str, ring_id: u64, caller: &str, party: Option<&str>, from: &str, guest: bool, urgent: bool) {
+/// `through`: also when the phone itself is silenced.
+#[allow(clippy::too_many_arguments)]
+pub fn call(user: &str, channel_id: &str, ring_id: u64, caller: &str, party: Option<&str>, from: &str, guest: bool, urgent: bool, through: bool) {
     send(user, &json!({
         "kind": "call",
         "from": from,
         "party": party,
         "guest": guest,
         "urgent": urgent,
+        "through": through,
         "tag": format!("call:{channel_id}"),
         "title": if urgent { format!("URGENT: {caller}") } else { caller.to_string() },
         "body": match (party, urgent) {
@@ -179,7 +188,7 @@ pub fn call_end(user: &str, channel_id: &str, ring_id: u64) {
 }
 
 /// An urgent voice message: every phone in the chat alerts like an emergency (loud, full screen,
-/// ignores Llamble's own Do Not Disturb), until they open it or tap "Got it".
+/// also through a silenced phone for those who let this person through), until they open it or tap "Got it".
 pub async fn urgent(state: &Shared, ch: &Channel, msg: &Value, author_id: &str) {
     let audience = crate::state::channel_audience(&state.db, ch).await;
     let author = msg["author"]["display_name"].as_str().or(msg["author"]["username"].as_str()).unwrap_or("Someone").to_string();
@@ -188,8 +197,10 @@ pub async fn urgent(state: &Shared, ch: &Channel, msg: &Value, author_id: &str) 
         if uid == author_id {
             continue;
         }
+        let Some(through) = crate::silence::alert(state, ch, author_id, &uid, true, true).await else { continue };
         send(&uid, &json!({
             "kind": "urgent",
+            "through": through,
             "tag": format!("urgent:{}", msg["id"].as_str().unwrap_or_default()),
             "title": format!("URGENT: {author}{place}"),
             "body": "Urgent voice message. Tap to listen.",

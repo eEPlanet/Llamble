@@ -182,6 +182,7 @@ pub fn router(state: Shared) -> Router<Shared> {
         .route("/api/channels/{cid}/call/add", post(voice::add_to_call))
         .route("/api/https-info", get(crate::settings::https_info))
         .route("/api/voicemail", get(messages::voicemail))
+        .route("/api/silence", get(crate::silence::get).patch(crate::silence::put))
         .route("/api/walkie", get(crate::walkie::get).patch(crate::walkie::put))
         .route("/api/walkie/{mid}/claim", post(crate::walkie::claim))
         .route("/api/walkie/{mid}/state", post(crate::walkie::set_state))

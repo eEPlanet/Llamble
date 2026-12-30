@@ -582,7 +582,7 @@ async fn given(state: &Shared, auth: &AuthUser, d: &Duty) {
     } else {
         d.line(Line::by(&auth.id, "duties", format!("Gave {{target}} a duty: {}", d.title)).target(&d.who)).save(state).await;
         notify_once(state, &d.who, "duty_given", &d.id, data(state, d).await).await;
-        crate::pushes::notice(&d.who, "You have a duty", &d.title);
+        crate::pushes::notice(state, &d.who, "You have a duty", &d.title).await;
     }
     changed(state, d).await;
 }
@@ -738,7 +738,7 @@ async fn cant(State(state): State<Shared>, auth: AuthUser, Path(id): Path<String
         Some(c) => {
             sqlx::query("UPDATE duty_turns SET who = ? WHERE id = ? AND state = 'open'").bind(c).bind(t.id).execute(&state.db).await?;
             notify_once(&state, c, "duty_cover", &d.id, with(data(&state, &d).await, json!({ "note": note, "due_at": t.due_at }))).await;
-            crate::pushes::notice(c, "You're covering a duty", &d.title);
+            crate::pushes::notice(&state, c, "You're covering a duty", &d.title).await;
         }
         None => {
             if move_on(&state, &d, &t, "skipped", now_ms(), Some(&auth.id), &note).await? {
@@ -779,7 +779,7 @@ async fn send_reminder(state: &Shared, d: &Duty, t: &Turn, now: i64) {
     let w = waiting(state, d, &t.who).await;
     let v = with(data(state, d).await, json!({ "due_at": t.due_at, "late_days": late.map(|s| days_late(s, now)), "waiting": w.map(|x| x.0) }));
     notify_once(state, &t.who, "duty_due", &d.id, v).await;
-    crate::pushes::notice(&t.who, if late.is_some() { "A duty of yours is late" } else { "You have a duty today" }, &d.title);
+    crate::pushes::notice(state, &t.who, if late.is_some() { "A duty of yours is late" } else { "You have a duty today" }, &d.title).await;
 }
 
 // ------------------------------------------------------------------ showing them
@@ -1053,7 +1053,7 @@ async fn tick(state: &Shared, d: &Duty, now: i64) {
         if let Some(b) = boss(state, d).await.filter(|b| *b != t.who) {
             let v = with(data(state, d).await, json!({ "who": who(state, &t.who).await, "since": since, "late_days": days_late(since, now), "waiting": left, "reminded": d.remind }));
             notify_once(state, &b, "duty_late", &d.id, v).await;
-            crate::pushes::notice(&b, "A duty is late", &d.title);
+            crate::pushes::notice(state, &b, "A duty is late", &d.title).await;
             d.line(Line::itself("duties", format!("Told {{target}} it's late: {}", d.title)).target(&b).about(&t.who).tone("warn")).save(state).await;
         }
     }

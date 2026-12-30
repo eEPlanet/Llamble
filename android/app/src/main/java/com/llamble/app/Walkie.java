@@ -174,7 +174,7 @@ final class Walkie {
     }
 
     /** The phone itself is on silent, vibrate or Do Not Disturb. */
-    private static boolean silenced(Context c) {
+    static boolean silenced(Context c) {
         return c.getSystemService(AudioManager.class).getRingerMode() != AudioManager.RINGER_MODE_NORMAL
                 || c.getSystemService(NotificationManager.class).getCurrentInterruptionFilter() > NotificationManager.INTERRUPTION_FILTER_ALL;
     }

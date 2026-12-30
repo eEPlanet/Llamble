@@ -22,6 +22,8 @@ dm = ok(requests.post(B + "/api/users/@me/channels", headers=H(M), json={"recipi
 sdm = ok(requests.post(B + "/api/users/@me/channels", headers=H(M), json={"recipient_id": s_id}))["id"]
 party = ok(requests.post(B + "/api/parties", headers=H(M), json={"name": "Family", "user_ids": [d_id, s_id]}))["id"]
 kid = ok(requests.post(B + "/api/kids", headers=H(M), json={"username": "riley", "password": "kid-pass-123", "display_name": "Riley"}))
+WK = {"calls": False, "walkie": "save", "messages": False, "other": False}
+sil = lambda t, **kw: ok(requests.patch(B + "/api/silence", headers=H(t), json=kw))
 count = lambda: len(ok(requests.get(f"{B}/api/channels/{dm}/messages", headers=H(M))))
 last = lambda: ok(requests.get(f"{B}/api/channels/{dm}/messages", headers=H(M)))[0]["voice"]["walkie"]["to"][d_id]
 
@@ -60,23 +62,16 @@ with sync_playwright() as p:
     # the page always says what it's doing right now, and one place quiets it
     settings(dad); now = dad.locator(".wk-now"); sel = dad.locator(".wk-mode.on b")
     expect(sel).to_have_text("On"); expect(now).to_contain_text("It rings, and you tap"); expect(dad.locator(".wk-card")).to_have_count(0, timeout=9000); dad.screenshot(path=f"{SHOTS}/settings-new.png")
-    dad.click(".wk-mode:has-text('Silent')"); expect(sel).to_have_text("Silent"); expect(now).to_contain_text("Silent until you turn it on")
-    dad.click(".wk-for >> text=1 hour"); expect(sel).to_have_text("Silent"); expect(now).to_contain_text("Silent until "); expect(dad.locator(".wk-mode.on")).to_contain_text("then back on"); expect(dad.locator(".wk-for .primary")).to_have_count(0); expect(dad.locator(".wk-card")).to_have_count(0, timeout=9000); dad.wait_for_timeout(500); dad.screenshot(path=f"{SHOTS}/settings-silent.png")
-    ok(requests.patch(B + "/api/walkie", headers=H(D), json={"muted_until": int(time.time() * 1000) + 4000})); dad.reload(); dad.wait_for_timeout(1500); settings(dad); expect(sel).to_have_text("On", timeout=16000)
-    dad.click(".wk-mode:has-text('Silent')"); dad.click(".wk-for >> text=4 hours"); expect(now).to_contain_text("Silent until "); dad.click(".wk-mode:has-text('How everyone starts')"); expect(now).to_contain_text("It rings"); assert ok(requests.get(B + "/api/walkie", headers=H(D)))["prefs"]["muted_until"] == 0
+    sil(D, until=-1, what=WK); expect(now).to_contain_text("Silenced with the bell until you turn it off"); sil(D, until=0); expect(now).to_contain_text("It rings")
     dad.click(".wk-mode:has-text('Nobody can Walkie you')"); expect(sel).to_have_text("Off"); expect(dad.locator(".wk-who")).to_have_count(0); expect(row).to_have_count(0)
     dad.click(".wk-mode:has-text('How everyone starts')"); expect(row).to_be_visible()
-    # everyone blocked says so; Ring can get through too, without picking it first
+    # everyone blocked says so
     dad.locator(".perm-row:has-text('Everyone else') >> text=Block").click(); expect(now).to_contain_text("everyone below is blocked"); dad.locator(".perm-row:has-text('Everyone else') >> text=Ring").click()
-    dad.locator(".wk-who:has-text('Maya') select").select_option("always"); expect(dad.locator(".wk-who:has-text('Maya') .rs-seg .on")).to_have_text("Ring")
     # Dad picks who plays out loud
-    dad.click(".wk-who:has-text('Maya') >> text=Out loud"); dad.locator(".wk-who:has-text('Maya') select").select_option("urgent"); dad.click(".wk-who:has-text('Family') >> text=Out loud")
+    dad.click(".wk-who:has-text('Maya') >> text=Out loud"); dad.click(".wk-who:has-text('Family') >> text=Out loud")
     expect(now).to_contain_text("out loud from the ones you picked")
-    # a mute time that's running now is named
-    dad.click(".wk-add"); dad.wait_for_selector(".wk-edit"); dad.screenshot(path=f"{SHOTS}/settings-mute.png")
-    dad.locator(".wk-edit input[type=time]").nth(0).fill("08:00"); dad.locator(".wk-edit input[type=time]").nth(1).fill("08:00"); expect(dad.locator(".wk-edit")).to_contain_text("whole day"); dad.screenshot(path=f"{SHOTS}/x.png"); dad.click(".wk-edit >> text=Save silently"); dad.locator(".wk-edit button.primary").click()
-    expect(now).to_contain_text("Nights: silent until"); expect(now).to_contain_text("People you let through can still reach you"); now.scroll_into_view_if_needed(); dad.screenshot(path=f"{SHOTS}/settings-now.png")
-    dad.locator(".perm-row:has-text('Nights') >> text=Edit").click(); dad.click(".wk-edit >> text=Delete"); expect(now).to_contain_text("out loud from the ones you picked")
+    # one page has the quiet times: from here it's one tap
+    dad.click("text=Open Silence"); expect(dad.locator(".sil-settings")).to_be_visible(); settings(dad)
     dad.screenshot(path=f"{SHOTS}/settings-on.png"); close(dad)
     # Sam turned it off: no button there, and Maya's page says why
     ok(requests.patch(B + "/api/walkie", headers=H(S), json={"mode": "off"})); expect(maya.locator(f".dm-row[data-cid='{sdm}'] .row-walkie")).to_have_count(0)
@@ -93,13 +88,13 @@ with sync_playwright() as p:
     maya.click(".wk-close"); expect(big).to_have_count(0); hold(maya, row, 0.05)(); expect(big).to_be_visible(); maya.wait_for_timeout(800)
     assert count() == n, "nothing sent"
     # Dad mutes it: an ordinary one is saved, an urgent one plays
-    ok(requests.patch(B + "/api/walkie", headers=H(D), json={"mode": "silent", "muted_until": 0}))
+    ok(requests.patch(B + "/api/walkie", headers=H(D), json={"mode": "on"})); sil(D, until=-1, what=WK, through={dm: "urgent"})
     hold(maya, big, 1.5)(); expect(maya.locator(".wk-line")).to_have_text("Saved for later", timeout=8000)
     assert dad.locator(".wk-card").count() == 0
     maya.click(".vrec-urgent"); hold(maya, big, 1.5)(); dad.wait_for_selector(".wk-card.live.urgent", timeout=8000)
     expect(maya.locator(".wk-line")).to_have_text("Played out loud", timeout=8000); maya.wait_for_timeout(1800)
     # ring: nothing plays until Dad taps
-    ok(requests.patch(B + "/api/walkie", headers=H(D), json={"mode": "on", "places": {dm: {"how": "ring", "through": "urgent"}, party: {"how": "loud", "through": "urgent"}}}))
+    ok(requests.patch(B + "/api/walkie", headers=H(D), json={"places": {dm: {"how": "ring"}, party: {"how": "loud"}}})); sil(D, until=0)
     hold(maya, big, 1.5)(); dad.wait_for_selector(".wk-card >> text=Play"); expect(maya.locator(".wk-line")).to_have_text("Rang their phone", timeout=8000)
     dad.screenshot(path=f"{SHOTS}/ring.png"); dad.click(".wk-card >> text=Play"); expect(maya.locator(".wk-line")).to_have_text("Heard", timeout=8000)
     maya.click(".wk-close")

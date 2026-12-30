@@ -390,7 +390,7 @@ function VoiceRoom({ channel, chat, onChat }: { channel: Channel; chat: boolean;
         <button
           className={"call-btn" + (v.deafened ? " off" : "")}
           onClick={toggleDeafen}
-          title={v.deafened ? "Silent is on: you hear nobody and nobody hears you (movies and shared screens keep playing)" : "Silent: mic off and hear nobody (movies and shared screens keep playing)"}
+          title={v.deafened ? "You hear nobody and nobody hears you (movies and shared screens keep playing)" : "Mic off and hear nobody (movies and shared screens keep playing)"}
         >
           <Icon name={v.deafened ? "headsetOff" : "headset"} size={22} />
         </button>

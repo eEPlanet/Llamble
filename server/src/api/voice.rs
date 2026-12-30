@@ -371,9 +371,11 @@ pub async fn ring(State(state): State<Shared>, auth: AuthUser, Path(cid): Path<S
     ANSWERED.retain(|(c, _), _| c != &cid);
     let caller = get_user(&state.db, &auth.id).await.map(|u| u.display_name).unwrap_or_else(|_| "Someone".into());
     let place = if ch.kind == "party" { Some(ch.name.clone()) } else { None };
-    state.hub.send_users(&ids, "CALL_RING", &json!({ "channel_id": cid, "from": auth.id, "ring_id": id, "seconds": RING_SECS, "party": place, "urgent": urgent }));
     for u in &ids {
-        crate::pushes::call(u, &cid, id, &caller, place.as_deref(), &auth.id, false, urgent);
+        // silenced: nothing rings for them, and it ends as a missed call. The caller isn't told
+        let Some(through) = crate::silence::alert(&state, &ch, &auth.id, u, urgent, false).await else { continue };
+        state.hub.send_user(u, "CALL_RING", &json!({ "channel_id": cid, "from": auth.id, "ring_id": id, "seconds": RING_SECS, "party": place, "urgent": urgent }));
+        crate::pushes::call(u, &cid, id, &caller, place.as_deref(), &auth.id, false, urgent, through);
     }
     // nobody answered in time
     let (st, c) = (state.clone(), cid.clone());
@@ -449,9 +451,11 @@ pub async fn refresh_video(state: &Shared, ch: &crate::models::Channel, uid: &st
 }
 
 /// "📞 Missed call" in the chat, from the caller, so the other person sees it later.
+/// (the bell knows it by this: pushes.rs)
+pub const MISSED: &str = "📞 Missed call";
 async fn missed_call_note(state: &Shared, cid: &str, from: &str) {
     let who = AuthUser { id: from.to_string(), is_admin: false, is_master: false, is_kid: false, token_hash: String::new() };
-    let req = crate::api::messages::CreateMsg { content: "📞 Missed call".into(), reply_to: None, attachments: vec![], nonce: None, effect: None, shared_from: None, voice: None, ..Default::default() };
+    let req = crate::api::messages::CreateMsg { content: MISSED.into(), reply_to: None, attachments: vec![], nonce: None, effect: None, shared_from: None, voice: None, ..Default::default() };
     let _ = crate::api::messages::create_message(State(state.clone()), who, Path(cid.to_string()), axum::http::HeaderMap::new(), Json(req)).await;
 }
 
@@ -684,9 +688,11 @@ pub async fn add_to_call(State(state): State<Shared>, auth: AuthUser, Path(cid):
     };
     let caller = get_user(&state.db, &auth.id).await.map(|u| u.display_name).unwrap_or_else(|_| "Someone".into());
     let place: String = sqlx::query_scalar("SELECT name FROM channels WHERE id = ?").bind(&pid).fetch_one(&state.db).await.unwrap_or_default();
+    let party = load_channel(&state.db, &pid).await?;
     for u in &added {
+        let Some(through) = crate::silence::alert(&state, &party, &auth.id, u, false, false).await else { continue };
         state.hub.send_users(&[u.clone()], "CALL_RING", &json!({ "channel_id": pid, "from": auth.id, "ring_id": ring_id, "seconds": RING_SECS, "party": place, "with": in_call }));
-        crate::pushes::call(u, &pid, ring_id, &caller, Some(&place), &auth.id, false, false);
+        crate::pushes::call(u, &pid, ring_id, &caller, Some(&place), &auth.id, false, false, through);
     }
     let (st, c) = (state.clone(), pid.clone());
     tokio::spawn(async move {

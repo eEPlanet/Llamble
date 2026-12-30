@@ -31,6 +31,8 @@ import { LobbySide, lobbyTitle } from "./GameHub";
 import { setGameVoiceWanted, useGameVoice } from "../gamevoice";
 import { hotkeyLabel } from "../overlay";
 import { openBugReport } from "./BugReport";
+import { useNow } from "../silence";
+import { SilenceBar, SilenceBell, silencedLine } from "./Silence";
 import { WalkieButton } from "./Walkie";
 
 export function Sidebar() {
@@ -39,6 +41,7 @@ export function Sidebar() {
     <aside className="sidebar">
       {gid === "@home" ? <HomeSidebar /> : isMessages(gid) ? <MessagesSidebar tab={gid as MsgTab} /> : gid === "@friends" ? <FriendsSidebar /> : isGameHub(gid) ? <GameHubSidebar scope={gid} /> : isAppView(gid) || isDeviceAppView(gid) ? <HomeSidebar /> : gid === "@lobby" ? <LobbySidebar /> : <ChannelList guildId={gid} />}
       <VoicePanel />
+      <SilenceBar />
       <UserPanel />
     </aside>
   );
@@ -932,6 +935,7 @@ function UserPanel() {
   const me = useStore((s) => s.me);
   const my = useStore((s) => s.myStatus);
   const v = useVoice();
+  const silenced = useNow();
   const setMine = (next: Partial<typeof my>) => {
     const m = { ...useStore.getState().myStatus, ...next };
     localStorage.setItem("llamble.status", m.status);
@@ -964,15 +968,16 @@ function UserPanel() {
         <div className="user-panel-names">
           <div className="ellipsis bold">{me.display_name}</div>
           <div className="ellipsis muted small" title="Tap to change your status">
-            {STATUS_LABEL[my.status]}
+            {silenced.why && my.status !== "dnd" ? silencedLine(silenced) : STATUS_LABEL[my.status]}
             {my.hide_activity ? " · hidden" : ""} ▾
           </div>
         </div>
       </div>
+      <SilenceBell />
       <button className={"icon-btn" + (v.muted ? " red" : "")} title={`${v.muted ? "Unmute" : "Mute"} (${hotkeyLabel("mute")})`} onClick={toggleMute}>
         <Icon name={v.muted ? "micOff" : "mic"} size={18} />
       </button>
-      <button className={"icon-btn" + (v.deafened ? " red" : "")} title={`${v.deafened ? "Silent is on: you hear nobody and nobody hears you" : "Silent: mic off and hear nobody"} (${hotkeyLabel("deafen")})`} onClick={toggleDeafen}>
+      <button className={"icon-btn" + (v.deafened ? " red" : "")} title={`${v.deafened ? "You hear nobody and nobody hears you" : "Mic off and hear nobody"} (${hotkeyLabel("deafen")})`} onClick={toggleDeafen}>
         <Icon name={v.deafened ? "headsetOff" : "headset"} size={18} />
       </button>
       <FriendsButton />

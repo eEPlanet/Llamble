@@ -1,3 +1,4 @@
+import { quiet } from "./silence";
 import { initReplay } from "./replay";
 import { useEffect, useState } from "react";
 import { EmailResetLanding } from "./components/Recovery";
@@ -178,7 +179,8 @@ export default function App() {
           },
           true,
         );
-        if (localStorage.getItem("llamble.status") === "dnd") return;
+        // (what a silenced call leaves behind is as quiet as the call was)
+        if (quiet("messages") || ((msg.voice?.voicemail || msg.content === "📞 Missed call") && quiet("calls"))) return;
         sounds.message();
         window.llambleNative?.flash();
         if (localStorage.getItem("llamble.notifications") !== "off" && "Notification" in window) {
