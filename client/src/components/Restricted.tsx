@@ -142,6 +142,9 @@ function AllSwitches({ l, change, servers, o, reload, done }: { l: Limits; chang
             {sw("links", "Post links", "Off: a message with a web link isn't sent")}
             {sw("react", "Reactions and GIFs", "GIFs come from this instance's own library")}
             {sw("voice_messages", "Voice messages", "Recordings sent in a chat. Uses storage")}
+            <Row name="Walkie" about="Hold to talk in DMs and parties. Needs text chat at Read">
+              <Seg label="Walkie" of={[["off", "Off"], ["listen", "Listen"], ["talk", "Talk"]]} v={l.walkie ?? "off"} set={(walkie) => pick({ walkie })} />
+            </Row>
           </section>
           <section className="rs-group">
             <h3>🔊 Voice</h3>

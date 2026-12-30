@@ -9,6 +9,7 @@ export interface Limits {
   links: boolean;
   react: boolean;
   voice_messages: boolean;
+  walkie: "off" | "listen" | "talk";
   voice: "off" | "listen" | "talk";
   camera: boolean;
   screen: boolean;

@@ -4,6 +4,10 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
 
+    <!-- one tap to let Llamble keep listening while the phone sleeps (Walkie). Google Play reviews
+         apps that ask this way, so its build opens Android's own list instead (Walkie.allow) -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
     <application>
         <receiver android:name="com.llamble.app.UpdateResult" android:exported="false" />
     </application>

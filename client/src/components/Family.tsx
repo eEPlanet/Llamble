@@ -1,4 +1,6 @@
 // Family: kid accounts and their parents. Also the password-reset approvals list.
+import { KidWalkieRows } from "./Walkie";
+import type { KidWalkie } from "../walkie";
 import { RATINGS } from "../gamehub";
 import { useEffect, useState } from "react";
 import { KidAlarms } from "./Alarms";
@@ -24,6 +26,7 @@ interface Kid {
     games_max_rating?: string;
     games_host?: boolean;
     games_always_relay?: boolean;
+    walkie?: KidWalkie;
     quiet: { enabled: boolean; start: string; end: string; days: number[]; utc_offset_min: number };
   };
   requests: { id: string; kind: "dm" | "join"; target: any; created_at: number }[];
@@ -307,6 +310,7 @@ function KidCard({ k, open, onToggle, onChange, me }: { k: Kid; open: boolean; o
           <Row title="Always use the relay in games" desc="Games hosted on someone's PC go through the Llamble instead of connecting straight to the host, so neither side sees the other's internet address.">
             <Toggle on={!!s.games_always_relay} onChange={(on) => set({ games_always_relay: on })} />
           </Row>
+          {s.walkie && <KidWalkieRows w={s.walkie} name={k.user.display_name} set={(walkie) => set({ walkie })} />}
           <Row title="Quiet hours" desc="No chatting or calls during these hours.">
             <Toggle on={s.quiet.enabled} onChange={(on) => setQuiet({ enabled: on })} />
           </Row>

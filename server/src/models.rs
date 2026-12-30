@@ -191,6 +191,9 @@ pub struct VoiceNote {
     pub voicemail: bool,
     /// e.g. "from the Game Night call"
     pub about: Option<String>,
+    /// said over Walkie: what became of it at each person, and when it deletes itself
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub walkie: Option<crate::walkie::WalkieNote>,
 }
 
 #[derive(FromRow, Clone, Debug)]
@@ -313,16 +316,25 @@ pub async fn hydrate_messages(pool: &SqlitePool, rows: Vec<MessageRow>) -> sqlx:
     // voice messages
     let mut voices: HashMap<String, VoiceNote> = HashMap::new();
     if !rows.is_empty() {
-        let q = format!("SELECT message_id, duration_ms, urgent, transcript, status, voicemail, about FROM voice_notes WHERE message_id IN ({})", placeholders(rows.len()));
-        let mut qq = sqlx::query_as::<_, (String, i64, bool, Option<String>, String, bool, Option<String>)>(&q);
+        let q = format!("SELECT message_id, duration_ms, urgent, transcript, status, voicemail, about, walkie, kept FROM voice_notes WHERE message_id IN ({})", placeholders(rows.len()));
+        let mut qq = sqlx::query_as::<_, (String, i64, bool, Option<String>, String, bool, Option<String>, bool, bool)>(&q);
         for r in &rows {
             qq = qq.bind(&r.id);
         }
-        for (mid, duration_ms, urgent, transcript, status, voicemail, about) in qq.fetch_all(pool).await? {
-            voices.insert(mid, VoiceNote { duration_ms, urgent, transcript, status, acks: vec![], voicemail, about });
+        let mut walkies = vec![];
+        for (mid, duration_ms, urgent, transcript, status, voicemail, about, walkie, kept) in qq.fetch_all(pool).await? {
+            if walkie {
+                walkies.push((mid.clone(), rows.iter().find(|r| r.id == mid).map(|r| r.created_at).unwrap_or(0), kept));
+            }
+            voices.insert(mid, VoiceNote { duration_ms, urgent, transcript, status, acks: vec![], voicemail, about, walkie: None });
         }
-        if voices.values().any(|v| v.urgent || v.voicemail) {
-            let ids: Vec<&String> = voices.iter().filter(|(_, v)| v.urgent || v.voicemail).map(|(k, _)| k).collect();
+        for (mid, w) in crate::walkie::notes(pool, &walkies).await? {
+            if let Some(v) = voices.get_mut(&mid) {
+                v.walkie = Some(w);
+            }
+        }
+        if voices.values().any(|v| v.urgent || v.voicemail || v.walkie.is_some()) {
+            let ids: Vec<&String> = voices.iter().filter(|(_, v)| v.urgent || v.voicemail || v.walkie.is_some()).map(|(k, _)| k).collect();
             let q = format!("SELECT message_id, user_id FROM voice_acks WHERE message_id IN ({}) ORDER BY at", placeholders(ids.len()));
             let mut qq = sqlx::query_as::<_, (String, String)>(&q);
             for id in &ids {
@@ -443,7 +455,7 @@ pub async fn load_member(pool: &SqlitePool, guild_id: &str, user_id: &str) -> sq
 
 pub const CHANNEL_COLS: &str = "c.id, c.guild_id, c.kind, c.name, c.topic, c.parent_id, c.position, c.created_at, c.retention_days, c.locked, c.style, c.app_id, c.game, c.access,
     (SELECT MAX(m.id) FROM messages m WHERE m.channel_id = c.id) AS last_message_id,
-    (SELECT MAX(m.id) FROM messages m WHERE m.channel_id = c.id AND NOT EXISTS (SELECT 1 FROM voice_notes v WHERE v.message_id = m.id AND v.voicemail = 1)) AS last_alert_id";
+    (SELECT MAX(m.id) FROM messages m WHERE m.channel_id = c.id AND NOT EXISTS (SELECT 1 FROM voice_notes v WHERE v.message_id = m.id AND (v.voicemail = 1 OR v.walkie = 1))) AS last_alert_id";
 
 pub async fn load_channel(pool: &SqlitePool, id: &str) -> sqlx::Result<Channel> {
     sqlx::query_as::<_, Channel>(&format!("SELECT {CHANNEL_COLS} FROM channels c WHERE c.id = ?"))

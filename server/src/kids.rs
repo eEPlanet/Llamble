@@ -57,6 +57,8 @@ pub struct KidSettings {
     pub games_host: bool,
     /// player-hosted games always go through the relay for this kid
     pub games_always_relay: bool,
+    /// Walkie: off until a parent turns it on
+    pub walkie: crate::walkie::KidWalkie,
 }
 
 impl Default for KidSettings {
@@ -72,6 +74,7 @@ impl Default for KidSettings {
             games_max_rating: "e".into(),
             games_host: false,
             games_always_relay: false,
+            walkie: Default::default(),
         }
     }
 }
@@ -383,11 +386,15 @@ pub async fn update_kid_settings(State(state): State<Shared>, auth: AuthUser, Pa
     if !crate::games::RATINGS.contains(&s.games_max_rating.as_str()) {
         return Err(AppError::bad("games_max_rating must be e, e10, t, m or ao"));
     }
+    if !["parents", "family", "approved", "none"].contains(&s.walkie.loud.as_str()) {
+        return Err(AppError::bad("walkie.loud must be parents, family, approved or none"));
+    }
     sqlx::query("INSERT OR REPLACE INTO kid_settings (kid_id, value) VALUES (?,?)")
         .bind(&kid)
         .bind(serde_json::to_string(&s).unwrap())
         .execute(&state.db)
         .await?;
+    crate::walkie::changed(&state, &kid).await;
     Ok(Json(kid_json(&state, &kid).await?))
 }
 

@@ -40,6 +40,8 @@ pub struct Limits {
     /// reactions and GIFs
     pub react: bool,
     pub voice_messages: bool,
+    /// off | listen | talk (needs text chat at least to read)
+    pub walkie: String,
     /// off | listen | talk
     pub voice: String,
     pub camera: bool,
@@ -87,6 +89,7 @@ impl Default for Limits {
             links: false,
             react: false,
             voice_messages: false,
+            walkie: "off".into(),
             voice: "off".into(),
             camera: false,
             screen: false,
@@ -123,6 +126,7 @@ impl Limits {
         let one = |v: &str, of: &[&str], what: &str| if of.contains(&v) { Ok(()) } else { Err(AppError::bad(format!("{what} must be one of: {}", of.join(", ")))) };
         one(&self.text, &["off", "read", "write"], "text")?;
         one(&self.voice, &["off", "listen", "talk"], "voice")?;
+        one(&self.walkie, &["off", "listen", "talk"], "walkie")?;
         one(&self.dms, &["none", "these", "servers"], "dms")?;
         one(&self.parties, &["none", "these", "any"], "parties")?;
         one(&self.see_people, &["places", "everyone"], "see_people")?;
@@ -312,7 +316,7 @@ pub fn gate(uid: &str, method: &Method, path: &str) -> Option<&'static str> {
         ("voices", ..) if !read => when(l.ai, AI),
         ("watch", "library", _) if !read => Some(OFF),
         ("watch", ..) => when(l.watch != "off", WATCH),
-        ("files", "", _) => when(l.upload || l.picture || l.voice_messages, FILES),
+        ("files", "", _) => when(l.upload || l.picture || l.voice_messages || l.walkie == "talk", FILES),
         ("gifs", ..) if last == "favorite" => when(l.react, OFF),
         ("gifs", ..) => when(if read { l.react } else { l.upload && l.react }, "GIFs are turned off for your account."),
         ("notes", ..) => when(l.text != "off" && (read || matches!(last, "read" | "dismiss" | "undismiss") || l.writes()), WRITE),
@@ -337,7 +341,7 @@ pub fn gate(uid: &str, method: &Method, path: &str) -> Option<&'static str> {
         ("guilds", ..) => None,
         ("channels", _, "messages") => match (read, at(3), last) {
             (true, ..) => when(l.text != "off", OFF),
-            (_, "", _) => when(l.writes() || l.voice_messages, WRITE),
+            (_, "", _) => when(l.writes() || l.voice_messages || l.walkie == "talk", WRITE),
             _ => None,
         },
         ("channels", _, "search" | "forum") => when(l.text != "off", OFF),
@@ -352,6 +356,7 @@ pub fn gate(uid: &str, method: &Method, path: &str) -> Option<&'static str> {
         ("channels", _, "space-type") => when(l.apps, APPS),
         ("channels", _, "" | "access" | "lock" | "ack" | "follow") => None,
         ("users", _, "greeting") if last == "preview" => when(l.picture, OFF),
+        ("walkie", ..) => when(read || l.walkie != "off", "Walkie is turned off for your account."),
         // their own account, and things that only concern them
         ("users" | "me" | "auth" | "notifications" | "voicemail" | "voice" | "alarms" | "schedule" | "board-prefs" | "blocks" | "reports" | "bugs" | "tickets" | "support" | "reset-requests" | "town", ..) => None,
         // anything else: they may look, not change
@@ -370,8 +375,8 @@ fn mask_bits(l: &Limits, mut p: i64) -> i64 {
             p &= !bits;
         }
     };
-    drop(l.writes() || l.voice_messages, perms::SEND);
-    drop(l.upload || l.voice_messages, perms::ATTACH);
+    drop(l.writes() || l.voice_messages || l.walkie == "talk", perms::SEND);
+    drop(l.upload || l.voice_messages || l.walkie == "talk", perms::ATTACH);
     drop(l.links, perms::EMBED_LINKS);
     drop(l.react, perms::REACT);
     drop(l.writes(), perms::MENTION_EVERYONE);
@@ -692,7 +697,7 @@ pub async fn upload_ok(pool: &SqlitePool, uid: &str, mime: &str, size: i64) -> A
     let Some(r) = of(uid) else { return Ok(()) };
     let l = &r.limits;
     let small = size <= 10 * MB;
-    let ok = l.upload || (small && ((l.picture && mime.starts_with("image/")) || ((l.picture || l.voice_messages) && mime.starts_with("audio/"))));
+    let ok = l.upload || (small && ((l.picture && mime.starts_with("image/")) || ((l.picture || l.voice_messages || l.walkie == "talk") && mime.starts_with("audio/"))));
     if !ok {
         return Err(AppError::forbidden_msg("Uploading is turned off for your account."));
     }

@@ -158,7 +158,7 @@ export default function App() {
         const msg = d as Message & { effect?: string };
         if (!s.me || msg.author.id === s.me.id) return;
         const ch = s.channels[msg.channel_id];
-        if (!ch) return;
+        if (!ch || msg.voice?.walkie) return; // (Walkie plays or rings by itself)
         const focused = window.llambleNative ? await window.llambleNative.isFocused() : document.hasFocus();
         const viewing = focused && currentChannelId() === ch.id;
         if (currentChannelId() === ch.id && document.visibilityState === "visible") {

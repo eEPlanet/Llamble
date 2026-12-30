@@ -107,6 +107,9 @@ pub struct VoiceIn {
     pub voicemail: bool,
     /// e.g. "from the Game Night call"
     pub about: Option<String>,
+    /// said over Walkie (DMs and parties only; see walkie.rs)
+    #[serde(default)]
+    pub walkie: bool,
 }
 
 /// screen effects a message can carry
@@ -125,7 +128,10 @@ pub async fn create_message(State(state): State<Shared>, auth: AuthUser, Path(ci
     }
     let p = require_channel(&state.db, &ch, &auth.id, need).await?;
     space_chat_open(&state, &ch, &auth.id)?;
-    crate::kids::check_quiet(&state, &auth.id).await?;
+    let walkie = req.voice.as_ref().map(|v| v.walkie).unwrap_or(false);
+    if !walkie || !crate::walkie::quiet_exception(&state, &ch, &auth.id).await {
+        crate::kids::check_quiet(&state, &auth.id).await?;
+    }
     if ch.guild_id.is_none() {
         let others: Vec<String> = sqlx::query_scalar("SELECT user_id FROM dm_members WHERE channel_id = ? AND user_id != ?").bind(&ch.id).bind(&auth.id).fetch_all(&state.db).await?;
         // a 1-on-1 DM with someone either of you has blocked is closed
@@ -154,7 +160,10 @@ pub async fn create_message(State(state): State<Shared>, auth: AuthUser, Path(ci
                 files += 1;
             }
         }
-        crate::restrict::message_ok(&auth.id, &content, req.voice.is_some(), files)?;
+        // (whether they may talk over Walkie is asked below, with who they can reach)
+        if !walkie {
+            crate::restrict::message_ok(&auth.id, &content, req.voice.is_some(), files)?;
+        }
         let extra: Vec<&str> = req.title.iter().chain(&req.tags).map(|s| s.as_str()).chain(req.voice.as_ref().and_then(|v| v.about.as_deref())).collect();
         crate::restrict::links_ok(&auth.id, &extra)?;
     }
@@ -199,7 +208,15 @@ pub async fn create_message(State(state): State<Shared>, auth: AuthUser, Path(ci
         if v.voicemail && p & perms::CONNECT == 0 {
             return Err(perms::refusal(&state.db, &ch, &auth.id, perms::CONNECT, AppError::forbidden()).await);
         }
+        if v.walkie && (v.voicemail || !content.trim().is_empty()) {
+            return Err(AppError::bad("a Walkie message is only a recording"));
+        }
     }
+    // who hears it, and how: decided before it's stored, so "Walkie is off" stores nothing
+    let walkie_to = match &req.voice {
+        Some(v) if v.walkie => crate::walkie::before_send(&state, &ch, &auth.id, v.urgent, v.duration_ms).await?,
+        _ => vec![],
+    };
     let reply_to = match req.reply_to {
         Some(r) => {
             let ok: Option<i64> = sqlx::query_scalar("SELECT 1 FROM messages WHERE id = ? AND channel_id = ?")
@@ -237,9 +254,10 @@ pub async fn create_message(State(state): State<Shared>, auth: AuthUser, Path(ci
     let can_transcribe = crate::voicebot::can_transcribe(&state).await;
     if let Some(v) = &req.voice {
         let about = v.about.as_deref().map(|a| a.trim().chars().take(80).collect::<String>()).filter(|a| !a.is_empty());
-        sqlx::query("INSERT INTO voice_notes (message_id, duration_ms, urgent, status, voicemail, about) VALUES (?,?,?,?,?,?)")
-            .bind(&id).bind(v.duration_ms.clamp(0, 15 * 60_000)).bind(v.urgent).bind(if can_transcribe { "pending" } else { "none" }).bind(v.voicemail).bind(about)
+        sqlx::query("INSERT INTO voice_notes (message_id, duration_ms, urgent, status, voicemail, about, walkie) VALUES (?,?,?,?,?,?,?)")
+            .bind(&id).bind(v.duration_ms.clamp(0, 15 * 60_000)).bind(v.urgent).bind(if can_transcribe { "pending" } else { "none" }).bind(v.voicemail).bind(about).bind(v.walkie)
             .execute(&mut *tx).await?;
+        crate::walkie::store(&mut tx, &id, &walkie_to).await?;
     }
     if let Some(f) = &forum {
         crate::api::forum::store(&mut tx, &id, &cid, f).await?;
@@ -275,7 +293,9 @@ pub async fn create_message(State(state): State<Shared>, auth: AuthUser, Path(ci
         }
     }
     if let Some(v) = &req.voice {
-        if v.urgent {
+        if v.walkie {
+            crate::walkie::sent(&state, &ch, &payload, &walkie_to).await;
+        } else if v.urgent {
             crate::pushes::urgent(&state, &ch, &payload, &auth.id).await;
         }
         if can_transcribe {
@@ -699,9 +719,13 @@ pub async fn apply_retention(state: &Shared) -> u64 {
 pub async fn ack_voice(State(state): State<Shared>, auth: AuthUser, Path((cid, mid)): Path<(String, String)>) -> ApiResult<Json<Value>> {
     let ch = load_channel(&state.db, &cid).await?;
     require_channel(&state.db, &ch, &auth.id, perms::VIEW).await?;
-    let kind: Option<(bool, bool)> = sqlx::query_as("SELECT v.urgent, v.voicemail FROM voice_notes v JOIN messages m ON m.id = v.message_id WHERE v.message_id = ? AND m.channel_id = ?")
+    let kind: Option<(bool, bool, bool)> = sqlx::query_as("SELECT v.urgent, v.voicemail, v.walkie FROM voice_notes v JOIN messages m ON m.id = v.message_id WHERE v.message_id = ? AND m.channel_id = ?")
         .bind(&mid).bind(&cid).fetch_optional(&state.db).await?;
-    if !matches!(kind, Some((true, _)) | Some((_, true))) {
+    if let Some((.., true)) = kind {
+        crate::walkie::became(&state, &ch, &auth.id, &mid, "heard", false).await?;
+        return Ok(Json(serde_json::to_value(load_message(&state.db, &mid).await?).unwrap()));
+    }
+    if !matches!(kind, Some((true, ..)) | Some((_, true, _))) {
         return Err(AppError::bad("not an urgent voice message or a voicemail"));
     }
     sqlx::query("INSERT OR IGNORE INTO voice_acks (message_id, user_id, at) VALUES (?,?,?)").bind(&mid).bind(&auth.id).bind(now_ms()).execute(&state.db).await?;
@@ -719,7 +743,7 @@ pub async fn ack_voice(State(state): State<Shared>, auth: AuthUser, Path((cid, m
 /// message). Counts as heard.
 pub async fn remove_voicemail(State(state): State<Shared>, auth: AuthUser, Path(mid): Path<String>) -> ApiResult<Json<Value>> {
     let ok: Option<String> = sqlx::query_scalar(
-        "SELECT m.id FROM messages m JOIN voice_notes v ON v.message_id = m.id JOIN dm_members d ON d.channel_id = m.channel_id WHERE m.id = ? AND v.voicemail = 1 AND d.user_id = ?",
+        "SELECT m.id FROM messages m JOIN voice_notes v ON v.message_id = m.id JOIN dm_members d ON d.channel_id = m.channel_id WHERE m.id = ? AND (v.voicemail = 1 OR v.walkie = 1) AND d.user_id = ?",
     )
     .bind(&mid)
     .bind(&auth.id)
@@ -736,10 +760,13 @@ pub async fn remove_voicemail(State(state): State<Shared>, auth: AuthUser, Path(
 pub async fn voicemail(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json<Value>> {
     let rows = sqlx::query_as::<_, crate::models::MessageRow>(&format!(
         "SELECT {} FROM messages WHERE id IN (SELECT v.message_id FROM voice_notes v JOIN messages m ON m.id = v.message_id JOIN dm_members d ON d.channel_id = m.channel_id \
-         WHERE v.voicemail = 1 AND d.user_id = ? AND m.author_id != ? \
+         LEFT JOIN walkie_to w ON w.message_id = v.message_id AND w.user_id = d.user_id \
+         WHERE ((v.voicemail = 1 AND ?) OR (v.walkie = 1 AND w.live = 0 AND ?)) AND d.user_id = ? AND m.author_id != ? \
          AND NOT EXISTS (SELECT 1 FROM voicemail_removed r WHERE r.message_id = v.message_id AND r.user_id = d.user_id)) ORDER BY id DESC LIMIT 200",
         crate::models::MSG_COLS.split(", ").map(|c| c.to_string()).collect::<Vec<_>>().join(", ")
     ))
+    .bind(crate::features::now().calls())
+    .bind(crate::walkie::on())
     .bind(&auth.id)
     .bind(&auth.id)
     .fetch_all(&state.db)

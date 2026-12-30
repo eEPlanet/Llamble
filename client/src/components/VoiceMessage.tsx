@@ -7,6 +7,7 @@ import { homeOf, selectChannel, useStore } from "../store";
 import { toast } from "../ui";
 import type { Message } from "../types";
 import { Avatar, Icon } from "./common";
+import { WalkieReceipts } from "./Walkie";
 import { create } from "zustand";
 
 export function VoiceNote({ msg }: { msg: Message }) {
@@ -24,18 +25,23 @@ export function VoiceNote({ msg }: { msg: Message }) {
     if (!a) return;
     if (a.paused) {
       a.play().catch(() => {});
-      if ((v.urgent || v.voicemail) && !mine && !acked) {
+      if ((v.urgent || v.voicemail || v.walkie) && !mine && !acked) {
         markHeard(msg, me!);
-        ackVoice(msg.channel_id, msg.id).then(() => v.voicemail && refreshVoicemailCount());
+        ackVoice(msg.channel_id, msg.id).then(() => (v.voicemail || v.walkie) && refreshVoicemailCount());
       }
     } else a.pause();
   };
   const dur = v.duration_ms || 1;
   return (
     <div className={"vnote" + (v.urgent ? " urgent" : "")}>
-      {(v.urgent || v.voicemail) && (
+      {(v.urgent || v.voicemail || v.walkie) && (
         <div className="vnote-flag">
           {v.urgent && "URGENT "}
+          {v.walkie && (
+            <span className="vnote-wk">
+              <Icon name="walkie" size={13} /> Walkie
+            </span>
+          )}
           {v.voicemail && <span className="vnote-vm">VOICEMAIL{v.about ? ` · ${v.about}` : ""}</span>}
         </div>
       )}
@@ -50,7 +56,7 @@ export function VoiceNote({ msg }: { msg: Message }) {
         {file && (
           <button
             className="vnote-save"
-            onClick={() => saveRecording(file.id, `${v.voicemail ? "Voicemail" : "Voice message"} from ${msg.author.display_name} ${new Date(msg.created_at).toISOString().slice(0, 10)}`)}
+            onClick={() => saveRecording(file.id, `${v.walkie ? "Walkie" : v.voicemail ? "Voicemail" : "Voice message"} from ${msg.author.display_name} ${new Date(msg.created_at).toISOString().slice(0, 10)}`)}
             title="Save as an MP3"
             aria-label="Save as an MP3"
           >
@@ -74,7 +80,16 @@ export function VoiceNote({ msg }: { msg: Message }) {
         {v.status === "pending" && <span className="muted">Writing it out…</span>}
         {v.status === "failed" && <span className="muted">Couldn't write this one out.</span>}
       </div>
-      {v.urgent && (
+      {v.walkie && (
+        <div className="wk-foot">
+          {mine ? <WalkieReceipts msg={msg} /> : <span className="wk-said">{acked ? "Heard" : "Not heard yet"}</span>}
+          <button className="btn small link" onClick={() => api(`/api/walkie/${msg.id}/keep`, { body: { on: !v.walkie!.kept } }).then(() => window.dispatchEvent(new Event("llamble-voicemail"))).catch((e) => toast(e.message, "error"))}>
+            {v.walkie.kept ? "Kept" : "Keep"}
+          </button>
+          {!v.walkie.kept && <span className="muted small">{leftOf(v.walkie.until)}</span>}
+        </div>
+      )}
+      {v.urgent && !v.walkie && (
         <div className="vnote-acks">
           {!mine && !acked && (
             <button className="btn small danger" onClick={() => ackVoice(msg.channel_id, msg.id)}>
@@ -345,7 +360,7 @@ function markHeard(msg: Message, me: string) {
   const list = s.messages[msg.channel_id];
   if (list) useStore.setState({ messages: { ...s.messages, [msg.channel_id]: list.map((m) => (m.id === msg.id && m.voice ? { ...m, voice: { ...m.voice, acks: [...m.voice.acks, me] } } : m)) } });
   window.dispatchEvent(new CustomEvent("llamble-voicemail-heard", { detail: msg.id }));
-  if (msg.voice?.voicemail) useVoicemailCount.setState((c) => ({ n: Math.max(0, c.n - 1) }));
+  if (msg.voice?.voicemail || msg.voice?.walkie) useVoicemailCount.setState((c) => ({ n: Math.max(0, c.n - 1) }));
 }
 
 /** The Voicemail tab's list: one row per voicemail (who, when, NEW). Tap one and it opens
@@ -376,13 +391,13 @@ export function VoicemailInbox() {
       .then(() => {
         setList((l) => l?.filter((x) => x.id !== m.id) ?? l);
         refreshVoicemailCount();
-        toast("Voicemail deleted. It's still in your chat with " + m.author.display_name + ".");
+        toast((m.voice?.walkie ? "Taken out of Voicemail." : "Voicemail deleted.") + " It's still in your chat with " + m.author.display_name + ".");
       })
       .catch((e) => toast(e.message, "error"));
   return (
     <div className="channel-scroll vm-list">
       {list === null && <p className="muted small pad">Loading…</p>}
-      {list?.length === 0 && <p className="muted small pad">No voicemail. When someone calls and you don't answer, the message they leave shows up here.</p>}
+      {list?.length === 0 && <p className="muted small pad">No voicemail. When someone calls and you don't answer, the message they leave shows up here. So do Walkie messages you missed.</p>}
       {list?.map((m) => {
         const ch = channels[m.channel_id];
         const heard = !!me && m.voice!.acks.includes(me);
@@ -397,6 +412,7 @@ export function VoicemailInbox() {
                   {m.author.display_name} {!heard && <span className="vmail-new">NEW</span>}
                 </span>
                 <span className="muted small ellipsis">
+                  {m.voice?.walkie ? "Walkie · " : ""}
                   {fmtWhen(m.created_at)} · {fmtMs(m.voice!.duration_ms)}
                   {where ? ` · ${where}` : ""}
                 </span>
@@ -439,6 +455,12 @@ export function VoicemailPage() {
       <p className="muted">Messages people left when you didn't answer. Pick one on the left to play it, save it as an MP3 or delete it.</p>
     </div>
   );
+}
+
+/** "Deletes itself in 3 days" */
+function leftOf(until: number) {
+  const h = Math.max(1, Math.round((until - Date.now()) / 3_600_000));
+  return `Deletes itself in ${h < 36 ? `${h} hour${h === 1 ? "" : "s"}` : `${Math.round(h / 24)} days`}`;
 }
 
 function fmtWhen(t: string | number) {

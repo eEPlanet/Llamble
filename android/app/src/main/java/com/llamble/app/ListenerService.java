@@ -85,6 +85,8 @@ public class ListenerService extends Service {
             return START_NOT_STICKY;
         }
         if (loop == null) {
+            Notify.channels(this); // after an update, before Llamble is opened: new kinds of notices
+            if (Walkie.playing == null) Walkie.restore(this);
             loop = new Thread(this::run, "llamble-listener");
             loop.start();
             ((ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE)).registerDefaultNetworkCallback(netBack);
@@ -189,7 +191,7 @@ public class ListenerService extends Service {
     }
 
     private void show(String data) {
-        if (appVisible && !data.contains("\"call_end\"") && !data.contains("\"urgent_end\"")) return;
+        if (appVisible && !data.contains("\"call_end\"") && !data.contains("\"urgent_end\"") && !data.contains("\"walkie_end\"")) return;
         try {
             JSONObject m = new JSONObject(data);
             String kind = m.optString("kind");
@@ -199,6 +201,14 @@ public class ListenerService extends Service {
             }
             if ("urgent".equals(kind)) {
                 Notify.urgent(this, m.optString("tag"), m.optString("title"), m.optString("body"), m.optString("channel_id"));
+                return;
+            }
+            if ("walkie".equals(kind)) {
+                Walkie.incoming(this, m);
+                return;
+            }
+            if ("walkie_end".equals(kind)) {
+                Walkie.ended(this, m.optString("tag"));
                 return;
             }
             if ("call_end".equals(kind) || "urgent_end".equals(kind)) {

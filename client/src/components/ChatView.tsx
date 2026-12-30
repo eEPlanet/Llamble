@@ -9,6 +9,7 @@ import { Avatar, BotTag, Icon, formatDay } from "./common";
 import { MessageItem } from "./MessageItem";
 import { useCallsIn, userMenu } from "./Sidebar";
 import { joinVoice, useVoice } from "../voice";
+import { WalkieButton } from "./Walkie";
 import { hangUp, showCallScreen, startCall, urgentCall } from "../calls";
 import { ChatGameButton } from "./GameHub";
 import { CallTimer } from "./Calls";
@@ -75,6 +76,7 @@ export function ChatView({ channel }: { channel: Channel }) {
         {otherUser?.is_bot && <BotTag />}
         {channel.topic && <span className="chat-topic ellipsis">{channel.topic}</span>}
         <div className="grow" />
+        {(channel.kind === "dm" || party) && !otherUser?.is_bot && <WalkieButton channelId={channel.id} name={title} head />}
         {channel.kind === "dm" && mayCall && !otherUser?.is_bot && (
           inCall ? null : (
             <button

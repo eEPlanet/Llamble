@@ -11,6 +11,8 @@ export interface Features {
   parties: boolean;
   /** calls and voicemail (needs DMs or parties) */
   calls: boolean;
+  /** hold to talk (needs DMs or parties) */
+  walkie: boolean;
   voice_rooms: boolean;
   shows: boolean;
   lobby_voice: boolean;
@@ -40,13 +42,14 @@ export function talkTabs(s: State = useStore.getState()): MsgTab[] {
   const tabs: MsgTab[] = [];
   if (canMessage(null, s)) tabs.push("@me");
   if (featureOn("parties", s)) tabs.push("@parties");
-  if (featureOn("calls", s) && (featureOn("dms", s) || featureOn("parties", s))) tabs.push("@voicemail");
+  // (missed Walkie messages wait in Voicemail too)
+  if ((featureOn("calls", s) || s.config.walkie?.on) && (featureOn("dms", s) || featureOn("parties", s))) tabs.push("@voicemail");
   return tabs;
 }
 
 /** What's off for everyone, in words. */
 export function wholeOff(s: State): string[] {
-  const words: [keyof Features, string][] = [["dms", "DMs"], ["parties", "parties"], ["calls", "calls"], ["voice_rooms", "voice rooms"], ["shows", "shows"], ["lobby_voice", "voice in game lobbies"], ["apps", "apps"], ["cameras", "cameras"], ["screens", "screen sharing"]];
+  const words: [keyof Features, string][] = [["dms", "DMs"], ["parties", "parties"], ["calls", "calls"], ["walkie", "Walkie"], ["voice_rooms", "voice rooms"], ["shows", "shows"], ["lobby_voice", "voice in game lobbies"], ["apps", "apps"], ["cameras", "cameras"], ["screens", "screen sharing"]];
   const off = words.filter(([k]) => !featureOn(k, s)).map(([, w]) => w);
   if (s.config.games?.on === false) off.push("games");
   if (s.config.watch?.on === false) off.push("Watch Parties");

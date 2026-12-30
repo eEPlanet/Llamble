@@ -31,8 +31,8 @@ final class Notify {
         nm.createNotificationChannel(ring);
         // an urgent voice message from family: loud like an alarm, and allowed through Do Not
         // Disturb if the person turns that on for this category
-        NotificationChannel urgent = new NotificationChannel(URGENT, "Urgent voice messages", NotificationManager.IMPORTANCE_HIGH);
-        urgent.setDescription("Someone in a DM or party marked a voice message urgent");
+        NotificationChannel urgent = new NotificationChannel(URGENT, "Urgent calls and voice messages", NotificationManager.IMPORTANCE_HIGH);
+        urgent.setDescription("Rings like an alarm. Turn on Override Do Not Disturb to let these through");
         urgent.setSound(android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_ALARM),
                 new android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_ALARM)
                         .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION).build());
@@ -40,6 +40,7 @@ final class Notify {
         urgent.setVibrationPattern(new long[]{0, 600, 300, 600, 300, 600});
         urgent.setBypassDnd(true);
         nm.createNotificationChannel(urgent);
+        Walkie.channels(c);
         // Android requires this one while Llamble listens; turning it off hides it, listening carries on
         NotificationChannel conn = new NotificationChannel(LISTENING, "Listening for messages (you can turn this off)", NotificationManager.IMPORTANCE_MIN);
         conn.setDescription("Shown while Llamble listens for messages in the background. Turn it off to hide it: listening carries on.");

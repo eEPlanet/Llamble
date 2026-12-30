@@ -6,6 +6,7 @@
 import { useAllowed } from "../limits";
 import { canCall, canMessage, featureOn, useCanCall, useCanMessage, useFeature } from "../features";
 import { RowCall } from "./Sidebar";
+import { WalkieButton } from "./Walkie";
 import { urgentCall } from "../calls";
 import { usePeopleName } from "../store";
 import { useEffect, useMemo, useState } from "react";
@@ -663,6 +664,7 @@ function PartyRow({ ch, active }: { ch: Channel; active: boolean }) {
         </div>
       </div>
       {mentions > 0 && <span className="badge inline">{mentions}</span>}
+      <WalkieButton channelId={ch.id} name={ch.name} />
       <RowCall channelId={ch.id} name={ch.name} />
     </div>
   );

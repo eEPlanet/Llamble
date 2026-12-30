@@ -5,7 +5,7 @@ import { api } from "../api";
 import { openModal, toast } from "../ui";
 import { Toggle } from "./common";
 
-type Key = "dms" | "dms_parents" | "parties" | "calls" | "games" | "lobby_voice" | "apps" | "voice_rooms" | "shows" | "watch" | "cameras" | "screens";
+type Key = "dms" | "dms_parents" | "parties" | "calls" | "walkie" | "games" | "lobby_voice" | "apps" | "voice_rooms" | "shows" | "watch" | "cameras" | "screens";
 interface Page {
   on: Record<Key, boolean>;
   games_linked: boolean;
@@ -29,8 +29,13 @@ const OFF: Partial<Record<Key, { name: string; points: string[]; now: (n: number
   },
   calls: {
     name: "calls",
-    points: ["The call buttons and Voicemail disappear for everyone, you included.", "Nobody can call, even from an older app.", "Voicemails are kept, and come back if you turn calls on again."],
+    points: ["The call buttons disappear for everyone, you included. Voicemail stays only if Walkie is on, for missed Walkie messages.", "Nobody can call, even from an older app.", "Voicemails are kept, and come back if you turn calls on again."],
     now: (n) => `${people(n)} in a call now. It ends.`,
+  },
+  walkie: {
+    name: "Walkie",
+    points: ["The Walkie button disappears for everyone, you included.", "Nobody can send one, even from an older app.", "What people chose in their Walkie settings is kept."],
+    now: () => "",
   },
   games: {
     name: "games",
@@ -131,7 +136,8 @@ export function FeaturesPage() {
             {sw("dms", "DMs", "Private chats between two people")}
             {!on.dms && sw("dms_parents", "Kids and their parents can still message", "Messages only, not calls", { sub: true })}
             {sw("parties", "Parties", "Small groups outside any server")}
-            {sw("calls", "Calls", "Needs DMs or parties. Voicemail goes with it", { can: talking })}
+            {sw("calls", "Calls", "Needs DMs or parties. Voicemail goes too, unless Walkie is on", { can: talking })}
+            {sw("walkie", "Walkie", "Hold a button to talk, and it plays on their side. Needs DMs or parties", { can: talking })}
           </section>
           <section className="rs-group">
             <h3>📷 Video</h3>

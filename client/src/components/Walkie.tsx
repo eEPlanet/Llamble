@@ -1,0 +1,575 @@
+// Walkie on screen: the button on Talk rows and in a chat, the hold-to-talk screen, what's
+// coming in, and Settings → Walkie. The rest is walkie.ts.
+import { useEffect, useRef, useState } from "react";
+import { androidSend, isAndroidApp, onAndroid } from "../android";
+import { fmtMs } from "../voicemsg";
+import { closeTalk, hear, later, letGo, loadWalkie, openTalk, press, saveWalkie, stopWalkie, talkLevel, talkMs, tomorrow7, useTalk, useWalkie, useWalkieIn, type KidWalkie, type WalkieChoice, type WalkieMute } from "../walkie";
+import { useStore } from "../store";
+import type { Channel, Message } from "../types";
+import { Avatar, Icon, Toggle } from "./common";
+
+const nameOf = (ch: Channel | undefined, me?: string) => (!ch ? "" : ch.kind === "party" ? ch.name : (ch.recipients?.find((r) => r.id !== me)?.display_name ?? "them"));
+
+/** Hold it to talk, tap it for the big button. `down` puts the finger on it. */
+function useHold(channelId: string) {
+  const at = useRef<{ x: number; y: number; t: number } | null>(null);
+  const [talking, setTalking] = useState(false);
+  return {
+    talking,
+    onPointerDown: (e: React.PointerEvent) => {
+      if (e.button > 0) return;
+      e.stopPropagation();
+      e.preventDefault();
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      at.current = { x: e.clientX, y: e.clientY, t: Date.now() };
+      setTalking(true);
+      press(channelId);
+    },
+    onPointerMove: (e: React.PointerEvent) => {
+      if (!at.current) return;
+      const away = Math.hypot(e.clientX - at.current.x, e.clientY - at.current.y) > 110;
+      if (useTalk.getState().away !== away) useTalk.setState({ away });
+    },
+    onPointerUp: (e: React.PointerEvent) => {
+      if (!at.current) return;
+      e.stopPropagation();
+      const quick = Date.now() - at.current.t < 350;
+      at.current = null;
+      setTalking(false);
+      letGo(quick || useTalk.getState().away); // a tap only opens the big button
+    },
+    onPointerCancel: () => {
+      at.current = null;
+      setTalking(false);
+      letGo(true);
+    },
+    onContextMenu: (e: React.MouseEvent) => (e.preventDefault(), e.stopPropagation()),
+    onClick: (e: React.MouseEvent) => e.stopPropagation(),
+    // a keyboard holds it with Space or Enter
+    onKeyDown: (e: React.KeyboardEvent) => {
+      if ((e.key !== " " && e.key !== "Enter") || e.repeat) return;
+      e.preventDefault();
+      e.stopPropagation();
+      press(channelId);
+    },
+    onKeyUp: (e: React.KeyboardEvent) => {
+      if (e.key !== " " && e.key !== "Enter") return;
+      e.preventDefault();
+      letGo(false);
+    },
+  };
+}
+
+/** Can I talk to them over Walkie here? */
+export const useReach = (channelId: string) => {
+  const on = useStore((s) => !!s.config.walkie?.on);
+  const reach = useWalkie((w) => w.reach[channelId]);
+  return on && !!reach;
+};
+
+/** The Walkie button beside Call on a Talk row, and at the top of a DM or party. */
+export function WalkieButton({ channelId, name, head }: { channelId: string; name: string; head?: boolean }) {
+  const ok = useReach(channelId);
+  const { talking, ...hold } = useHold(channelId);
+  if (!ok) return null;
+  return (
+    <button type="button" className={(head ? "icon-btn wk-head" : "row-walkie") + (talking ? " on" : "")} title={`Walkie ${name}: hold and talk`} aria-label={`Walkie ${name}: hold and talk`} {...hold}>
+      <Icon name="walkie" size={head ? 20 : 17} />
+    </button>
+  );
+}
+
+const SAID: Record<string, string> = { played: "Played out loud", heard: "Heard", rang: "Rang their phone", saved: "Saved for later" };
+
+/** What became of one I sent: one line for a DM, a line each in a party. */
+export function WalkieReceipts({ msg, big }: { msg: Message; big?: boolean }) {
+  const users = useStore((s) => s.users);
+  const [, tick] = useState(0);
+  const fresh = Date.now() - msg.created_at < 12_000;
+  useEffect(() => {
+    if (!fresh) return;
+    const t = setTimeout(() => tick((x) => x + 1), 12_500 - (Date.now() - msg.created_at));
+    return () => clearTimeout(t);
+  }, [fresh, msg.created_at]);
+  const to = Object.entries(msg.voice?.walkie?.to ?? {});
+  // no phone or app answered in a while: it waits for them, like the other saved ones
+  const say = (st: string) => (st === "sent" ? (fresh ? "Sent" : SAID.saved) : SAID[st]);
+  if (to.length === 1) return <span className={"wk-said" + (["heard", "played"].includes(to[0][1]) ? " ok" : "")}>{say(to[0][1])}</span>;
+  return (
+    <span className={"wk-said" + (big ? " wk-list" : "")}>
+      {to.map(([id, st], i) => (
+        <span key={id} className={st === "heard" || st === "played" ? "ok" : ""}>
+          {!big && i > 0 && " · "}
+          {users[id]?.display_name ?? "Someone"}: {say(st).toLowerCase()}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+/** The screen while you hold the button, or after a tap on it: a face, a big button, and what
+ *  became of the last one. */
+export function WalkieTalk() {
+  const { channelId, phase, away, urgent, sentId } = useTalk();
+  const ch = useStore((s) => (channelId ? s.channels[channelId] : undefined));
+  const me = useStore((s) => s.me?.id);
+  const user = useStore((s) => (ch?.kind === "dm" ? s.users[ch.recipients?.find((r) => r.id !== me)?.id ?? ""] : undefined));
+  const sent = useStore((s) => (channelId && sentId ? s.messages[channelId]?.find((m) => m.id === sentId) : undefined));
+  const ok = useReach(channelId ?? "");
+  const secs = useWalkie((w) => w.reach[channelId ?? ""] ?? 30);
+  const hold = useHold(channelId ?? "");
+  const [ms, setMs] = useState(0);
+  const [bars, setBars] = useState<number[]>(() => Array(21).fill(0));
+  useEffect(() => {
+    if (phase !== "talking") return setBars(Array(21).fill(0));
+    const t = setInterval(() => {
+      setMs(talkMs());
+      setBars((b) => [...b.slice(1), Math.min(1, talkLevel() * 2.5)]);
+    }, 70);
+    return () => clearInterval(t);
+  }, [phase]);
+  useEffect(() => {
+    if (!channelId) return;
+    const key = (e: KeyboardEvent) => e.key === "Escape" && closeTalk();
+    const hide = () => document.visibilityState === "hidden" && letGo(true); // never record unseen
+    window.addEventListener("keydown", key);
+    document.addEventListener("visibilitychange", hide);
+    // messages of a chat that isn't open aren't kept: load it, so what became of mine shows
+    if (!useStore.getState().messages[channelId]) import("../api").then(({ api }) => api(`/api/channels/${channelId}/messages?limit=50`).then((l: Message[]) => useStore.getState().messages[channelId] || useStore.setState((s) => ({ messages: { ...s.messages, [channelId]: [...l].reverse() } }))).catch(() => {}));
+    return () => {
+      window.removeEventListener("keydown", key);
+      document.removeEventListener("visibilitychange", hide);
+    };
+  }, [channelId]);
+  if (!channelId || !ch) return null;
+  const name = nameOf(ch, me);
+  const talking = phase === "talking";
+  const line = talking ? (away ? "Let go to throw it away" : "Talk now") : phase === "opening" ? "Opening the microphone…" : phase === "sending" ? "Sending…" : sent ? null : ok ? (ch.kind === "party" ? "Everyone here who has Walkie on hears it" : "Hold the button and talk") : "Walkie is off for them right now";
+  return (
+    <div className="call-screen wk-screen" role="dialog" aria-label={`Walkie ${name}`}>
+      <button className="icon-btn wk-close" aria-label="Close" onClick={closeTalk}>
+        <Icon name="x" size={22} />
+      </button>
+      <div className="call-card">
+        {user ? <Avatar user={user} size={96} /> : <div className="avatar-fallback round party-av wk-party">{name.slice(0, 2).toUpperCase()}</div>}
+        <div className="call-name">{name}</div>
+        <div className={"wk-line" + (talking ? (away ? " bad" : " ok") : "")} aria-live="polite">
+          {line ?? (sent && <WalkieReceipts msg={sent} big />)}
+        </div>
+        <div className="wk-bars" aria-hidden>
+          {bars.map((b, i) => (
+            <i key={i} style={{ height: `${Math.max(8, b * 100)}%` }} />
+          ))}
+        </div>
+        <div className="wk-time">{talking ? `${fmtMs(ms)} of ${fmtMs(secs * 1000)}` : " "}</div>
+        <button type="button" className={"wk-big" + (talking ? " on" : "") + (away ? " away" : "") + (urgent ? " urgent" : "")} disabled={!ok || phase === "sending"} aria-label={`Hold to talk to ${name}`} {...{ ...hold, talking: undefined }}>
+          <Icon name={away ? "trash" : "walkie"} size={64} stroke={1.8} />
+        </button>
+        <b>{talking ? "Let go when you're done" : "Hold to talk"}</b>
+        <span className="muted small">{talking ? "Slide away to throw it out" : "The microphone is only on while you hold it"}</span>
+        <button type="button" className={"vrec-urgent" + (urgent ? " on" : "")} aria-pressed={urgent} onClick={() => useTalk.setState({ urgent: !urgent })}>
+          {urgent ? "Urgent: gets through if they allow it" : "Mark urgent"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** What's coming in while the app is open (the Android app shows its own). */
+export function WalkieIncoming() {
+  const { waiting, playing } = useWalkieIn();
+  const users = useStore((s) => s.users);
+  const talk = useTalk((t) => t.channelId);
+  if (!waiting.length && !playing) return null;
+  const answer = (id: string) => (stopWalkie(), openTalk(id));
+  return (
+    <div className="wk-in" role="status">
+      {playing && (
+        <div className={"wk-card live" + (playing.urgent ? " urgent" : "")}>
+          <Avatar user={users[playing.from]} size={40} />
+          <span className="grow">
+            <b>{playing.title}</b>
+            <span className="wk-said ok">Talking now</span>
+          </span>
+          {playing.can_talk && talk !== playing.channel_id && (
+            <button className="btn small green" onClick={() => answer(playing.channel_id)}>
+              Answer
+            </button>
+          )}
+          <button className="btn small" onClick={stopWalkie}>
+            Stop
+          </button>
+        </div>
+      )}
+      {waiting.map((w) => (
+        <div key={w.message_id} className={"wk-card" + (w.urgent ? " urgent" : "")}>
+          <Avatar user={users[w.from]} size={40} />
+          <span className="grow">
+            <b>{w.title}</b>
+            <span className="muted small">Walkie, {fmtMs(w.duration_ms)}</span>
+          </span>
+          <button className="btn small primary" onClick={() => hear(w)}>
+            <Icon name="play" size={14} /> Play
+          </button>
+          <button className="icon-btn" aria-label="Later" title="Later (it's in Voicemail)" onClick={() => later(w.message_id)}>
+            <Icon name="x" size={16} />
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- settings
+
+export function Seg<T extends string | number>({ v, of, set, label }: { v: T; of: [T, string][]; set: (v: T) => void; label: string }) {
+  return (
+    <div className="rs-seg" role="group" aria-label={label}>
+      {of.map(([k, name]) => (
+        <button type="button" key={String(k)} className={v === k ? "on" : ""} aria-pressed={v === k} onClick={() => v !== k && set(k)}>
+          {name}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function Row({ title, desc, children }: { title: string; desc?: string; children: React.ReactNode }) {
+  return (
+    <div className="perm-row">
+      <div>
+        <div className="bold">{title}</div>
+        {desc && <div className="muted small">{desc}</div>}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+const DAY = ["S", "M", "T", "W", "T", "F", "S"];
+const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const THEN: [WalkieMute["then"], string][] = [
+  ["save", "Save silently"],
+  ["ring", "Ring"],
+  ["headphones", "Headphones only"],
+];
+const clock = (s: string) => {
+  const [h, m] = s.split(":").map(Number);
+  return new Date(2000, 0, 1, h, m).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+};
+const daysLine = (d: number[]) => {
+  const k = d.join("");
+  return k === "0123456" ? "Every day" : k === "12345" ? "Monday to Friday" : k === "06" ? "Weekends" : d.map((x) => DAYS[x]).join(", ") || "No days";
+};
+
+function MuteEditor({ m, save, cancel, remove }: { m: WalkieMute; save: (m: WalkieMute) => void; cancel: () => void; remove?: () => void }) {
+  const [e, setE] = useState(m);
+  const set = (p: Partial<WalkieMute>) => setE({ ...e, ...p });
+  return (
+    <div className="wk-edit">
+      <label>
+        Name
+        <input value={e.name} maxLength={40} onChange={(x) => set({ name: x.target.value })} />
+      </label>
+      <div className="wk-days" role="group" aria-label="Days it starts on">
+        {DAY.map((d, i) => (
+          <button type="button" key={i} className={e.days.includes(i) ? "on" : ""} aria-label={DAYS[i]} aria-pressed={e.days.includes(i)} onClick={() => set({ days: e.days.includes(i) ? e.days.filter((x) => x !== i) : [...e.days, i].sort() })}>
+            {d}
+          </button>
+        ))}
+      </div>
+      <div className="wk-times">
+        <label>
+          From
+          <input type="time" value={e.start} onChange={(x) => x.target.value && set({ start: x.target.value })} />
+        </label>
+        <label>
+          To
+          <input type="time" value={e.end} onChange={(x) => x.target.value && set({ end: x.target.value })} />
+        </label>
+      </div>
+      <Seg label="During this time" v={e.then} of={THEN} set={(then) => set({ then })} />
+      {e.start > e.end && <p className="muted small">Runs past midnight. The days are the ones it starts on.</p>}
+      <div className="row gap">
+        <button className="btn small primary" disabled={!e.days.length} onClick={() => save({ ...e, name: e.name.trim() || "Mute" })}>
+          Save
+        </button>
+        <button className="btn small" onClick={cancel}>
+          Cancel
+        </button>
+        {remove && (
+          <button className="btn small danger" onClick={remove}>
+            Delete
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Android: the three things only the phone's owner can allow. */
+function PhoneWalkie({ through }: { through: boolean }) {
+  const [p, setP] = useState<{ dnd?: boolean; battery?: boolean; full_screen?: boolean; channel_id?: string }>({});
+  useEffect(() => {
+    const ask = () => androidSend("walkie-state");
+    const off = onAndroid((m) => m.event === "walkie-state" && setP(m as any));
+    ask();
+    const back = () => document.visibilityState === "visible" && ask();
+    document.addEventListener("visibilitychange", back);
+    return () => {
+      off();
+      document.removeEventListener("visibilitychange", back);
+    };
+  }, []);
+  const row = (ok: boolean | undefined, title: string, desc: string, what: string) => (
+    <Row title={title} desc={desc}>
+      {ok ? (
+        <span className="green small bold">Allowed</span>
+      ) : (
+        <button className="btn small primary" onClick={() => androidSend("walkie-allow", { what })}>
+          Allow
+        </button>
+      )}
+    </Row>
+  );
+  return (
+    <>
+      <div className="profile-section">This phone</div>
+      {row(p.battery, "Keep listening while the phone sleeps", "Without it, Android can hold messages back until you pick the phone up", "battery")}
+      {row(p.full_screen, "Show on the lock screen", "So you can answer without unlocking", "full_screen")}
+      {through && row(p.dnd, "Get through Do Not Disturb", "For the people you let through below. In the next screen, turn on Override Do Not Disturb", "dnd")}
+      {localStorage.getItem("llamble.notifications") === "off" && <p className="wk-warn small">Notifications are off in Llamble, so Walkie can't reach you while it's closed.</p>}
+    </>
+  );
+}
+
+export function WalkieSettings() {
+  const { prefs: p, kid, limit } = useWalkie();
+  const channels = useStore((s) => s.channels);
+  const users = useStore((s) => s.users);
+  const me = useStore((s) => s.me);
+  const on = useStore((s) => !!s.config.walkie?.on);
+  const [editing, setEditing] = useState<number | null>(null);
+  const [vol, setVol] = useState<number | null>(null);
+  useEffect(loadWalkie, []);
+  if (!on) return <p className="muted">Walkie is turned off on this instance.</p>;
+  if (!p) return <p className="muted">Loading…</p>;
+  if (limit === "off")
+    return (
+      <div>
+        <h2>Walkie</h2>
+        <p className="muted">Walkie is turned off for your account. Ask whoever runs this instance.</p>
+      </div>
+    );
+  const locked = !!me?.is_kid && !kid?.can_turn_off;
+  const places = Object.values(channels)
+    .filter((c) => (c.kind === "dm" && !c.recipients?.some((r) => r.is_bot && r.id !== me?.id)) || c.kind === "party")
+    .sort((a, b) => Number(b.id in p.places) - Number(a.id in p.places) || (b.last_message_id ?? "").localeCompare(a.last_message_id ?? ""));
+  const choice = (id: string): WalkieChoice => p.places[id] ?? { how: p.others, through: "never" };
+  const pick = (id: string, c: Partial<WalkieChoice>) => {
+    const was = p.places[id] ?? { how: p.others, through: "urgent" as const };
+    saveWalkie({ places: { ...p.places, [id]: { ...was, ...c } } });
+  };
+  const mutes = (list: WalkieMute[]) => (setEditing(null), saveWalkie({ mutes: list }));
+  const muted = p.muted_until > Date.now();
+  const card = (mode: typeof p.mode, title: string, desc: string) => (
+    <button type="button" className={"wk-mode" + (p.mode === mode ? " on" : "")} aria-pressed={p.mode === mode} onClick={() => saveWalkie({ mode })}>
+      <b>{title}</b>
+      <span className="muted small">{desc}</span>
+    </button>
+  );
+  return (
+    <div className="wk-settings">
+      <h2>Walkie</h2>
+      <p className="muted small">Hold the Walkie button next to someone's name and talk. It plays out loud for them, without them answering. Your microphone is only on while you hold the button.</p>
+      {locked ? (
+        <p className="wk-warn">{kid?.on ? "A parent turned Walkie on for you, and picks whose voice plays out loud." : "A parent hasn't turned Walkie on for you."}</p>
+      ) : (
+        <>
+          {card("off", "Off", "How everyone starts. Nobody can Walkie you")}
+          {card("silent", "Silent until I turn it on", "Messages are saved in Voicemail")}
+          {card("on", "On", "Plays out loud, except at the times below")}
+        </>
+      )}
+      {(p.mode !== "off" || locked) && (
+        <>
+          {!locked && p.mode === "on" && (
+            <Row title={muted ? `Muted until ${new Date(p.muted_until).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" })}` : "Mute for now"} desc="Messages are saved in Voicemail">
+              {muted ? (
+                <button className="btn small primary" onClick={() => saveWalkie({ muted_until: 0 })}>
+                  Unmute
+                </button>
+              ) : (
+                <select
+                  value=""
+                  aria-label="Mute for now"
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    if (v === "on") saveWalkie({ mode: "silent" });
+                    else if (v) saveWalkie({ muted_until: v === "7" ? tomorrow7() : Date.now() + Number(v) * 3_600_000 });
+                  }}
+                >
+                  <option value="">Mute…</option>
+                  <option value="1">For 1 hour</option>
+                  <option value="4">For 4 hours</option>
+                  <option value="7">Until tomorrow, 7:00 AM</option>
+                  <option value="on">Until I turn it back on</option>
+                </select>
+              )}
+            </Row>
+          )}
+          {!locked && (
+            <>
+              <div className="profile-section">Who can Walkie you</div>
+              <p className="muted small">Ring: your phone makes the Walkie sound, and you tap to hear it. "Gets through" is about mute times, a silenced phone and Do Not Disturb.</p>
+              {places.map((c) => {
+                const v = choice(c.id);
+                const u = c.kind === "dm" ? users[c.recipients?.find((r) => r.id !== me?.id)?.id ?? ""] : undefined;
+                const name = nameOf(c, me?.id);
+                return (
+                  <div key={c.id} className="wk-who">
+                    {u ? <Avatar user={u} size={36} /> : <div className="avatar-fallback round party-av">{name.slice(0, 2).toUpperCase()}</div>}
+                    <span className="grow wk-name">
+                      <b className="ellipsis">{name}</b>
+                      <span className="muted small">{c.kind === "dm" ? "Direct message" : `Party of ${c.recipients?.length ?? 0}`}</span>
+                    </span>
+                    <Seg
+                      label={`${name} can`}
+                      v={v.how}
+                      of={[
+                        ["loud", "Out loud"],
+                        ["ring", "Ring"],
+                        ["block", "Block"],
+                      ]}
+                      set={(how) => pick(c.id, { how })}
+                    />
+                    {v.how !== "block" && c.id in p.places && (
+                      <label className="wk-through">
+                        Gets through
+                        <select value={v.through} onChange={(e) => pick(c.id, { through: e.target.value as WalkieChoice["through"] })}>
+                          <option value="never">Never</option>
+                          <option value="urgent">When it's urgent</option>
+                          <option value="always">Always</option>
+                        </select>
+                      </label>
+                    )}
+                  </div>
+                );
+              })}
+              <Row title="Everyone else" desc="People and parties you haven't picked above">
+                <Seg
+                  label="Everyone else can"
+                  v={p.others}
+                  of={[
+                    ["ring", "Ring"],
+                    ["block", "Block"],
+                  ]}
+                  set={(others) => saveWalkie({ others })}
+                />
+              </Row>
+              <div className="profile-section">Mute times</div>
+              {p.mutes.map((m, i) =>
+                editing === i ? (
+                  <MuteEditor key={i} m={m} save={(x) => mutes(p.mutes.map((y, j) => (j === i ? x : y)))} cancel={() => setEditing(null)} remove={() => mutes(p.mutes.filter((_, j) => j !== i))} />
+                ) : (
+                  <Row key={i} title={m.name || "Mute"} desc={`${daysLine(m.days)}, ${clock(m.start)} to ${clock(m.end)}. ${THEN.find(([k]) => k === m.then)![1]}`}>
+                    <span className="row gap-s">
+                      <button className="btn small" onClick={() => setEditing(i)}>
+                        Edit
+                      </button>
+                      <Toggle on={m.on} onChange={(v) => mutes(p.mutes.map((y, j) => (j === i ? { ...y, on: v } : y)))} />
+                    </span>
+                  </Row>
+                ),
+              )}
+              {editing === -1 ? (
+                <MuteEditor m={{ name: "Nights", on: true, days: [0, 1, 2, 3, 4, 5, 6], start: "22:00", end: "07:00", then: "save" }} save={(x) => mutes([...p.mutes, x])} cancel={() => setEditing(null)} />
+              ) : (
+                <button className="btn small wk-add" onClick={() => setEditing(-1)}>
+                  + Add a mute time
+                </button>
+              )}
+            </>
+          )}
+          {isAndroidApp && <PhoneWalkie through={locked || Object.values(p.places).some((c) => c.how !== "block" && c.through !== "never")} />}
+          <div className="profile-section">Always</div>
+          <Row title="Follow the phone" desc="On silent, vibrate or Do Not Disturb it's saved, not played">
+            <Toggle on={p.follow_phone} onChange={(follow_phone) => saveWalkie({ follow_phone })} />
+          </Row>
+          <Row title="Wait while I'm on a call" desc="It doesn't talk over the call">
+            <Toggle on={p.wait_call} onChange={(wait_call) => saveWalkie({ wait_call })} />
+          </Row>
+          <Row title="Headphones only" desc="Never out of the speaker: without headphones it rings. On a computer it always rings">
+            <Toggle on={p.headphones} onChange={(headphones) => saveWalkie({ headphones })} />
+          </Row>
+          <Row title="Loudest it can get" desc="Someone you let through plays at full volume">
+            <span className="wk-vol">
+              <input
+                type="range"
+                min={10}
+                max={100}
+                step={5}
+                aria-label="Loudest it can get"
+                value={vol ?? p.volume}
+                onChange={(e) => setVol(Number(e.target.value))}
+                onPointerUp={() => vol !== null && (saveWalkie({ volume: vol }), setVol(null))}
+                onKeyUp={() => vol !== null && (saveWalkie({ volume: vol }), setVol(null))}
+              />
+              <b>{vol ?? p.volume}%</b>
+            </span>
+          </Row>
+          <Row title="Longest message">
+            <select value={p.max_secs} aria-label="Longest message" onChange={(e) => saveWalkie({ max_secs: Number(e.target.value) })}>
+              {[10, 20, 30, 60, 120].map((s) => (
+                <option key={s} value={s}>
+                  {s < 60 ? `${s} seconds` : s === 60 ? "1 minute" : "2 minutes"}
+                </option>
+              ))}
+            </select>
+          </Row>
+          <Row title="In a row from one person" desc="After that they're saved, until you answer. Urgent ones don't count">
+            <select value={p.in_a_row} aria-label="In a row from one person" onChange={(e) => saveWalkie({ in_a_row: Number(e.target.value) })}>
+              {[1, 2, 3, 5, 10, 0].map((s) => (
+                <option key={s} value={s}>
+                  {s || "No limit"}
+                </option>
+              ))}
+            </select>
+          </Row>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** Family → a kid: what a parent decides about Walkie. */
+export function KidWalkieRows({ w, set, name }: { w: KidWalkie; set: (w: KidWalkie) => void; name: string }) {
+  const on = useStore((s) => !!s.config.walkie?.on);
+  if (!on) return null;
+  const ch = (p: Partial<KidWalkie>) => set({ ...w, ...p });
+  return (
+    <>
+      <Row title="Walkie" desc={`Hold to talk, and it plays on ${name}'s phone. People you haven't approved can't use it.`}>
+        <Toggle on={w.on} onChange={(v) => ch({ on: v })} />
+      </Row>
+      {w.on && (
+        <div className="sub-row wk-kid">
+          <Row title="Plays out loud by itself for" desc="Everyone else you approved rings, and they tap to hear it">
+            <select value={w.loud} aria-label="Plays out loud by itself for" onChange={(e) => ch({ loud: e.target.value as KidWalkie["loud"] })}>
+              <option value="parents">Parents</option>
+              <option value="family">Parents, brothers and sisters</option>
+              <option value="approved">Everyone you approved</option>
+              <option value="none">Nobody</option>
+            </select>
+          </Row>
+          <Row title="Parents always get through" desc={`In quiet hours and when the phone is silenced. ${name} can answer a parent over Walkie then too`}>
+            <Toggle on={w.parents_through} onChange={(v) => ch({ parents_through: v })} />
+          </Row>
+          <Row title={`${name} can turn it off`} desc="Off: only a parent can">
+            <Toggle on={w.can_turn_off} onChange={(v) => ch({ can_turn_off: v })} />
+          </Row>
+        </div>
+      )}
+    </>
+  );
+}

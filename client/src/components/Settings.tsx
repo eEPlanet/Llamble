@@ -1,4 +1,4 @@
-import { talkTabs } from "../features";
+import { featureOn } from "../features";
 import { FeaturesPage } from "./Features";
 import { canGiveDuties, hasStaffLog, useDuties } from "../duties";
 import { MyDuties, StaffDuties } from "./StaffDuties";
@@ -46,6 +46,7 @@ import { reasonLabel, unblock } from "../safety";
 import { Recordings } from "./Library";
 import { ACCENTS, DEFAULT_ACCENT, THEMES, applyAccent, resetAccent, applyTheme, currentAccent, currentTheme, customAccent, customBase, setCustomAccent, setCustomBase, themeFromBase } from "../theme";
 import { androidListener, androidSend, isAndroidApp } from "../android";
+import { WalkieSettings } from "./Walkie";
 import { HelpTab } from "./Help";
 import { appUpdates, setTestBuilds, useTestBuilds } from "../testbuilds";
 
@@ -658,10 +659,11 @@ function BotSettings({ guildId }: { guildId: string }) {
 export function UserSettings({ tab: initial, log }: { tab?: string; log?: LogFilter }) {
   const [tab, setTab] = useState(initial || "account");
   const me = useStore((s) => s.me)!;
-  const talk = useStore((s) => talkTabs(s).join());
+  const callsHere = useStore((s) => featureOn("calls", s));
   const ownsServer = useStore((s) => Object.values(s.guilds).some((g) => g.owner_id === s.me?.id));
   const gamesManager = useGames((s) => !!s.manager);
   const duties = useDuties((s) => s.mine);
+  const walkieHere = useStore((s) => !!s.config.walkie?.on);
   return (
     <SettingsFrame
       title="My Settings"
@@ -673,7 +675,8 @@ export function UserSettings({ tab: initial, log }: { tab?: string; log?: LogFil
         { id: "voice", label: "Voice & Video" },
         { id: "ai", label: "Lend My GPU", hidden: !window.llambleNative },
         { id: "notifications", label: "Notifications" },
-        { id: "voicemail", label: "Voicemail", hidden: !talk.includes("@voicemail") },
+        { id: "voicemail", label: "Voicemail", hidden: !callsHere },
+        { id: "walkie", label: "Walkie", hidden: !walkieHere },
         { id: "schedule", label: "Schedule & alarms" },
         { id: "overlay", label: "Overlay & replay" },
         { id: "games", label: "Games" },
@@ -714,6 +717,7 @@ export function UserSettings({ tab: initial, log }: { tab?: string; log?: LogFil
       {tab === "ai" && <AiSettings />}
       {tab === "notifications" && <NotifSettings />}
       {tab === "voicemail" && <GreetingSettings />}
+      {tab === "walkie" && <WalkieSettings />}
       {tab === "schedule" && <ScheduleSettings />}
       {tab === "overlay" && <OverlaySettings />}
       {tab === "games" && <GamesSettings />}
@@ -1923,6 +1927,7 @@ function nasAddress() {
 }
 
 function ServerConfig() {
+  const walkieHere = useStore((st) => !!st.config.walkie?.on);
   const [d, setD] = useState<any>(null);
   const [f, setF] = useState<any>(null);
   const [busy, setBusy] = useState(false);
@@ -2135,6 +2140,23 @@ function ServerConfig() {
         </div>
         <Toggle on={f.member_invites !== false} onChange={(v) => set("member_invites", v)} />
       </div>
+
+      {walkieHere && (
+        <>
+          <div className="profile-section">Walkie</div>
+          <label>
+            Delete Walkie recordings after
+            <select value={f.walkie_keep_hours ?? 72} onChange={(e) => set("walkie_keep_hours", Number(e.target.value))}>
+              {[...new Set([1, 6, 24, 72, 168, 720, f.walkie_keep_hours ?? 72])].sort((a: number, b: number) => a - b).map((h: number) => (
+                <option key={h} value={h}>
+                  {h % 24 ? `${h} hour${h === 1 ? "" : "s"}` : `${h / 24} day${h === 24 ? "" : "s"}`}
+                </option>
+              ))}
+            </select>
+          </label>
+          <p className="muted small">Anyone in the chat can press Keep on one worth saving.</p>
+        </>
+      )}
 
       <div className="profile-section">Deleted posts</div>
       <div className="perm-row">

@@ -231,7 +231,7 @@ export interface Message {
   created_at: number;
   nonce?: string;
   /** a voice message (its recording is the one attachment) */
-  voice?: { duration_ms: number; urgent: boolean; transcript: string | null; status: "pending" | "done" | "none" | "failed"; acks: string[]; voicemail?: boolean; about?: string | null };
+  voice?: { duration_ms: number; urgent: boolean; transcript: string | null; status: "pending" | "done" | "none" | "failed"; acks: string[]; voicemail?: boolean; about?: string | null; walkie?: { kept: boolean; to: Record<string, "sent" | "saved" | "rang" | "played" | "heard">; until: number } };
   // client-only
   pending?: boolean;
   failed?: boolean;

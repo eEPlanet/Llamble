@@ -205,11 +205,13 @@ turn(calls=False)
 ev = ws.drain(); assert any(e.get("t") == "CALL_RING_END" for e in ev), ev
 assert feats()["in_use"]["calls"] == 0
 off(voice(SAM, DM), "Calls are"); off(voice(SAM, PARTY), "Calls are"); off(post(SAM, f"/api/channels/{DM}/ring"), "Calls are")
-off(get(SAM, "/api/voicemail"), "Calls are")
+ok(get(SAM, "/api/voicemail"))  # (missed Walkie messages wait there too)
+turn(walkie=False); off(get(SAM, "/api/voicemail"), "Calls are"); off(requests.patch(B + "/api/walkie", headers={"Authorization": "Bearer " + SAM}, json={"mode": "on"}), "Walkie is")
+assert ready(SAM)["config"]["features"]["walkie"] is False and ready(SAM)["config"]["walkie"]["on"] is False; turn(walkie=True)
 ok(say(SAM, DM, "typing instead")); ok(voice(SAM, ROOM)); ok(post(SAM, "/api/voice/leave"))
 turn(calls=True); ok(voice(SAM, DM)); ok(post(SAM, "/api/voice/leave"))
 # with DMs and parties both off there's nowhere to call; the switch itself stays as it was
-turn(dms=False, parties=False); assert ready(SAM)["config"]["features"]["calls"] is False and feats()["on"]["calls"] is True
+turn(dms=False, parties=False); assert ready(SAM)["config"]["features"]["calls"] is False and feats()["on"]["calls"] is True and ready(SAM)["config"]["walkie"]["on"] is False and feats()["on"]["walkie"] is True
 turn(dms=True, parties=True)
 
 # ---- voice rooms, shows, Watch Parties: gone from servers, for the owner too

@@ -116,6 +116,7 @@ async fn ready_payload(state: &Shared, auth: &AuthUser) -> anyhow::Result<Value>
             "guild_create": state.s().guild_create,
             "people_name": state.s().people_name,
             "member_invites": state.s().member_invites,
+            "walkie": { "on": crate::walkie::on() && !demo, "keep_hours": state.s().walkie_keep_hours },
             "games": { "on": state.s().games_enabled },
             "watch": crate::settings::watch_json(&state.s(), demo),
             // what the whole instance has turned off: the app leaves it out

@@ -29,10 +29,15 @@ impl Drop for Leave {
     }
 }
 
-pub async fn stream(auth: AuthUser) -> Sse<impl futures::Stream<Item = Result<Event, Infallible>>> {
+pub async fn stream(axum::extract::State(state): axum::extract::State<Shared>, auth: AuthUser) -> Sse<impl futures::Stream<Item = Result<Event, Infallible>>> {
     let (tx, rx) = unbounded_channel::<String>();
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    LISTENERS.entry(auth.id.clone()).or_default().push((id, tx));
+    LISTENERS.entry(auth.id.clone()).or_default().push((id, tx.clone()));
+    // Walkie messages that came while this phone was away
+    for n in crate::walkie::missed(&state, &auth.id).await {
+        let _ = tx.send(n.to_string());
+    }
+    drop(tx);
     let guard = Leave(auth.id.clone(), id);
     let hello = futures::stream::once(async { Ok(Event::default().event("hello").data("{}")) });
     let stopping = crate::gateway::SHUTDOWN.subscribe();
@@ -82,6 +87,9 @@ pub async fn message_created(state: &Shared, ch: &Channel, msg: &Value, author_i
     }
     if msg["voice"]["urgent"].as_bool() == Some(true) {
         return; // urgent() alerts for it instead
+    }
+    if msg["voice"]["walkie"].is_object() {
+        return; // walkie() does
     }
     let content = msg["content"].as_str().unwrap_or_default();
     let everyone = content.contains("@everyone") || content.contains("@here");
@@ -189,6 +197,16 @@ pub async fn urgent(state: &Shared, ch: &Channel, msg: &Value, author_id: &str) 
             "message_id": msg["id"],
         }));
     }
+}
+
+/// A Walkie message: the phone plays it or rings (walkie.rs decided which).
+pub fn walkie(user: &str, notice: &Value) {
+    send(user, notice);
+}
+
+/// Heard on one device: the others stop ringing for it.
+pub fn walkie_end(user: &str, message_id: &str) {
+    send(user, &json!({ "kind": "walkie_end", "tag": format!("walkie:{message_id}") }));
 }
 
 /// They've heard it: stop alerting on their other devices.

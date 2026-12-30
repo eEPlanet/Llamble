@@ -37,6 +37,7 @@ mod voice_server;
 mod tools;
 mod tts;
 mod voicebot;
+mod walkie;
 
 use crate::error::{invite_code, now_ms};
 use crate::state::{AppState, Hub, Shared};
@@ -175,6 +176,7 @@ async fn run() -> anyhow::Result<()> {
     soundboard::migrate(&state.db).await?;
     voicebot::migrate(&state.db).await?;
     tts::migrate(&state.db).await?;
+    walkie::migrate(&state.db).await?;
     settings::load_into_cache(&state).await;
     sandbox::clear_scratch(&state.cfg.data_dir);
     games::init(&state).await;
@@ -367,7 +369,9 @@ async fn bootstrap(state: &Shared) -> anyhow::Result<()> {
 
 /// Periodic cleanup: orphaned uploads, stale proxy cache, expired invites, old sessions.
 async fn janitor(state: Shared) {
-    let mut tick = tokio::time::interval(Duration::from_secs(3600));
+    // (LLAMBLE_JANITOR_S: tests don't wait an hour)
+    let every = std::env::var("LLAMBLE_JANITOR_S").ok().and_then(|s| s.parse().ok()).unwrap_or(3600u64).max(1);
+    let mut tick = tokio::time::interval(Duration::from_secs(every));
     loop {
         tick.tick().await;
         let day = 24 * 3600 * 1000;
@@ -405,6 +409,10 @@ async fn janitor(state: Shared) {
         }
         stafflog::purge(&state).await;
         duties::purge(&state).await;
+        let walkies = walkie::clean_up(&state).await;
+        if walkies > 0 {
+            tracing::info!("Walkie: removed {walkies} old recordings");
+        }
         let _ = sqlx::query("DELETE FROM sessions WHERE last_seen < ?").bind(now_ms() - 90 * day).execute(&state.db).await;
         let _ = sqlx::query("DELETE FROM embed_cache WHERE fetched_at < ?").bind(now_ms() - 7 * day).execute(&state.db).await;
         if let Ok(mut rd) = tokio::fs::read_dir(state.cfg.proxy_dir()).await {

@@ -136,7 +136,7 @@ with sync_playwright() as p:
     save(mom); there(sa, TALK); there(sa, ".lobby-voices"); sa.click(TALK); sa.click(".msg-tab:has-text('Direct')"); sa.click(".dm-row:has-text('Riley')"); there(sa, "text=See you at eight"); there(sa, ".row-call")
     sa.click(".msg-tab:has-text('Parties')"); sa.click(".dm-row:has-text('Weekend Crew')"); there(sa, "text=Pizza first")
     # calls alone: chats stay, their call buttons and Voicemail go
-    sw(mom, "calls").click(); sw(mom, "games").click(); sw(mom, "apps").click(); save(mom, "Turn off 3 features?"); mom.locator(".modal").last.locator("button.red").click()
+    sw(mom, "calls").click(); sw(mom, "walkie").click(); sw(mom, "games").click(); sw(mom, "apps").click(); save(mom, "Turn off 4 features?"); mom.locator(".modal").last.locator("button.red").click()
     gone(sa, ".row-call"); gone(sa, ".chat-header button:has-text('Call')"); tabs(sa, "Direct", "Parties"); gone(sa, ".play-rail"); gone(sa, ".game-hub-btn")
     there(sa, "text=Pizza first"); sa.click(".guild-logo"); gone(sa, ".channel:has-text('Apps')")
     assert not mom.errors + sa.errors + kid.errors + ph.errors + mp.errors, (mom.errors, sa.errors, kid.errors, ph.errors, mp.errors)

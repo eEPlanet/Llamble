@@ -115,6 +115,9 @@ pub struct ServerSettings {
     /// this many minutes asks "Still here?" and then closes; 0: lobbies never close by themselves
     #[serde(default = "default_lobby_idle_minutes")]
     pub games_lobby_idle_minutes: u32,
+    /// Walkie recordings nobody chose to keep delete themselves after this many hours
+    #[serde(default = "default_walkie_keep_hours")]
+    pub walkie_keep_hours: u32,
     /// legal hold: anything deleted (messages and their uploads, by anyone, for any reason)
     /// is hidden from everyone but kept for hold_days, readable only by the Master Admin.
     /// Off by default: deleted means gone.
@@ -134,6 +137,10 @@ pub struct ServerSettings {
 
 fn default_lobby_idle_minutes() -> u32 {
     15
+}
+
+fn default_walkie_keep_hours() -> u32 {
+    72
 }
 
 fn default_hold_days() -> u32 {
@@ -214,6 +221,7 @@ impl ServerSettings {
             games_lobby_reach: default_lobby_reach(),
             games_warm_minutes: default_warm_minutes(),
             games_lobby_idle_minutes: default_lobby_idle_minutes(),
+            walkie_keep_hours: default_walkie_keep_hours(),
             hold_deleted: false,
             hold_days: default_hold_days(),
             play_signups_open: false,
@@ -244,6 +252,7 @@ pub async fn load_into_cache(state: &Shared) {
             }
         }
     }
+    crate::walkie::keep_for(s.walkie_keep_hours);
     crate::features::learn(&s);
     *state.settings.write().unwrap() = s;
 }
@@ -253,6 +262,7 @@ pub async fn save(state: &Shared, s: &ServerSettings) -> ApiResult<()> {
         .bind(serde_json::to_string(s).unwrap())
         .execute(&state.db)
         .await?;
+    crate::walkie::keep_for(s.walkie_keep_hours);
     *state.settings.write().unwrap() = s.clone();
     let before = crate::features::learn(s);
     crate::features::take_effect(state, before).await;
@@ -317,6 +327,7 @@ pub async fn put_settings(State(state): State<Shared>, auth: AuthUser, Json(req)
     let mut s: ServerSettings = serde_json::from_value(cur).map_err(|e| AppError::bad(e.to_string()))?;
     s.max_upload_mb = s.max_upload_mb.clamp(1, 20_000);
     s.hold_days = s.hold_days.clamp(1, 3650);
+    s.walkie_keep_hours = s.walkie_keep_hours.clamp(1, 24 * 365);
     if !["admin", "all"].contains(&s.guild_create.as_str()) {
         return Err(AppError::bad("guild_create must be admin or all"));
     }
@@ -401,6 +412,7 @@ pub async fn put_settings(State(state): State<Shared>, auth: AuthUser, Json(req)
             "guild_create": s.guild_create,
             "people_name": s.people_name,
             "member_invites": s.member_invites,
+            "walkie": { "on": crate::walkie::on(), "keep_hours": s.walkie_keep_hours },
             "games": { "on": s.games_enabled },
             "watch": watch_json(&s, false),
             "media": { "max_share": s.max_share, "max_camera": s.max_camera, "mic_default_kbps": s.mic_default_kbps, "mic_max_kbps": s.mic_max_kbps, "server_recording": s.allow_server_recording },

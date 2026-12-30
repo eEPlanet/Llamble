@@ -5,6 +5,7 @@ import { closeMenu, useUI } from "../ui";
 import type { User } from "../types";
 
 const PATHS: Record<string, string> = {
+  walkie: "M8 8V2M7 8h10a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1zM9.5 12h5M9.5 15h5M12 18.6v.1M15 8V6",
   bluetooth: "M7 7l10 10-5 5V2l5 5L7 17",
   userPlus: "M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2M8.5 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM20 8v6M23 11h-6",
   check: "M20 6 9 17l-5-5",

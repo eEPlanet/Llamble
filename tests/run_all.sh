@@ -49,6 +49,7 @@ run calls LLAMBLE_LIVEKIT_BIN=$T/fake_livekit.py FAKE_LK_OUT=/tmp/fake_lk5.yaml 
 run voice_chat LLAMBLE_LIVEKIT_BIN=$T/fake_livekit.py FAKE_LK_OUT=/tmp/fake_lk6.yaml -- voice_chat_test.py http://127.0.0.1:8099
 run stay_in_call "${LK[@]}" LIVEKIT_INTERNAL_URL=http://127.0.0.1:8093 -- stay_in_call_test.py http://127.0.0.1:8099
 run voicemsg -- voicemsg_test.py http://127.0.0.1:8099
+run walkie LLAMBLE_JANITOR_S=2 -- walkie_test.py http://127.0.0.1:8099 @DATA@
 run social -- social_test.py http://127.0.0.1:8099
 run invites -- invites_test.py http://127.0.0.1:8099
 run greeting LLAMBLE_VOICE_MODELS_URL=http://127.0.0.1:8094 LLAMBLE_STT_BIN=$T/fake_stt.py LLAMBLE_TTS_BIN=$T/fake_tts.py -- greeting_test.py http://127.0.0.1:8099

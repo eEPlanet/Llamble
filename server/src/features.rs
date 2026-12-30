@@ -1,5 +1,5 @@
 //! What this whole instance offers: the Master Admin turns things off here (Settings → Features)
-//! and they are gone for everyone, the Master Admin included. DMs, parties, calls, voice rooms,
+//! and they are gone for everyone, the Master Admin included. DMs, parties, calls, Walkie, voice rooms,
 //! shows, Watch Parties, games, voice in game lobbies, apps, cameras and screen sharing.
 //!
 //! Off means refused, not only hidden: the permission check every space, DM and party goes
@@ -38,6 +38,8 @@ pub struct Features {
     pub parties: bool,
     /// ringing and talking in a DM or party, and voicemail
     pub calls: bool,
+    /// hold to talk in a DM or party, and it plays out loud on their side (walkie.rs)
+    pub walkie: bool,
     /// Voice & Video spaces in servers
     pub voice_rooms: bool,
     /// show spaces (a stage with an audience)
@@ -52,7 +54,7 @@ pub struct Features {
 
 impl Default for Features {
     fn default() -> Self {
-        Features { dms: true, dms_parents: true, parties: true, calls: true, voice_rooms: true, shows: true, lobby_voice: true, apps: true, cameras: true, screens: true }
+        Features { dms: true, dms_parents: true, parties: true, calls: true, walkie: true, voice_rooms: true, shows: true, lobby_voice: true, apps: true, cameras: true, screens: true }
     }
 }
 
@@ -72,12 +74,16 @@ impl Now {
     pub fn calls(&self) -> bool {
         self.f.calls && (self.f.dms || self.f.parties)
     }
+    /// Walkie too.
+    pub fn walkie(&self) -> bool {
+        self.f.walkie && (self.f.dms || self.f.parties)
+    }
 }
 
 /// What's on right now. A copy of the settings, because permissions are checked in places that
 /// only have the database.
 static NOW: RwLock<Now> = RwLock::new(Now {
-    f: Features { dms: true, dms_parents: true, parties: true, calls: true, voice_rooms: true, shows: true, lobby_voice: true, apps: true, cameras: true, screens: true },
+    f: Features { dms: true, dms_parents: true, parties: true, calls: true, walkie: true, voice_rooms: true, shows: true, lobby_voice: true, apps: true, cameras: true, screens: true },
     games: true,
     watch: true,
 });
@@ -94,6 +100,7 @@ pub fn learn(s: &ServerSettings) -> Now {
 pub const DMS: &str = "DMs are turned off on this instance.";
 pub const PARTIES: &str = "Parties are turned off on this instance.";
 pub const CALLS: &str = "Calls are turned off on this instance.";
+pub const WALKIE: &str = "Walkie is turned off on this instance.";
 pub const VOICE: &str = "Voice rooms are turned off on this instance.";
 pub const SHOWS: &str = "Shows are turned off on this instance.";
 pub const WATCH: &str = "Watch Parties are turned off on this instance.";
@@ -194,7 +201,9 @@ pub fn gate(method: &Method, path: &str, admin: bool) -> Option<&'static str> {
     match (at(0), at(1), at(2)) {
         ("bot", "dm", _) => when(n.f.dms, DMS),
         ("parties", ..) => when(n.f.parties, PARTIES),
-        ("voicemail", ..) if method != Method::DELETE => when(n.calls(), CALLS),
+        // (missed Walkie messages wait in Voicemail too; the list leaves out the kind that's off)
+        ("voicemail", ..) if method != Method::DELETE => when(n.calls() || n.walkie(), CALLS),
+        ("walkie", ..) if method != Method::GET => when(n.walkie(), WALKIE),
         ("own", ..) => when(n.f.apps, APPS),
         ("apps", ..) => {
             let using = matches!(at(1), "bookmarks" | "spaces" | "lobbies" | "devices") || matches!(at(2), "open" | "here" | "context" | "call" | "upload" | "places");
@@ -211,6 +220,7 @@ pub fn json() -> Value {
     let n = now();
     let mut v = json!(n.f);
     v["calls"] = json!(n.calls());
+    v["walkie"] = json!(crate::walkie::on());
     v
 }
 
@@ -276,6 +286,7 @@ pub struct Change {
     pub dms_parents: Option<bool>,
     pub parties: Option<bool>,
     pub calls: Option<bool>,
+    pub walkie: Option<bool>,
     pub voice_rooms: Option<bool>,
     pub shows: Option<bool>,
     pub watch: Option<bool>,
@@ -300,6 +311,7 @@ pub async fn put(State(state): State<Shared>, auth: AuthUser, Json(r): Json<Chan
         (&mut f.dms_parents, r.dms_parents),
         (&mut f.parties, r.parties),
         (&mut f.calls, r.calls),
+        (&mut f.walkie, r.walkie),
         (&mut f.voice_rooms, r.voice_rooms),
         (&mut f.shows, r.shows),
         (&mut f.lobby_voice, r.lobby_voice),
@@ -328,10 +340,10 @@ pub async fn take_effect(state: &Shared, before: Now) {
     // apps first: the page goes away before the room does, so nobody reads it as a lost call
     let online = crate::demo::without(state.hub.online_users());
     let s = state.s();
-    let told = json!({ "features": json(), "games": { "on": s.games_enabled }, "watch": crate::settings::watch_json(&s, false) });
+    let told = json!({ "features": json(), "games": { "on": s.games_enabled }, "watch": crate::settings::watch_json(&s, false), "walkie": { "on": crate::walkie::on(), "keep_hours": s.walkie_keep_hours } });
     state.hub.send_users(&online, "CONFIG_UPDATE", &told);
     let demo: Vec<String> = state.hub.online_users().into_iter().filter(|u| !online.contains(u)).collect();
-    state.hub.send_users(&demo, "CONFIG_UPDATE", &json!({ "features": json(), "games": { "on": s.games_enabled }, "watch": crate::settings::watch_json(&s, true) }));
+    state.hub.send_users(&demo, "CONFIG_UPDATE", &json!({ "features": json(), "games": { "on": s.games_enabled }, "watch": crate::settings::watch_json(&s, true), "walkie": { "on": false, "keep_hours": s.walkie_keep_hours } }));
     crate::api::voice::rings_off(state).await;
     let rooms: Vec<(String, String)> = state.hub.voice.iter().map(|v| (v.user_id.clone(), v.channel_id.clone())).collect();
     for (uid, cid) in rooms {
@@ -384,5 +396,8 @@ mod tests {
         assert!(n(Features { dms: false, ..f }).calls());
         assert!(!n(Features { dms: false, parties: false, ..f }).calls());
         assert!(!n(Features { calls: false, ..f }).calls());
+        assert!(n(Features { calls: false, dms: false, ..f }).walkie());
+        assert!(!n(Features { dms: false, parties: false, ..f }).walkie());
+        assert!(!n(Features { walkie: false, ..f }).walkie());
     }
 }

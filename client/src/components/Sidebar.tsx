@@ -31,6 +31,7 @@ import { LobbySide, lobbyTitle } from "./GameHub";
 import { setGameVoiceWanted, useGameVoice } from "../gamevoice";
 import { hotkeyLabel } from "../overlay";
 import { openBugReport } from "./BugReport";
+import { WalkieButton } from "./Walkie";
 
 export function Sidebar() {
   const gid = useStore((s) => s.selectedGuild);
@@ -829,6 +830,7 @@ function DmRow({ ch, active, other }: { ch: Channel; active: boolean; other: any
       <span className="ellipsis">{user?.display_name ?? "Unknown"}</span>
       {user?.is_bot && <BotTag />}
       {mentions > 0 && <span className="badge inline">{mentions}</span>}
+      {!user?.is_bot && <WalkieButton channelId={ch.id} name={user?.display_name ?? "them"} />}
       {!user?.is_bot && <RowCall channelId={ch.id} name={user?.display_name ?? "them"} />}
     </div>
   );

@@ -152,6 +152,18 @@ final class Bridge {
                 case "battery-settings":
                     app.startActivity(new android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
                     break;
+                case "walkie":
+                    Walkie.incoming(app, new JSONObject(m.optString("notice")));
+                    break;
+                case "walkie-stop":
+                    main.post(() -> Walkie.stop(app.getApplicationContext()));
+                    break;
+                case "walkie-state":
+                    Walkie.report(app, this);
+                    break;
+                case "walkie-allow":
+                    Walkie.allow(app, m.optString("what"));
+                    break;
                 case "notify":
                     // the chat it's about (if any): tapping it opens that chat even after the page reloaded
                     Notify.message(app, m.optString("tag"), m.optString("title"), m.optString("body"), str(m, "channel_id"), str(m, "guild_id"));

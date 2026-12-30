@@ -12,6 +12,8 @@ export interface ServerConfig {
   people_name?: string;
   /** any member can send an Invite to Llamble link (off = admins only) */
   member_invites?: boolean;
+  /** Walkie is there at all on this instance, and how long recordings are kept */
+  walkie?: { on: boolean; keep_hours: number };
   public_domain?: string | null;
   version?: string;
   client_download?: string;
@@ -286,8 +288,8 @@ function limited(p: number, l: Limits | null): number {
   const drop = (on: boolean, bits: number) => {
     if (!on) p &= ~bits;
   };
-  drop(l.text === "write" || l.voice_messages, P.SEND);
-  drop(l.upload || l.voice_messages, P.ATTACH);
+  drop(l.text === "write" || l.voice_messages || l.walkie === "talk", P.SEND);
+  drop(l.upload || l.voice_messages || l.walkie === "talk", P.ATTACH);
   drop(l.links, P.EMBED_LINKS);
   drop(l.react, P.REACT);
   drop(l.text === "write", P.MENTION_EVERYONE);
@@ -452,6 +454,7 @@ export function handleEvent(t: string, d: any) {
       if (!st.selectedGuild.startsWith("@") && !st.guilds[st.selectedGuild]) st.selectedGuild = "@home";
       const next: State = { ...st, me: d.user, ready: true, readStates, presences, games, activityHidden, blocked: d.blocked || [], myStatus, viewers, voiceStates, config: d.config, limits: d.limits ?? null, family: d.family || [], messages: {}, hasMore: {} };
       set({ ...next, ...leaveGone(next) });
+      import("./walkie").then((w) => w.loadWalkie());
       break;
     }
     case "GUILD_CREATE": {
@@ -476,10 +479,12 @@ export function handleEvent(t: string, d: any) {
       const users = { ...s.users };
       for (const u of d.recipients || []) users[u.id] = u;
       set({ channels: { ...s.channels, [d.id]: { ...s.channels[d.id], ...d } }, users });
+      if (d.kind === "dm" || d.kind === "party") import("./walkie").then((w) => w.loadWalkie());
       break;
     }
     case "BLOCKS_UPDATE": {
       set({ blocked: d.blocked || [] });
+      import("./walkie").then((w) => w.loadWalkie());
       break;
     }
     case "FRIEND_UPDATE": {
@@ -537,7 +542,7 @@ export function handleEvent(t: string, d: any) {
         users: { ...s.users, [msg.author.id]: msg.author },
       };
       if (s.messages[msg.channel_id]) patch.messages = { ...s.messages, [msg.channel_id]: upsertMessage(s.messages[msg.channel_id], msg) };
-      const vm = !!msg.voice?.voicemail;
+      const vm = !!msg.voice?.voicemail || !!msg.voice?.walkie;
       if (ch)
         patch.channels = {
           ...s.channels,
@@ -560,14 +565,16 @@ export function handleEvent(t: string, d: any) {
         patch.typing = { ...s.typing, [msg.channel_id]: t2 };
       }
       set(patch);
-      if (msg.voice?.urgent) import("./components/VoiceMessage").then((v) => v.maybeUrgent(msg));
+      if (msg.voice?.urgent && !msg.voice.walkie) import("./components/VoiceMessage").then((v) => v.maybeUrgent(msg));
       if (msg.voice?.voicemail && msg.author.id !== s.me?.id) import("./components/VoiceMessage").then((v) => v.refreshVoicemailCount());
+      // one that plays right now is heard in a moment: only a missed one counts
+      if (msg.voice?.walkie && msg.author.id !== s.me?.id) setTimeout(() => import("./components/VoiceMessage").then((v) => v.refreshVoicemailCount()), 3000);
       break;
     }
     case "MESSAGE_UPDATE":
-      if (d.voice?.urgent) import("./components/VoiceMessage").then((v) => v.urgentUpdated(d));
+      if (d.voice?.urgent && !d.voice.walkie) import("./components/VoiceMessage").then((v) => v.urgentUpdated(d));
       // heard on any device (or here): Voicemail and its count catch up at once
-      if (d.voice?.voicemail) import("./components/VoiceMessage").then((v) => v.refreshVoicemailCount());
+      if ((d.voice?.voicemail || d.voice?.walkie) && d.author.id !== s.me?.id) import("./components/VoiceMessage").then((v) => v.refreshVoicemailCount());
       if (s.messages[d.channel_id]) {
         set({ messages: { ...s.messages, [d.channel_id]: s.messages[d.channel_id].map((m) => (m.id === d.id ? { ...d } : m)) } });
       }
@@ -628,10 +635,20 @@ export function handleEvent(t: string, d: any) {
       set({ readStates: { ...s.readStates, [d.channel_id]: d.last_read_id }, mentions });
       break;
     }
+    case "WALKIE":
+      import("./walkie").then((w) => w.onWalkie(d));
+      break;
+    case "WALKIE_END":
+      import("./walkie").then((w) => w.later(d.message_id));
+      break;
+    case "WALKIE_CHANGED":
+      import("./walkie").then((w) => w.loadWalkie());
+      break;
     case "CONFIG_UPDATE": {
       const config: ServerConfig = { ...s.config, ...d };
       const was = JSON.stringify([s.config.features, s.config.games?.on, s.config.watch?.on]);
       set({ config, ...leaveGone({ ...s, config }) });
+      if (d.walkie?.on !== undefined && d.walkie.on !== s.config.walkie?.on) import("./walkie").then((w) => w.loadWalkie());
       // something was turned on or off for everyone: the lists of spaces, DMs and parties are
       // different now, so ask for them again
       if (d.features && was !== JSON.stringify([config.features, config.games?.on, config.watch?.on])) import("./gateway").then((g) => g.resyncSoon());

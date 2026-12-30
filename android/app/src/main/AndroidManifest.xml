@@ -55,6 +55,17 @@
             </intent-filter>
         </activity>
 
+        <!-- Walkie over the lock screen: hear it, hold to answer. Nothing else of Llamble shows there -->
+        <activity
+            android:name=".WalkieActivity"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density" />
+
         <service
             android:name=".ScreenService"
             android:exported="false"

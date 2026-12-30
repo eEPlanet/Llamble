@@ -9,6 +9,8 @@ import { DeviceAppView } from "./DeviceApps";
 import { RecordingBar } from "./RecordingBar";
 import { StageView } from "./StageView";
 import { ForumView } from "./ForumView";
+import { useTalk } from "../walkie";
+import { WalkieIncoming, WalkieTalk } from "./Walkie";
 import { refreshVoicemailCount, UrgentAlert, useVoicemailCount, VoicemailPage } from "./VoiceMessage";
 import { CallScreens, CallStrip } from "./Calls";
 import { useEffect, useState } from "react";
@@ -71,14 +73,14 @@ export function Shell() {
     return wireSwipe(
       () => {
         const ui = useUI.getState();
-        if (ui.menu || ui.modals.length || !useStore.getState().mobileMain) return;
+        if (ui.menu || ui.modals.length || useTalk.getState().channelId || !useStore.getState().mobileMain) return;
         // the people list slid over a chat closes first
         if (useStore.getState().memberListOpen) return useStore.setState({ memberListOpen: false });
         showMobileNav(true);
       },
       () => {
         const ui = useUI.getState();
-        if (ui.menu || ui.modals.length || useStore.getState().mobileMain) return;
+        if (ui.menu || ui.modals.length || useTalk.getState().channelId || useStore.getState().mobileMain) return;
         showMobileNav(false);
       },
     );
@@ -152,7 +154,7 @@ export function Shell() {
           className="nav-pane"
           onClickCapture={(e) => {
             const row = (e.target as Element).closest(".channel, .dm-row");
-            if (mobile && row && !row.querySelector(".soon-tag")) setTimeout(() => showMobileNav(false), 0);
+            if (mobile && row && !row.querySelector(".soon-tag") && !(e.target as Element).closest(".row-walkie")) setTimeout(() => showMobileNav(false), 0);
           }}
         >
           <GuildBar />
@@ -235,6 +237,8 @@ export function Shell() {
       <AppPlacePicker />
       <CallScreens />
       <UrgentAlert />
+      <WalkieTalk />
+      <WalkieIncoming />
       <Modals />
       <ContextMenu />
       <Toasts />
