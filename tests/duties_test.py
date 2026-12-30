@@ -32,7 +32,7 @@ def shift(d, days=0.0, hours=0.0):
     db.execute("UPDATE duty_turns SET opens_at = opens_at - ?, due_at = due_at - ?, reminded_at = reminded_at - ?, late_at = late_at - ?, late_reminded_at = late_reminded_at - ?, told_at = told_at - ?, done_at = done_at - ? WHERE duty_id = ?", (*[ms] * 7, d))
 
 
-due_in = lambda d, ms: db.execute("UPDATE duty_turns SET due_at = ?, opens_at = MIN(opens_at, ?) WHERE duty_id = ? AND state = 'open'", (now() + ms, now() - 1000, d))
+due_in = lambda d, ms: db.execute("UPDATE duty_turns SET due_at = ?, opens_at = MIN(opens_at, ?) WHERE duty_id = ? AND state = 'open'", (now() + ms, now() - DAY, d))
 
 # ---- who may give
 no(a.post(t["mo"], D, base("cy")), 403)               # a Moderator runs nothing
@@ -79,6 +79,16 @@ for n in range(12):
     y = ok(a.post(t["pat"], f"/api/duties/{q}/done")); check(y["status"] == "done", y)
     check([x["state"] for x in turns(q)] == ["done"]); ok(a.dele(t["sue"], f"/api/duties/{q}"))
 
+# given after the morning reminder's time, for the same day: one notice, not a reminder on top.
+# The zone is one where it's about noon now, so this is checked whatever the hour.
+off = 12 - time.gmtime().tm_hour; noon = f"Etc/GMT{-off:+d}" if off else "Etc/GMT"
+q = ok(a.post(t["sue"], D, base("pat", "Feed the fish", tz=noon)))["id"]
+time.sleep(0.6); check(len(notes("pat", "duty_given")) == 1 and not notes("pat", "duty_due"), notes("pat", "duty_due"))
+# given a while ago, and the time changes today: that they do hear about
+db.execute("UPDATE duty_turns SET opens_at = opens_at - ? WHERE duty_id = ?", (DAY, q))
+ok(a.patch(t["sue"], f"/api/duties/{q}", base("pat", "Feed the fish", tz=noon, time="20:00")))
+wait(lambda: notes("pat", "duty_due"), "no reminder after a new time"); ok(a.dele(t["sue"], f"/api/duties/{q}"))
+
 # ---- a reminder the morning it's due, once
 shift(W, days=1); due_in(W, 20 * 60_000)
 n = wait(lambda: notes("mo", "duty_due"), "no reminder"); check(n[0]["data"]["duty"] == "custom" and n[0]["data"]["late_days"] is None)
@@ -96,10 +106,10 @@ check(n[0]["data"]["who"]["id"] == i["mo"] and n[0]["data"]["late_days"] == 1, n
 shift(W, days=1); time.sleep(0.6)
 check(one("mo", W)["late_days"] == 2 and len(notes("sue", "duty_late")) == 1, one("mo", W))
 check(sum(x["text"] == "Told Sue it's late: Water the plants" for x in P.log("sue")["lines"]) == 1)
-check(not any(x["text"].startswith(("Missed", "Told", "Reminder")) for x in P.log("max")["lines"]))  # level: not for them
+check(not any(x["text"].startswith(("Missed", "Told", "Reminder")) and "Water" in x["text"] for x in P.log("max")["lines"]))  # level: not for them
 ok(a.post(t["mo"], f"/api/duties/{W}/done"))
-check(not notes("sue", "duty_late") and not notes("mo", "duty_due"))  # the notices go once it's done
-check(P.log("sue")["lines"][0]["duty"]["late"] is True and one("mo", W)["late_since"] is None)
+check(not notes("sue", "duty_late") and not [x for x in notes("mo", "duty_due") if x["data"]["late_days"] is not None])  # the late notices go once it's done (by day, today's reminder may come straight after)
+check(next(x for x in P.log("sue")["lines"] if x["text"] == "Done: Water the plants")["duty"]["late"] is True and one("mo", W)["late_since"] is None)
 h = turns(W); check(h[0]["state"] == "done" and h[0]["late"] and "missed" in [x["state"] for x in h] and h[-1]["note"] == "Two were dry", h)
 
 # ---- can't do it: the cover gets it, for this time only

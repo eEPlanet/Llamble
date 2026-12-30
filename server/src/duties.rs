@@ -622,6 +622,8 @@ async fn edit(State(state): State<Shared>, auth: AuthUser, Path(id): Path<String
         if let Some(t) = &open {
             forget_notices(&state, &old, &t.who).await;
         }
+        // new times for the same person keep the reminder: nothing else tells them
+        let opens_at = open.as_ref().filter(|_| !moved).map(|t| t.opens_at.min(now)).unwrap_or(now);
         let mut tx = state.db.begin().await?; // in one step, as in move_on
         if let Some(t) = open {
             if t.due_at <= now {
@@ -632,7 +634,7 @@ async fn edit(State(state): State<Shared>, auth: AuthUser, Path(id): Path<String
             }
         }
         if let Some(due) = d.next(now) {
-            start_turn(&mut *tx, &d, now, due).await;
+            start_turn(&mut *tx, &d, opens_at, due).await;
         }
         tx.commit().await?;
     } else if d.cover != old.cover {
@@ -1013,8 +1015,10 @@ async fn tick(state: &Shared, d: &Duty, now: i64) {
         return;
     }
     let left = waiting(state, d, &t.who).await.map(|w| w.0);
-    // the morning reminder; nothing waiting means there's nothing to remind them of
-    if t.reminded_at.is_none() && now >= reminder_at(&d.tz, t.due_at).max(t.opens_at + 1) && now < t.due_at {
+    // the morning reminder; nothing waiting means there's nothing to remind them of. Given after
+    // that time, for the same day: they've only just been told, so there's no reminder on top.
+    let remind_at = reminder_at(&d.tz, t.due_at);
+    if t.reminded_at.is_none() && t.opens_at < remind_at && now >= remind_at && now < t.due_at {
         let _ = sqlx::query("UPDATE duty_turns SET reminded_at = ? WHERE id = ?").bind(now).bind(t.id).execute(&state.db).await;
         if left != Some(0) {
             send_reminder(state, d, &t, now).await;
@@ -1026,6 +1030,8 @@ async fn tick(state: &Shared, d: &Duty, now: i64) {
     }
     // it's due: nothing waiting counts as done, whoever did it
     if left == Some(0) {
+        // somebody may have cleared the last one this instant: let their own tick go first
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         close_done(state, d, &t, None, "Nothing was waiting").await;
         return;
     }
