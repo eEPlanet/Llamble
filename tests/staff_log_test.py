@@ -87,10 +87,10 @@ ok(a.put(t["jo"], f"/api/admin/users/{i['ned']}/restrict", {"limits": {"servers"
 no(a.put(t["ned"], "/api/admin/smtp", {"host": "x"}))  # refused: no line
 og = ok(a.post(t["mom"], "/api/guilds", {"name": "Old test"}))["guild"]["id"]
 ok(a.dele(t["jo"], f"/api/guilds/{og}?reason=asked%20by%20its%20owner"))
-ok(a.put(t["mom"], "/api/admin/features", {"shows": False}))
+ok(a.put(t["mom"], "/api/admin/features", {"shows": False, "walkie": False}))
 ok(a.put(t["mom"], "/api/admin/features", {"shows": True}))
 I = P.log("mom", gid=False); T = texts(I)
-for want in ["Turned off shows", "Turned on shows", "Made Jo an Admin", "Reset Cy's password", "Changed the biggest upload (MB)", "Turned off Watch Party", "Changed the email settings", "Set limits for Ned", "Deleted the server “Old test”", "Kicked Cy"]:
+for want in ["Turned off shows", "Turned off Walkie", "Turned on shows", "Made Jo an Admin", "Reset Cy's password", "Changed the biggest upload (MB)", "Turned off Watch Party", "Changed the email settings", "Set limits for Ned", "Deleted the server “Old test”", "Kicked Cy"]:
     check(T.count(want) == 1, want, T)
 check(line(I, "Changed the biggest upload (MB)")["note"].startswith("640, was "))
 check(line(I, "Deleted the server “Old test”")["reason"] == "asked by its owner" and line(I, "Deleted the server “Old test”")["note"] == "It had 1 member")

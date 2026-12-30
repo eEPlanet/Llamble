@@ -777,14 +777,16 @@ const WORDS: &[(&str, &str)] = &[
     ("games_hosting_exceptions", "which games may still run here"),
     ("hold_days", "how long deleted posts are kept (days)"),
     ("hold_deleted", "keeping deleted posts for a while"),
+    ("walkie_keep_hours", "how long Walkie recordings are kept (hours)"),
 ];
 
 /// The switches on the Features page (features.rs).
-const FEATURES: [(&str, &str); 10] = [
+const FEATURES: [(&str, &str); 11] = [
     ("dms", "direct messages"),
     ("dms_parents", "messages between kids and their parents while direct messages are off"),
     ("parties", "parties"),
     ("calls", "calls"),
+    ("walkie", "Walkie"),
     ("voice_rooms", "Voice & Video spaces"),
     ("shows", "shows"),
     ("lobby_voice", "voice in game lobbies"),
