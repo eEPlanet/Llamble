@@ -1,13 +1,12 @@
 import { useEffect, useState } from "react";
-import { openModal } from "../ui";
-import { api, setSession } from "../api";
+import { api, session, setSession } from "../api";
 import { useStore } from "../store";
-import { ModelPicker } from "./ModelPicker";
+import { copy } from "../ui";
+import { saveText } from "../firstsetup";
 import { RestoreSetup, SetupLeft, SetupStart, type StartChoice } from "./RestoreSetup";
 
-/** First-run wizard: shown when the server has no accounts yet. */
-// shown once the admin finishes setup
-let recoveryCode = "";
+/** A new instance (it has no accounts yet): the owner's account and its recovery code. The rest of
+ *  the first-time setup runs signed in (SetupWalk.tsx). */
 
 export function Setup({ server, onDone, onCancel, onRestored }: { server: string; onDone: (token: string) => void; onCancel?: () => void; onRestored: () => void }) {
   // a page that was reloaded in the middle of a move or restore goes back to it
@@ -24,6 +23,7 @@ export function Setup({ server, onDone, onCancel, onRestored }: { server: string
   const [confirm, setConfirm] = useState("");
   const [serverName, setServerName] = useState("");
   const [token, setToken] = useState("");
+  const [code, setCode] = useState("");
   const [guildId, setGuildId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -54,7 +54,7 @@ export function Setup({ server, onDone, onCancel, onRestored }: { server: string
       });
       setToken(r.token);
       setGuildId(r.guild_id);
-      recoveryCode = r.recovery_code || "";
+      setCode(r.recovery_code || "");
       setStep(2);
     } catch (err: any) {
       setError(err.message);
@@ -71,7 +71,6 @@ export function Setup({ server, onDone, onCancel, onRestored }: { server: string
     }
     setSession(server, token);
     onDone(token);
-    if (recoveryCode) setTimeout(() => openModal({ kind: "recoveryCode", code: recoveryCode }), 800);
   };
 
   if (how !== "new")
@@ -86,15 +85,9 @@ export function Setup({ server, onDone, onCancel, onRestored }: { server: string
       <div className="titlebar-drag" />
       {step === 1 ? (
         <form className="login-card" onSubmit={create}>
-          <div className="setup-steps">
-            <span className="on">1. Admin account</span>
-            <span>2. AI model</span>
-          </div>
           <img className="login-logo" src="./logo-banner.jpg" alt="Llamble" />
-          <h1>Set up your Llamble instance</h1>
-          <p className="muted">
-            This instance has no accounts yet. The account you create here is the <b>owner/admin</b>.
-          </p>
+          <h1>Make your account</h1>
+          <p className="muted">You own this instance, so this account runs it.</p>
           <div className="muted small center">{server}</div>
           <SetupLeft left={left} />
           <label>
@@ -114,12 +107,12 @@ export function Setup({ server, onDone, onCancel, onRestored }: { server: string
             <input type="password" value={confirm} onChange={(e) => setConfirm(e.target.value)} autoComplete="new-password" />
           </label>
           <label>
-            Name your first server <span className="muted">(optional — e.g. your company name)</span>
-            <input value={serverName} onChange={(e) => setServerName(e.target.value)} placeholder="My Clients" />
+            Name your first server <span className="muted">(optional)</span>
+            <input value={serverName} onChange={(e) => setServerName(e.target.value)} placeholder="Our House" />
           </label>
           {error && <div className="form-error">{error}</div>}
           <button className="btn primary wide" disabled={busy || !username || password.length < 8}>
-            {busy ? "Creating…" : "Create admin account"}
+            {busy ? "One moment…" : "Make my account"}
           </button>
           <p className="small center">
             <a href="#" onClick={(e) => (e.preventDefault(), pick(null))}>
@@ -128,25 +121,26 @@ export function Setup({ server, onDone, onCancel, onRestored }: { server: string
           </p>
         </form>
       ) : (
-        <div className="login-card wide-card">
-          <div className="setup-steps">
-            <span>1. Admin account ✓</span>
-            <span className="on">2. AI model</span>
+        <div className="login-card">
+          <h1>Save your recovery code</h1>
+          <p className="muted">It gets you back in if you forget your password. Nobody can show it to you again.</p>
+          <div className="recovery-code" onClick={() => copy(code, "Code copied")}>
+            {code}
           </div>
-          <h1>Pick the AI model</h1>
-          <p className="muted">
-            The bot runs this model on the server whenever nobody is lending a GPU. You can change it any time in Settings → Instance Admin → AI Model.
-          </p>
-          <ModelPicker opts={{ server, token }} compact />
-          <div className="row gap" style={{ marginTop: 20 }}>
-            <button className="btn" onClick={finish}>
-              Skip for now
+          <div className="sw-two">
+            <button className="btn" onClick={() => copy(code, "Code copied")}>
+              Copy
             </button>
-            <div className="grow" />
-            <button className="btn primary" onClick={finish}>
-              Finish setup
+            <button
+              className="btn"
+              onClick={() => saveText("Llamble recovery code.txt", `Recovery code for ${username} on the Llamble instance at ${server || session.server || location.origin}\r\n\r\n${code}\r\n\r\nIt lets you set a new password if you forget yours. It works once, then you get a new one.\r\n`)}
+            >
+              Save as a file
             </button>
           </div>
+          <button className="btn primary wide" onClick={finish}>
+            I saved it
+          </button>
         </div>
       )}
     </div>

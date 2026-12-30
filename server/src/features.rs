@@ -11,6 +11,8 @@
 //!
 //! Games and Watch Parties keep the settings they always had (`games_enabled`, `watch_party`);
 //! the rest is `ServerSettings::features`. Everything starts on, so an update changes nothing.
+//! Games and apps come from the Llamble Store: without the instance's Llamble account linked,
+//! both are off whatever their switches say (Bran, Dec 30).
 //!
 //! This is the instance's own word and goes before anything narrower: server roles, and the
 //! limits of restricted members (restrict.rs), can't turn on what's off here.
@@ -25,6 +27,7 @@ use axum::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::SqlitePool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::RwLock;
 
 /// The switches kept with the server's settings. A field missing from what's saved is on.
@@ -64,11 +67,17 @@ pub struct Now {
     pub f: Features,
     pub games: bool,
     pub watch: bool,
+    /// this instance is linked to a Llamble account
+    pub linked: bool,
 }
 
 impl Now {
     fn of(s: &ServerSettings) -> Now {
-        Now { f: s.features, games: s.games_enabled, watch: s.watch_party }
+        Now { f: s.features, games: s.games_enabled, watch: s.watch_party, linked: LINKED.load(Ordering::Relaxed) }
+    }
+    /// Apps, app spaces, app lobbies and space types.
+    pub fn apps(&self) -> bool {
+        self.f.apps && self.linked
     }
     /// Calls happen in a DM or a party: with both off there is nowhere to call.
     pub fn calls(&self) -> bool {
@@ -86,7 +95,16 @@ static NOW: RwLock<Now> = RwLock::new(Now {
     f: Features { dms: true, dms_parents: true, parties: true, calls: true, walkie: true, voice_rooms: true, shows: true, lobby_voice: true, apps: true, cameras: true, screens: true },
     games: true,
     watch: true,
+    linked: true,
 });
+
+static LINKED: AtomicBool = AtomicBool::new(true);
+
+/// The Llamble account was linked or unlinked (games/store.rs), or this is what was saved. It
+/// counts from the next `learn`, so whoever is in an app then is taken out like any other change.
+pub fn set_linked(on: bool) {
+    LINKED.store(on, Ordering::Relaxed);
+}
 
 pub fn now() -> Now {
     *NOW.read().unwrap()
@@ -107,6 +125,16 @@ pub const WATCH: &str = "Watch Parties are turned off on this instance.";
 pub const GAMES: &str = "Games are turned off on this instance.";
 pub const LOBBY_VOICE: &str = "Voice in game lobbies is turned off on this instance.";
 pub const APPS: &str = "Apps are turned off on this instance.";
+pub const APPS_LINK: &str = "Apps need this instance to be linked to a Llamble account.";
+
+/// Why there are no apps, when there aren't.
+fn no_apps(n: &Now) -> &'static str {
+    if n.f.apps {
+        APPS_LINK
+    } else {
+        APPS
+    }
+}
 
 /// Why a kind of space (or DM, party) isn't there for anyone; None when it's on.
 pub fn kind_off(kind: &str) -> Option<&'static str> {
@@ -118,7 +146,7 @@ pub fn kind_off(kind: &str) -> Option<&'static str> {
         "stage" => (n.f.shows, SHOWS),
         "watch" => (n.watch, WATCH),
         "game" => (n.games, GAMES),
-        "app" | "space_type" | crate::apps::lobbies::KIND => (n.f.apps, APPS),
+        "app" | "space_type" | crate::apps::lobbies::KIND => (n.apps(), no_apps(&n)),
         _ => (true, ""),
     };
     (!on).then_some(why)
@@ -204,12 +232,12 @@ pub fn gate(method: &Method, path: &str, admin: bool) -> Option<&'static str> {
         // (missed Walkie messages wait in Voicemail too; the list leaves out the kind that's off)
         ("voicemail", ..) if method != Method::DELETE => when(n.calls() || n.walkie(), CALLS),
         ("walkie", ..) if method != Method::GET => when(n.walkie(), WALKIE),
-        ("own", ..) => when(n.f.apps, APPS),
+        ("own", ..) => when(n.apps(), no_apps(&n)),
         ("apps", ..) => {
             let using = matches!(at(1), "bookmarks" | "spaces" | "lobbies" | "devices") || matches!(at(2), "open" | "here" | "context" | "call" | "upload" | "places");
-            when(n.f.apps || (admin && !using) || last == "my-data" || at(2) == "my-data", APPS)
+            when(n.apps() || (admin && !using) || last == "my-data" || at(2) == "my-data", no_apps(&n))
         }
-        ("space-types", ..) => when(n.f.apps || (admin && method != Method::POST), APPS),
+        ("space-types", ..) => when(n.apps() || (admin && method != Method::POST), no_apps(&n)),
         ("guilds", _, "invite-party") => when(n.f.parties, PARTIES),
         _ => None,
     }
@@ -220,6 +248,7 @@ pub fn json() -> Value {
     let n = now();
     let mut v = json!(n.f);
     v["calls"] = json!(n.calls());
+    v["apps"] = json!(n.apps());
     v["walkie"] = json!(crate::walkie::on());
     v
 }
@@ -355,7 +384,7 @@ pub async fn take_effect(state: &Shared, before: Now) {
             crate::api::voice::refresh_video(state, &ch, &uid, p).await;
         }
     }
-    if before.f.apps && !n.f.apps {
+    if before.apps() && !n.apps() {
         let st = state.clone();
         // (each program gets a few seconds to finish its writes)
         tokio::spawn(async move {
@@ -363,7 +392,7 @@ pub async fn take_effect(state: &Shared, before: Now) {
             crate::apps::announce(&st).await;
         });
     }
-    if before.f.apps != n.f.apps {
+    if before.apps() != n.apps() {
         crate::apps::announce(state).await;
         crate::apps::places::poke();
     }
@@ -391,7 +420,7 @@ mod tests {
     #[test]
     fn calls_need_somewhere_to_call() {
         let f = Features::default();
-        let n = |f: Features| Now { f, games: true, watch: true };
+        let n = |f: Features| Now { f, games: true, watch: true, linked: true };
         assert!(n(f).calls());
         assert!(n(Features { dms: false, ..f }).calls());
         assert!(!n(Features { dms: false, parties: false, ..f }).calls());
@@ -399,5 +428,7 @@ mod tests {
         assert!(n(Features { calls: false, dms: false, ..f }).walkie());
         assert!(!n(Features { dms: false, parties: false, ..f }).walkie());
         assert!(!n(Features { walkie: false, ..f }).walkie());
+        assert!(n(f).apps() && !n(Features { apps: false, ..f }).apps());
+        assert!(!Now { linked: false, ..n(f) }.apps());
     }
 }

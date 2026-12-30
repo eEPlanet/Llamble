@@ -143,14 +143,15 @@ It works, but the Docker-in-LXC setup is fragile and Llamble can't help much whe
 ## First start
 
 1. On a PC or phone **on the same home network**, open **`http://THE-MACHINE-IP:8090`** in a browser, or type that address in the Llamble app. Use the **IP address** (like `192.168.1.20`), not a name like `unraid.local` or a reverse proxy: Llamble learns the address that voice and video calls use from the first time someone connects by IP. If you got it wrong, fix it in **Settings → Settings & Updates → Server's home-network address**.
-2. The setup page asks for:
-   - the **admin account** (the owner; setup locks once it exists),
-   - a **first server name** (optional),
-   - an **AI model** (optional; pick one later in Settings → AI Model).
+2. The setup page asks for your **account** (you're the owner; setup locks once it exists) and a **first server name** (optional), then shows your recovery code. After that, pick one:
+   - **Walk me through it**: six short pages (who it's for, features, who can get in, away from home, backups, AI bot). What you leave for later waits on your Home page.
+   - **Advanced setup**: straight to all the settings.
+
+   You can run the walkthrough again from Settings → Settings & Updates.
    For safety, setup stays open for 10 minutes after the server starts. If the page says setup closed, restart Llamble (`sudo docker compose restart`, or Restart on Unraid's Docker page or in TrueNAS Apps) and open the page again.
 3. Invite people from inside the app (the server's menu → **Invite People**). Accounts are invite-only.
 4. For people outside your home: **Settings → Remote Access**. It walks you through either forwarding ports on your router (with a free DuckDNS name if you have no domain) or using your own relay on a small VPS so your home address stays hidden.
-5. Games are off on a new server. To turn them on: **Settings → Games on this Llamble → Link to your Llamble account** (a free account at the Llamble Store; the store checks and signs every game). Then add games from **Home → Play → Get games**.
+5. Games and apps are off until this instance is linked to a Llamble account. To link it: **Settings → Features → Link account** (a free account at the Llamble Store; the store checks and signs every game). Then add games from **Home → Play → Get games**.
 
 Apps: Windows (`Llamble-Setup.exe`) and Android (`Llamble.apk`) are on the [latest release](https://github.com/eEPlanet/Llamble/releases/latest). Any browser works too, with one catch: browsers only allow the microphone and camera on a secure (`https://`) address. So at home over `http://THE-MACHINE-IP:8090`, chat works in a browser but **voice and video need the Windows or Android app**, or the `https://` address once Remote Access is on.
 

@@ -41,12 +41,13 @@ with sync_playwright() as p:
     shot(pg, "1-new-install", ".login-card")
     pg.get_by_text("Start new").click()
     pg.get_by_role("button", name="Next").click()
-    text(pg, "Create admin account")
+    text(pg, "Make my account")
     pg.get_by_role("link", name="Back").click()
     text(pg, "Start new")
     s.setup()
     fill(s)
     s.call("POST", "/api/users/@me/tutorial", {"seen": True})
+    s.call("PUT", "/api/admin/setup", {"step": "done"})  # the first-time setup has its own test
 
     pg.evaluate("([u, t]) => { localStorage.setItem('llamble.server', u); localStorage.setItem('llamble.token', t); sessionStorage.setItem('llamble.settings', 'backups') }", [s.url, s.tok])
     pg.goto(s.url)

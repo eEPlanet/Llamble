@@ -12,6 +12,7 @@ mod duties;
 mod email;
 mod error;
 mod features;
+mod firstsetup;
 mod gateway;
 mod games;
 mod identity;

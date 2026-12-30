@@ -1007,8 +1007,14 @@ export function goStep(i: number) {
 onEvent((t, d) => {
   if (t !== "READY" || useTour.getState().active || offered) return;
   if (d?.tutorial_new) {
-    offered = true;
-    // after the recovery code (opened 800 ms after sign-up), so the tour waits for it
-    setTimeout(() => startTutorial(true), 1200);
+    offerTutorial();
   }
 });
+
+/** Once: at a new account's first sign-in, or right after a new instance's first-time setup. */
+export function offerTutorial() {
+  if (offered) return;
+  offered = true;
+  // after the recovery code (opened 800 ms after sign-up), so the tour waits for it
+  setTimeout(() => startTutorial(true), 1200);
+}

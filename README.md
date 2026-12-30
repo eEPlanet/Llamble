@@ -87,10 +87,11 @@ Updates come in two channels, test builds and stable: [docs/RELEASES.md](docs/RE
 GitHub Actions builds the server image (`ghcr.io/eeplanet/llamble`, public) and the apps on every push to `main` as a test build; the stable release (`:latest`, which TrueNAS pulls) only moves when a tested build is promoted. TrueNAS pulls the image, so nothing is copied to the NAS and no registry login is needed. The image includes everything: the web client, llama.cpp for the AI bot, and LiveKit for voice/video (Llamble runs and configures it itself, with its own generated keys).
 
 1. **Apps → Discover Apps → ⋮ → Install via YAML.** Name it `llamble` and paste `deploy/truenas-compose.yaml` **as-is**. There's nothing to fill in. Storage (`llamble-data`) is created automatically on your apps pool.
-2. **Run setup:** open `http://NAS_IP:8090` in a browser, or enter that address in the Llamble app. A fresh server shows the setup wizard:
-   - **Admin account:** creates the owner. Setup locks once it exists.
+2. **Run setup:** open `http://NAS_IP:8090` in a browser, or enter that address in the Llamble app. A fresh server shows the setup:
+   - **Your account:** creates the owner. Setup locks once it exists.
    - **First server name:** optional; the AI bot is switched on in it.
-   - **AI model:** pick from the list (sizes and RAM needs shown) or paste any Hugging Face GGUF repo and choose a quantization. It downloads in the background with progress, then runs on the NAS. Change it later under **Settings → AI Model**.
+   - **Walk me through it, or Advanced setup:** six short pages (who it's for, features, who can get in, away from home, backups, AI bot), or straight to all the settings. Run the walkthrough again from **Settings → Settings & Updates**.
+   - **AI model** (the last page, optional): pick from the list (sizes and RAM needs shown) or paste any Hugging Face GGUF repo and choose a quantization. It downloads in the background with progress, then runs on the NAS. Change it later under **Settings → AI Model**.
 3. **Desktop app:** download the installer from this repo's Releases (`Llamble-Setup.exe`). It updates itself.
 4. **Android app:** download `Llamble.apk` from the same Releases and open it on the phone (allow "install unknown apps" once). It offers its own updates. Built from `android/`: a small Java app with no libraries that runs the same web app.
 

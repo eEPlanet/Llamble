@@ -4,9 +4,10 @@ import { useEffect, useState } from "react";
 import { api } from "../api";
 import { openModal, toast } from "../ui";
 import { Toggle } from "./common";
+import { linkAccount } from "../firstsetup";
 
-type Key = "dms" | "dms_parents" | "parties" | "calls" | "walkie" | "games" | "lobby_voice" | "apps" | "voice_rooms" | "shows" | "watch" | "cameras" | "screens";
-interface Page {
+export type Key = "dms" | "dms_parents" | "parties" | "calls" | "walkie" | "games" | "lobby_voice" | "apps" | "voice_rooms" | "shows" | "watch" | "cameras" | "screens";
+export interface Page {
   on: Record<Key, boolean>;
   games_linked: boolean;
   kids: boolean;
@@ -16,7 +17,7 @@ interface Page {
 const people = (n: number) => (n === 1 ? "1 person is" : `${n} people are`);
 
 /** For the check before it goes: its name, and what happens to it. `now` says who is in it. */
-const OFF: Partial<Record<Key, { name: string; points: string[]; now: (n: number) => string }>> = {
+export const OFF: Partial<Record<Key, { name: string; points: string[]; now: (n: number) => string }>> = {
   dms: {
     name: "DMs",
     points: ["DMs disappear for everyone, you included.", "Nobody can send one, even from an older app.", "Old messages are hidden, not deleted. They come back if you turn DMs on again.", "Invites to servers arrive in Home, under Notifications."],
@@ -71,6 +72,36 @@ const OFF: Partial<Record<Key, { name: string; points: string[]; now: (n: number
   screens: { name: "screen sharing", points: ["Nobody can share their screen, in calls, voice rooms or shows."], now: (n) => (n === 1 ? "1 screen is being shared now. It stops." : `${n} screens are being shared now. They stop.`) },
 };
 
+/** "Turn off DMs?" with what happens, and who is in it right now. */
+export function askOff(going: Key[], use: Record<string, number>, onConfirm: () => Promise<void>) {
+  const words = going.map((k) => OFF[k]!.name);
+  const what = words.length === 1 ? words[0] : words.length === 2 ? words.join(" and ") : `${words.length} features`;
+  openModal({
+    kind: "confirm",
+    title: `Turn off ${what}?`,
+    body: words.length > 2 ? `${words.join(", ").replace(/, ([^,]*)$/, " and $1").replace(/^./, (c) => c.toUpperCase())}.` : "",
+    points: going.flatMap((k) => [...OFF[k]!.points, ...(use[k] ? [OFF[k]!.now(use[k])] : [])]),
+    danger: true,
+    confirmLabel: `Turn off ${what}`,
+    onConfirm,
+  });
+}
+
+/** Games and apps: both need the instance linked to a Llamble account. */
+export function LinkRow({ setup }: { setup?: boolean }) {
+  return (
+    <div className="rs-row ft-link">
+      <div className="rs-row-text">
+        <b>Link your Llamble account</b>
+        <small>Games and apps come from the Llamble Store, so both need it</small>
+      </div>
+      <button className="btn small primary" onClick={() => linkAccount(setup)}>
+        Link account
+      </button>
+    </div>
+  );
+}
+
 export function FeaturesPage() {
   const [p, setP] = useState<Page | null>(null);
   const [on, setOn] = useState<Page["on"] | null>(null);
@@ -82,6 +113,13 @@ export function FeaturesPage() {
       .then(took)
       .catch((e) => setError(e.message));
   }, []);
+  // linked in the browser window that opened: this page shows it by itself
+  const unlinked = !!p && !p.games_linked;
+  useEffect(() => {
+    if (!unlinked) return;
+    const t = setInterval(() => api("/api/admin/features").then((r: Page) => r.games_linked && took(r)).catch(() => {}), 3000);
+    return () => clearInterval(t);
+  }, [unlinked]);
   if (!p || !on) return error ? <div className="form-error">{error}</div> : <p className="muted">Loading…</p>;
 
   const changed = (Object.keys(on) as Key[]).filter((k) => on[k] !== p.on[k]);
@@ -102,17 +140,7 @@ export function FeaturesPage() {
     setBusy(false);
     const going = changed.filter((k) => !on[k] && OFF[k]);
     if (!going.length) return put().catch((e) => toast(e.message, "error"));
-    const words = going.map((k) => OFF[k]!.name);
-    const what = words.length === 1 ? words[0] : words.length === 2 ? words.join(" and ") : `${words.length} features`;
-    openModal({
-      kind: "confirm",
-      title: `Turn off ${what}?`,
-      body: words.length > 2 ? `${words.join(", ").replace(/, ([^,]*)$/, " and $1").replace(/^./, (c) => c.toUpperCase())}.` : "",
-      points: going.flatMap((k) => [...OFF[k]!.points, ...(use[k] ? [OFF[k]!.now(use[k])] : [])]),
-      danger: true,
-      confirmLabel: `Turn off ${what}`,
-      onConfirm: put,
-    });
+    askOff(going, use, put);
   };
 
   const talking = on.dms || on.parties;
@@ -148,9 +176,10 @@ export function FeaturesPage() {
         <div>
           <section className="rs-group">
             <h3>🎮 Games and apps</h3>
-            {sw("games", "Games", p.games_linked || p.on.games ? "The Play button, lobbies and matches" : "Link this instance to your Llamble account first, in Games on this Llamble", { can: p.games_linked || p.on.games })}
-            {sw("lobby_voice", "Voice in game lobbies", "Lobbies always have text chat", { sub: true, can: on.games })}
-            {sw("apps", "Apps")}
+            {!p.games_linked && <LinkRow />}
+            {sw("games", "Games", "The Play button, lobbies and matches", { can: p.games_linked })}
+            {sw("lobby_voice", "Voice in game lobbies", "Lobbies always have text chat", { sub: true, can: on.games && p.games_linked })}
+            {sw("apps", "Apps", "Tools people use together", { can: p.games_linked })}
           </section>
           <section className="rs-group">
             <h3>🏠 In servers</h3>

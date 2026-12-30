@@ -85,6 +85,7 @@ run apps_idle LLAMBLE_STORE_URL=http://127.0.0.1:8188 LLAMBLE_APP_IDLE_S=2 LLAMB
 run space_types LLAMBLE_STORE_URL=http://127.0.0.1:8188 -- space_types_test.py http://127.0.0.1:8099
 run start_with LLAMBLE_STORE_URL=http://127.0.0.1:8188 -- start_with_test.py http://127.0.0.1:8099
 run restricted "${LK[@]}" -- restricted_test.py http://127.0.0.1:8099
+run firstsetup LLAMBLE_SKIP_TUTORIAL=0 LLAMBLE_STORE_URL=http://127.0.0.1:8188 -- firstsetup_test.py http://127.0.0.1:8099
 run features "${LK[@]}" LIVEKIT_INTERNAL_URL=http://127.0.0.1:8087 LLAMBLE_GAME_VOICE_MS=300 LLAMBLE_STORE_URL=http://127.0.0.1:8188 -- features_test.py http://127.0.0.1:8099
 run staff_log "${LK[@]}" -- staff_log_test.py http://127.0.0.1:8099 @DATA@
 run duties "${LK[@]}" LLAMBLE_DUTIES_TICK_MS=100 -- duties_test.py http://127.0.0.1:8099 @DATA@

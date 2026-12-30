@@ -467,7 +467,12 @@ pub async fn install_bytes(state: &Shared, by: &str, body: &[u8]) -> ApiResult<V
     let state = state.clone();
     let (m, publisher, files, signed_manifest, sig) = open_package(&state, body).await.map_err(AppError::bad)?;
     // an app (kind "app"): its own server and data, installed with the apps
-    if m["kind"].as_str() == Some("app") {
+    let app = m["kind"].as_str() == Some("app");
+    // (the store's key stays after unlinking, so the signature alone doesn't say it)
+    if (app || crate::spaces::is_space(&m)) && store::linked(&state).await.is_none() {
+        return Err(AppError::bad(crate::features::APPS_LINK));
+    }
+    if app {
         return crate::apps::install_package(&state, by, m, publisher, &files, &signed_manifest, &sig).await;
     }
     let id = m["id"].as_str().unwrap_or("").to_string();

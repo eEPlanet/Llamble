@@ -159,6 +159,11 @@ async fn resolve_ipv4(addr: &str) -> Option<String> {
     found
 }
 
+/// Remote Access is on and its address answers with a working certificate.
+pub async fn reachable(state: &Shared) -> bool {
+    load(state).await.enabled && state.remote.status.read().await.tls_state == "ready"
+}
+
 /// Public base URL for clients that came in through the remote domain.
 pub async fn public_domain(state: &Shared) -> Option<String> {
     let c = load(state).await;

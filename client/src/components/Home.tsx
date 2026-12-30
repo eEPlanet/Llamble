@@ -8,6 +8,7 @@ import { useShows } from "../show";
 import { openModal, toast } from "../ui";
 import { joinVoice, useVoice } from "../voice";
 import { Avatar, Icon } from "./common";
+import { SetupTodo } from "./SetupWalk";
 import { HighlightCard } from "./Highlights";
 import { NoteCard, NoteComposer } from "./Notes";
 import { FeaturedLlambleNews, NewsSection } from "./News";
@@ -136,6 +137,7 @@ export function Board({ scope }: { scope: Scope }) {
         </header>
         {customizing && <BoardCustomize onClose={() => setCustomizing(false)} />}
 
+        {home && show === "all" && <SetupTodo />}
         {show === "all" && (
           <div className={"hb-top" + (home && unreadNotices ? " with-notices" : "")}>
             <RightNow scope={scope} />

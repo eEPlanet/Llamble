@@ -1,3 +1,4 @@
+import { AdvancedStrip, SetupRows } from "./SetupWalk";
 import { featureOn } from "../features";
 import { FeaturesPage } from "./Features";
 import { canGiveDuties, hasStaffLog, useDuties } from "../duties";
@@ -105,6 +106,7 @@ function SettingsFrame({ tabs, tab, setTab, children, title }: { tabs: TabSpec[]
         <button className="settings-close" onClick={closeModal} title="Close (Esc)">
           <Icon name="x" size={22} />
         </button>
+        <AdvancedStrip />
         <PageGuard page={tab}>{children}</PageGuard>
       </section>
     </div>
@@ -1973,6 +1975,7 @@ function ServerConfig() {
       <h2>Llamble Server Settings</h2>
       <p className="muted small">Settings for the Llamble server itself (your NAS). Changes apply right away, no restart.</p>
       <ServerUpdate />
+      <SetupRows />
       <div className={"rs " + (v.state === "running" || v.state === "external" ? "ok" : v.state === "error" ? "err" : "off")}>
         <b>Voice &amp; video</b> {voiceText[v.state] ?? v.state}
       </div>
@@ -2472,7 +2475,8 @@ function OtherAddresses({ saved, domain, onSaved }: { saved: { name: string; to:
   );
 }
 
-function RemoteAccess() {
+/** `only`: one way in, already picked (the first-time setup's page 4). */
+export function RemoteAccess({ only }: { only?: "direct" | "relay" }) {
   const [r, setR] = useState<any>(null);
   const [mode, setMode] = useState<"off" | "direct" | "relay">("off");
   const [domain, setDomain] = useState("");
@@ -2499,7 +2503,9 @@ function RemoteAccess() {
       setEmail(d.email || "");
       setRelayAddr(d.relay_addr || "");
       setProvider(d.ddns_provider || "namecheap");
-      setMode(d.enabled ? d.mode : "off");
+      // (picked in the first-time setup, not set up yet: open its steps)
+      const wants = useStore.getState().setup?.away;
+      setMode(only ?? (d.enabled ? d.mode : wants === "direct" || wants === "relay" ? wants : "off"));
     });
     const t = setInterval(load, 3000);
     return () => clearInterval(t);
@@ -2553,13 +2559,13 @@ function RemoteAccess() {
   );
   return (
     <div className="remote">
-      <h2>Remote Access</h2>
+      {!only && <h2>Remote Access</h2>}
       <p className="muted small">How people outside your home reach this server. Everyone uses your own address (like chat.example.com, or a free yourname.duckdns.org) with HTTPS.</p>
-      <div className="mode-cards">
+      {!only && <div className="mode-cards">
         {choice("off", "Home only", "Only devices on your home network can connect.")}
         {choice("direct", "Direct", "Forward ports on your router. Free, fastest. Your home IP is visible to people who look up your address.")}
         {choice("relay", "Through your own relay", "Rent a small server (VPS) and run one command on it. Hides your home IP, no router setup.")}
-      </div>
+      </div>}
 
       {mode === "off" && (
         <div className="row gap" style={{ marginTop: 12 }}>

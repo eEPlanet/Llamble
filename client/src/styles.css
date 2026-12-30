@@ -2772,3 +2772,51 @@ button.first-opt, .first-opt-head { cursor: pointer; }
   .user-panel { height: auto; flex-wrap: wrap; justify-content: space-around; padding: 6px 8px; row-gap: 4px; }
   .user-panel-me { flex: 1 1 calc(100% - 44px); }
 }
+
+/* ---- the first-time setup of a new instance (SetupWalk.tsx) ---- */
+.login-bg.sw { position: fixed; inset: 0; z-index: 700; padding-top: var(--titlebar); }
+.login-card.sw-card { padding: 28px 32px; max-height: calc(100vh - var(--titlebar) - 24px); }
+.sw-card h1 { text-align: left; margin: 0 0 8px; outline: none; }
+.sw-card h1.sw-mid, .login-card > .sw-mid { text-align: center; }
+.login-card > .sw-about { text-align: left; margin: 0 0 18px; line-height: 1.45; }
+.login-card .sw-left { text-align: left; margin: 12px 0 0; }
+.sw-top { display: flex; justify-content: space-between; align-items: center; min-height: 28px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.sw-top .btn { margin: 0; padding: 4px 0; font-size: 13px; }
+.sw-bar { display: flex; gap: 5px; margin: 8px 0 20px; }
+.sw-bar i { flex: 1; height: 5px; border-radius: 3px; background: var(--bg-3); }
+.sw-bar i.on { background: var(--brand); }
+.sw-foot { display: flex; justify-content: space-between; gap: 10px; margin-top: 24px; }
+.sw-foot .btn, .sw-two .btn, .sw-card .rs-row .btn { margin: 0; flex-shrink: 0; }
+.sw-two { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; }
+.sw-two.left { justify-content: flex-start; }
+.sw-card .rs-row select { width: auto; max-width: 260px; margin: 0; flex: none; }
+.sw-picks { display: flex; gap: 8px; }
+.sw-people { display: block; max-width: 240px; margin-top: 6px; }
+.sw-models { grid-template-columns: repeat(3, 1fr); margin-top: 10px; }
+.login-card .sw-models .small { text-align: left; margin: 0; }
+.sw-models .model-card.on { border-color: var(--brand); }
+.sw-wait { color: var(--yellow); }
+.sw-link { margin-top: 10px; padding: 10px 12px; border-radius: 6px; background: var(--bg-0); font: 13px ui-monospace, Consolas, monospace; overflow-wrap: anywhere; user-select: all; }
+.sw-card .remote .small { text-align: left; }
+.sw-todo { background: var(--bg-1); border-left: 3px solid var(--brand); border-radius: 8px; padding: 14px 18px; margin-bottom: 18px; color: var(--text); }
+.sw-todo-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin-bottom: 8px; color: var(--text-strong); }
+.sw-todo .rs-row .btn { margin: 0; flex-shrink: 0; }
+.sw-todo > .btn.link { display: block; margin: 8px 0 0 auto; }
+.sw-strip { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; background: var(--bg-1); border-left: 3px solid var(--brand); border-radius: 8px; padding: 14px 16px; margin: 0 50px 22px 0; }
+.sw-strip .grow { min-width: 220px; }
+.sw-strip .btn { margin: 0; }
+.ft-link .btn { margin: 0; flex-shrink: 0; }
+@media (max-width: 760px) {
+  .login-bg.sw { align-items: stretch; }
+  .sw > .login-card { width: 100%; max-width: none; max-height: none; border-radius: 0; padding: 22px 18px; box-shadow: none; }
+  .sw-foot .btn { min-height: 46px; padding: 0 24px; }
+  .sw-models { grid-template-columns: 1fr; }
+  .sw-card .rs-row:has(select) { flex-wrap: wrap; }
+  .sw-card .rs-row:has(select) .rs-row-text { flex-basis: 100%; }
+  .sw-strip { margin-right: 0; }
+  .sw .remote-step .grow { min-width: 0; }
+  .sw .remote-step select { max-width: 100%; }
+  .sw .remote code { overflow-wrap: anywhere; }
+  .sw table.ports { display: block; overflow-x: auto; }
+  .sw-todo-head { flex-direction: column; gap: 2px; }
+}

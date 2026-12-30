@@ -250,13 +250,16 @@ pub async fn admin_put(State(state): State<Shared>, auth: AuthUser, Json(r): Jso
 
 // ---------------------------------------------------------------- linking
 
-/// state nonce -> (who started it, when)
-static PENDING: Lazy<DashMap<String, (String, i64)>> = Lazy::new(Default::default);
+/// state nonce -> (from the first-time setup, when)
+static PENDING: Lazy<DashMap<String, (bool, i64)>> = Lazy::new(Default::default);
 
 #[derive(Deserialize)]
 pub struct LinkReq {
     /// this server's address as the person's browser reaches it
     pub server: String,
+    /// from the first-time setup or its reminder: games come on only if they said they want them
+    #[serde(default)]
+    pub setup: bool,
 }
 
 /// Where to send the admin's browser to sign in to the store and link this Llamble.
@@ -271,7 +274,7 @@ pub async fn link_start(State(state): State<Shared>, auth: AuthUser, Json(r): Js
     let nonce = random_token(18);
     let now = now_ms();
     PENDING.retain(|_, (_, t)| now - *t < 30 * 60 * 1000);
-    PENDING.insert(nonce.clone(), (auth.id.clone(), now));
+    PENDING.insert(nonce.clone(), (r.setup, now));
     // who we are: the ID (a hash of our public key), the key, and a signature that proves we
     // hold its secret half. The name is a label; it starts as our address.
     let me = crate::identity::get(&state).await;
@@ -316,7 +319,7 @@ pub(crate) fn done_page(title: &str, text: &str) -> Html<String> {
 
 /// The store sends the admin's browser back here with a one-time code.
 pub async fn link_done(State(state): State<Shared>, Query(q): Query<LinkedQ>) -> Html<String> {
-    let Some((_, (_by, at))) = PENDING.remove(&q.state) else {
+    let Some((_, (setup, at))) = PENDING.remove(&q.state) else {
         return done_page("That didn't work", "This link is old or was already used. Start again from Llamble's settings.");
     };
     if now_ms() - at > 30 * 60 * 1000 {
@@ -333,14 +336,17 @@ pub async fn link_done(State(state): State<Shared>, Query(q): Query<LinkedQ>) ->
     }
     set_kv(&state, "key", Some(key)).await;
     set_kv(&state, "link", Some(&json!({ "instance": v["instance"], "token": token, "account": v["account"], "name": v["name"] }).to_string())).await;
+    crate::features::set_linked(true);
+    // from the first-time setup: games come on only if they said they want them
+    let games = !setup || crate::firstsetup::load(&state).await.games;
     let mut s = state.s();
-    s.games_enabled = true;
+    s.games_enabled = games;
+    // (tells every app what's on now: games, and any apps)
     let _ = crate::settings::save(&state, &s).await;
     super::announce(&state).await;
-    let online = state.hub.online_users();
-    state.hub.send_users(&online, "CONFIG_UPDATE", &json!({ "games": { "on": true } }));
+    crate::apps::announce(&state).await;
     super::account::sync_lends(&state).await;
-    done_page("Linked", "This Llamble is linked to your Llamble account, and games are on. You can close this and go back to Llamble.")
+    done_page("Linked", if games { "This instance is linked to your Llamble account, and games are on. You can close this and go back to Llamble." } else { "This instance is linked to your Llamble account. You can close this and go back to Llamble." })
 }
 
 pub async fn unlink(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json<Value>> {
@@ -353,6 +359,7 @@ pub async fn unlink(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Js
         let _ = http().post(format!("{}/api/instance/unlink", store_url())).bearer_auth(t).send().await;
     }
     set_kv(&state, "link", None).await;
+    crate::features::set_linked(false); // (apps go too, with their data kept)
     let mut s = state.s();
     s.games_enabled = false;
     crate::settings::save(&state, &s).await?;
@@ -395,7 +402,10 @@ pub struct InstallReq {
 /// One click: the store adds the game to this Llamble (free games), sends its signed package,
 /// and it's installed.
 pub async fn install(State(state): State<Shared>, auth: AuthUser, Json(r): Json<InstallReq>) -> ApiResult<Json<Value>> {
-    require_enabled(&state)?;
+    // apps and space types don't need games to be on; which one this is shows in the package
+    if crate::features::kind_off("app").is_some() {
+        require_enabled(&state)?;
+    }
     // Bran, Dec 24: an admin's OK is needed only when a server or referee goes on this Llamble.
     // Anyone (not a kid account) may add a free game with nothing to run here for everyone:
     // checked below on what the store sends (no files for this Llamble at all).
@@ -418,6 +428,14 @@ pub async fn install(State(state): State<Shared>, auth: AuthUser, Json(r): Json<
         return Err(AppError::bad("The store didn't send the game"));
     }
     let bytes = pkg.bytes().await.map_err(|_| AppError::bad("The download didn't finish"))?;
+    match kind_of(&bytes).as_str() {
+        k @ ("app" | "space") => {
+            if let Some(why) = crate::features::kind_off(if k == "app" { "app" } else { "space_type" }) {
+                return Err(AppError::forbidden_msg(why));
+            }
+        }
+        _ => require_enabled(&state)?,
+    }
     if !is_manager && !nothing_to_run(&bytes) {
         return Err(AppError::forbidden_msg("This game runs a server or referee on this Llamble, so an admin adds it. Suggest it to them."));
     }
@@ -437,6 +455,20 @@ pub async fn install(State(state): State<Shared>, auth: AuthUser, Json(r): Json<
 
 /// The part of a game the store sent this Llamble has no files at all: no server, no referee,
 /// no data (only the signed manifest). The manifest must agree: no game server named.
+/// What a package is, from its manifest: "game" (or nothing), "app", "space"…
+fn kind_of(bytes: &[u8]) -> String {
+    use std::io::Read;
+    let Ok(mut z) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) else { return String::new() };
+    for name in ["llamble-game.json", "llamble-app.json"] {
+        let mut buf = vec![];
+        if z.by_name(name).is_ok_and(|mut f| f.read_to_end(&mut buf).is_ok()) {
+            let m: Value = serde_json::from_slice(&buf).unwrap_or_default();
+            return if crate::spaces::is_space(&m) { "space".into() } else { m["kind"].as_str().unwrap_or_default().to_string() };
+        }
+    }
+    String::new()
+}
+
 fn nothing_to_run(bytes: &[u8]) -> bool {
     use std::io::Read;
     let Ok(mut z) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) else { return false };

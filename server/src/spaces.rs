@@ -149,8 +149,8 @@ pub async fn list(State(state): State<Shared>, auth: AuthUser, Query(q): Query<L
 
 /// The store's space types, for the people who add things to this Llamble.
 pub async fn store_list(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json<Value>> {
-    if !games::enabled(&state) {
-        return Err(AppError::bad("Games and add-ons are turned off on this Llamble"));
+    if let Some(why) = crate::features::kind_off("space_type") {
+        return Err(AppError::bad(why));
     }
     let cat: Value = reqwest::Client::builder().timeout(std::time::Duration::from_secs(20)).build().unwrap_or_default()
         .get(format!("{}/api/catalog", games::store::store_url())).send().await.map_err(|_| AppError::bad("Couldn't reach the Llamble Store"))?

@@ -36,6 +36,8 @@ export interface State {
   limits: Limits | null;
   /** my kids, or my parents if this is a kid's account */
   family: User[];
+  /** the Master Admin: the first-time setup, and what's left of it (firstsetup.ts) */
+  setup: import("./firstsetup").SetupState | null;
   guildOrder: string[];
   guilds: Record<string, Guild>;
   channels: Record<string, Channel>;
@@ -97,6 +99,7 @@ export const useStore = create<State>(() => ({
   config: { voice_enabled: false, max_upload_bytes: 500 * 1024 * 1024, guild_create: "admin" },
   limits: null,
   family: [],
+  setup: null,
   guildOrder: [],
   guilds: {},
   channels: {},
@@ -453,7 +456,7 @@ export function handleEvent(t: string, d: any) {
       const voiceStates: Record<string, VoiceState> = {};
       for (const v of d.voice_states) voiceStates[v.user_id] = v;
       if (!st.selectedGuild.startsWith("@") && !st.guilds[st.selectedGuild]) st.selectedGuild = "@home";
-      const next: State = { ...st, me: d.user, ready: true, readStates, presences, games, activityHidden, blocked: d.blocked || [], myStatus, viewers, voiceStates, config: d.config, limits: d.limits ?? null, family: d.family || [], messages: {}, hasMore: {} };
+      const next: State = { ...st, me: d.user, ready: true, readStates, presences, games, activityHidden, blocked: d.blocked || [], myStatus, viewers, voiceStates, config: d.config, limits: d.limits ?? null, family: d.family || [], setup: d.setup ?? null, messages: {}, hasMore: {} };
       set({ ...next, ...leaveGone(next) });
       import("./walkie").then((w) => w.loadWalkie());
       break;

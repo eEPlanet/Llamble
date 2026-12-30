@@ -85,6 +85,7 @@ async fn ready_payload(state: &Shared, auth: &AuthUser) -> anyhow::Result<Value>
         })
         .map(|v| serde_json::to_value(v.value()).unwrap())
         .collect();
+    let setup = crate::firstsetup::for_ready(state, auth).await;
     // a demo account sees none of the owner's extras (their AI, their movies)
     let demo = crate::demo::is_demo(&auth.id);
     Ok(json!({
@@ -104,7 +105,9 @@ async fn ready_payload(state: &Shared, auth: &AuthUser) -> anyhow::Result<Value>
         "silence": crate::silence::prefs(state, &auth.id).await,
         // not seen the tutorial yet: the app offers it
         // (LLAMBLE_SKIP_TUTORIAL=1: automated tests sign in fresh accounts and don't want the tour)
-        "tutorial_new": std::env::var("LLAMBLE_SKIP_TUTORIAL").as_deref() != Ok("1") && sqlx::query_scalar::<_, Option<i64>>("SELECT tutorial_at FROM users WHERE id = ?").bind(&auth.id).fetch_one(&state.db).await.ok().flatten().is_none(),
+        // (the Master Admin of a new instance: after the first-time setup)
+        "tutorial_new": !crate::firstsetup::open(&setup) && std::env::var("LLAMBLE_SKIP_TUTORIAL").as_deref() != Ok("1") && sqlx::query_scalar::<_, Option<i64>>("SELECT tutorial_at FROM users WHERE id = ?").bind(&auth.id).fetch_one(&state.db).await.ok().flatten().is_none(),
+        "setup": setup,
         // who's reading which chats (the app shows only the chats this person can see)
         "viewers": visible_viewers(state, &auth.id).await,
         "voice_states": voice,

@@ -36,6 +36,14 @@ fn tool(name: &str) -> PathBuf {
     std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join(&file))).filter(|p| p.exists()).unwrap_or_else(|| file.into())
 }
 
+/// Both tools are here (an install built without them can't make backups).
+pub fn installed() -> bool {
+    ["restic", "rclone"].iter().all(|n| {
+        let t = tool(n);
+        t.is_file() || std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(&t).is_file()))
+    })
+}
+
 pub fn clean(s: &str) -> bool {
     !s.chars().any(|c| c.is_control())
 }

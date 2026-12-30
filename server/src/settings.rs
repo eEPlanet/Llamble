@@ -253,6 +253,7 @@ pub async fn load_into_cache(state: &Shared) {
         }
     }
     crate::walkie::keep_for(s.walkie_keep_hours);
+    crate::features::set_linked(crate::games::store::linked(state).await.is_some());
     crate::features::learn(&s);
     *state.settings.write().unwrap() = s;
 }

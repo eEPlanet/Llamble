@@ -98,7 +98,7 @@ async fn page(Ax(s): Ax<Shared>, a: AuthUser) -> ApiResult<Json<Value>> {
     Ok(Json(json!({
         "can": { "run": duty::may(&s, &a, "run").await, "download": duty::may(&s, &a, "download").await, "change": change, "master": a.is_master },
         "on": c.on, "every": c.every, "weekday": c.weekday, "at": c.at, "tz": c.tz, "daily": c.daily, "weekly": c.weekly,
-        "password_saved": c.password_saved, "places": places, "backups": backups, "now": now(), "note": v.note,
+        "tools": engine::installed(), "password_saved": c.password_saved, "places": places, "backups": backups, "now": now(), "note": v.note,
         "version": crate::config::server_version(),
     })))
 }

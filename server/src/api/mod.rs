@@ -227,6 +227,7 @@ pub fn router(state: Shared) -> Router<Shared> {
         .route("/api/admin/users/{uid}", delete(admin_delete_user))
         // what the whole instance offers (features.rs)
         .route("/api/admin/features", get(crate::features::get).put(crate::features::put))
+        .route("/api/admin/setup", get(crate::firstsetup::get).put(crate::firstsetup::put))
         // restricted members (restrict.rs)
         .route("/api/admin/restrict", get(crate::restrict::options))
         .route("/api/admin/restrict/sets", post(crate::restrict::save_set))
@@ -440,6 +441,7 @@ async fn setup(State(state): State<Shared>, Json(req): Json<SetupReq>) -> ApiRes
         guilds::add_member(&state, &gid, &state.bot_id).await?;
         guild_id = Some(gid);
     }
+    crate::firstsetup::begin(&state).await?;
     let recovery_code = auth::new_recovery_code(&state, &id).await?;
     let user = crate::models::get_user(&state.db, &id).await?;
     Ok(Json(json!({ "token": token, "user": user, "guild_id": guild_id, "recovery_code": recovery_code })))

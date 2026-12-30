@@ -37,6 +37,7 @@ import { PopoutOverlay } from "./Overlay";
 import { Popouts } from "./Popouts";
 import { ShowPrompts } from "./Show";
 import { Modals } from "./Modals";
+import { SetupWalk } from "./SetupWalk";
 import { notifyResetRequest } from "./Recovery";
 import { Sidebar } from "./Sidebar";
 import { VoiceView } from "./VoiceView";
@@ -228,6 +229,7 @@ export function Shell() {
         {mobile && channel && (channel.kind === "text" || channel.kind === "party") && memberListOpen && <div className="member-backdrop" onClick={() => useStore.setState({ memberListOpen: false })} />}
         {channel && channel.guild_id && channel.kind === "text" && memberListOpen && <MemberList guildId={channel.guild_id} />}
       </div>
+      <SetupWalk />
       <GameFrame />
       <GameInvites />
       <GameAsks />
