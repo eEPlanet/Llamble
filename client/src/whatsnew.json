@@ -1,0 +1,88 @@
+[
+  {
+    "id": "walkie",
+    "icon": "walkie",
+    "title": "Walkie",
+    "headline": "Walkie: hold a button and talk",
+    "short": "Hold a button and talk. Their phone rings, and they tap to hear you.",
+    "text": [
+      "Hold the button next to someone's name, talk, and let go. Their phone rings, and they tap to hear you.",
+      "It's **on for you now, and it only rings**. Nobody plays out loud unless you pick them, and you can turn it off any time."
+    ],
+    "stops": [
+      { "open": "settings:walkie", "at": "#walkie-modes", "title": "How it reaches you", "text": "When it's on, it rings and you tap to hear it. You can turn it off here." },
+      { "open": "settings:walkie", "at": "#walkie-people", "title": "Person by person", "text": "Want someone to come through without a tap? Set them to Out loud. Or block them." },
+      { "open": "settings:walkie", "at": "#walkie-mutes", "title": "Need quiet?", "text": "The bell next to your name silences Walkie, calls and messages for a while. Set nights and work hours here." },
+      { "open": "talk", "at": ".row-walkie", "title": "And this is the button", "text": "Hold it, talk, and let go." }
+    ]
+  },
+  {
+    "id": "silence",
+    "icon": "bellOff",
+    "title": "Silence",
+    "headline": "Silence: one bell for everything",
+    "short": "One bell quiets calls, messages or everything, for as long as you like.",
+    "text": [
+      "Tap the bell next to your name to silence everything for an hour, until morning, or until you turn it off. You can also pick just calls or just messages.",
+      "Nothing is lost: calls show as missed, and messages wait for you. Do Not Disturb now silences calls too."
+    ],
+    "stops": [
+      { "open": "home", "at": ".sil-bell", "title": "The bell", "text": "Two taps silence everything. The bell stays lit until it's over." },
+      { "open": "settings:silence", "at": "#silence-times", "title": "Quiet times", "text": "Add your nights or work hours, and it goes quiet by itself." },
+      { "open": "settings:silence", "at": "#silence-through", "title": "Who still gets through", "text": "Pick the people who can reach you anyway: always, or only when it's urgent." }
+    ]
+  },
+  {
+    "id": "features",
+    "icon": "🎚️",
+    "title": "Features",
+    "headline": "Turn off what you don't need",
+    "short": "Turn off what this instance doesn't need, like games or DMs.",
+    "who": "master",
+    "text": ["You can turn off whole features for everyone on this instance: DMs, parties, calls, Walkie, games and more. What's off disappears, and nothing is deleted."],
+    "stops": [
+      { "open": "settings:features", "at": ".ft-page .rs-cols", "title": "One switch each", "text": "Turn one off and it disappears for everyone. Turn it back on and it's all still there." },
+      { "open": "settings:features", "at": ".ft-foot", "title": "Then save", "text": "Nothing changes for anyone until you press Save." }
+    ]
+  },
+  {
+    "id": "backups",
+    "icon": "💾",
+    "title": "Backups",
+    "headline": "Back up the whole instance",
+    "short": "Back up the whole instance, restore it, or move it to another machine.",
+    "who": "master",
+    "text": ["If this machine breaks, a backup brings everything back: accounts, messages, files and settings. You can also move the instance to another machine."],
+    "stops": [
+      { "open": "settings:backups", "at": ".backups .backup-stat", "title": "Back up now", "text": "This says when the last backup was made, and makes one when you press the button." },
+      { "open": "settings:backups", "at": "#backups-auto", "title": "Or let it run by itself", "text": "Turn this on and pick a time. Nobody is disconnected while it runs." },
+      { "open": "settings:backups", "at": "#backups-places", "title": "Keep one somewhere else", "text": "Add a PC, a server or cloud storage, so a backup survives if this machine doesn't." }
+    ]
+  },
+  {
+    "id": "staff-duties",
+    "icon": "📋",
+    "title": "Staff duties",
+    "headline": "Staff duties: ask people to look after things",
+    "short": "Ask people to look after things like backups or reports.",
+    "who": "admin",
+    "text": ["Give someone a duty, like checking reports every day. They get a reminder, and you see whether it was done."],
+    "stops": [{ "open": "settings:staffduties", "at": ".staff-page .staff-bar", "title": "Give a duty", "text": "Pick what, who and how often. Everything you've given shows on this page." }]
+  },
+  {
+    "id": "server-duties",
+    "icon": "📋",
+    "title": "Staff duties on your server",
+    "headline": "Staff duties on your server",
+    "short": "Ask people who help run your server to look after things.",
+    "who": "server",
+    "where": "Staff duties",
+    "unless": "staff-duties",
+    "text": [
+      "Give someone on your server a duty, like answering people who ask to join. They get a reminder, and you see whether it was done."
+    ],
+    "stops": [
+      { "open": "server:staffduties", "at": ".staff-page .staff-bar", "title": "Give a duty", "text": "Pick what, who and how often. Everything you've given on this server shows on this page." }
+    ]
+  }
+]

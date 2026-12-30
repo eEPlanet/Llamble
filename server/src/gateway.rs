@@ -103,6 +103,8 @@ async fn ready_payload(state: &Shared, auth: &AuthUser) -> anyhow::Result<Value>
         "stages": crate::api::stage::live_for(state, &auth.id).await,
         "my_status": { "status": status_of(state, &auth.id), "hide_activity": hidden(&auth.id) },
         "silence": crate::silence::prefs(state, &auth.id).await,
+        // what updates brought (null: a demo account, or Llamble Play)
+        "whats_new": crate::whatsnew::mine(state, &auth.id).await,
         // not seen the tutorial yet: the app offers it
         // (LLAMBLE_SKIP_TUTORIAL=1: automated tests sign in fresh accounts and don't want the tour)
         // (the Master Admin of a new instance: after the first-time setup)

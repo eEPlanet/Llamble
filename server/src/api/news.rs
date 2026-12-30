@@ -715,6 +715,8 @@ struct Item {
     #[serde(default)]
     important: bool,
     update_to: Option<String>,
+    /// a What's new note this post is about: its "Show me" button (whatsnew.rs)
+    note: Option<String>,
 }
 
 fn https(u: Option<String>, allow_http_local: bool) -> Option<String> {
@@ -758,6 +760,7 @@ fn verify(body: &[u8], key_b64: &str, test: bool) -> Result<Vec<Value>, String> 
                 "title": i.title.chars().take(200).collect::<String>(), "body": i.body.chars().take(20000).collect::<String>(),
                 "image": image, "source_image": source, "pinned": i.pinned, "created_at": i.published_at, "edited_at": null,
                 "url": https(i.url, test), "important": i.important, "update_to": update_to,
+                "note": i.note.filter(|n| n.len() <= 40 && n.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')),
             })
         })
         .collect();
@@ -848,8 +851,8 @@ pub async fn refresh(state: &Shared) {
     }
     match verify(&body, &key, test) {
         Ok(items) => {
-            let before: Vec<Value> = CACHE.read().unwrap().items.iter().map(|i| json!([i["id"], i["title"], i["body"], i["important"], i["update_to"], i["source_image"]])).collect();
-            let changed = items.iter().map(|i| json!([i["id"], i["title"], i["body"], i["important"], i["update_to"], i["source_image"]])).collect::<Vec<_>>() != before;
+            let before: Vec<Value> = CACHE.read().unwrap().items.iter().map(|i| json!([i["id"], i["title"], i["body"], i["important"], i["update_to"], i["note"], i["source_image"]])).collect();
+            let changed = items.iter().map(|i| json!([i["id"], i["title"], i["body"], i["important"], i["update_to"], i["note"], i["source_image"]])).collect::<Vec<_>>() != before;
             for i in &items {
                 if let (Some(id), Some(src)) = (i["id"].as_str(), i["source_image"].as_str()) {
                     let _ = fetch_image(id, src).await;

@@ -34,6 +34,7 @@ import { openBugReport } from "./BugReport";
 import { useNow } from "../silence";
 import { SilenceBar, SilenceBell, silencedLine } from "./Silence";
 import { WalkieButton } from "./Walkie";
+import { WhatsNewDot } from "./WhatsNew";
 
 export function Sidebar() {
   const gid = useStore((s) => s.selectedGuild);
@@ -983,6 +984,7 @@ function UserPanel() {
       <FriendsButton />
       <button className="icon-btn" title="User Settings" onClick={() => openModal({ kind: "userSettings" })}>
         <Icon name="gear" size={18} />
+        <WhatsNewDot />
       </button>
     </div>
   );

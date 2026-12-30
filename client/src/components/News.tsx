@@ -8,10 +8,14 @@ import { can, useStore } from "../store";
 import { P, type NewsItem, type User } from "../types";
 import { toast } from "../ui";
 import { Avatar } from "./common";
+import { noteText, showMe, useMyNotes, useWhatsNew } from "../whatsnew";
 
 export function canWriteInstanceNews(me: User | null | undefined): boolean {
   return !!me && (me.is_admin || me.instance_role === "master" || me.instance_role === "admin" || !!me.news_writer);
 }
+
+/** A What's new note stays in News this long (always in Settings → What's new). */
+const NOTE_DAYS = 30;
 
 /** Which news a board shows: Home = instance + my servers (that I follow) + Llamble; a server = its own. */
 export type NewsView = "all" | "instance" | "llamble";
@@ -24,6 +28,9 @@ export function NewsSection({ scope, view = "all" }: { scope: string; view?: New
   const prefs = useStore((s) => s.boardPrefs);
   const llamble = useStore((s) => s.llambleNews);
   const [writing, setWriting] = useState<NewsItem | "new" | null>(null);
+  const notes = useMyNotes();
+  const came = useWhatsNew((s) => s.w?.notes);
+  const noteIds = notes.map((n) => n.id).join();
 
   const list = useMemo(() => {
     const out: NewsItem[] = [];
@@ -33,9 +40,17 @@ export function NewsSection({ scope, view = "all" }: { scope: string; view?: New
         else if (n.scope === "guild" && view === "all" && n.guild_id && guilds[n.guild_id] && prefs.guilds[n.guild_id]?.news !== false) out.push(n);
       } else if (n.scope === "guild" && n.guild_id === scope) out.push(n);
     }
-    if (home && view !== "instance" && llamble?.enabled && prefs.llamble_news) out.push(...llamble.items);
+    if (home && view !== "instance" && llamble?.enabled && prefs.llamble_news) {
+      out.push(...llamble.items);
+      // what the last updates brought, unless a post is about the same thing
+      for (const n of notes) {
+        const w = came?.[n.id];
+        if (!w?.since || Date.now() - w.at > NOTE_DAYS * 864e5 || llamble.items.some((i) => i.note === n.id)) continue;
+        out.push({ id: "note:" + n.id, scope: "llamble", guild_id: null, author: null, title: n.headline, body: noteText(n).join("\n\n"), image: null, pinned: false, created_at: w.at, edited_at: null, note: n.id });
+      }
+    }
     return out.sort((a, b) => Number(!!b.important) - Number(!!a.important) || Number(b.pinned) - Number(a.pinned) || b.created_at - a.created_at);
-  }, [news, guilds, prefs, llamble, home, scope, view]);
+  }, [news, guilds, prefs, llamble, home, scope, view, came, noteIds]);
 
   const [source, setSource] = useState<string>("all"); // all | llamble | instance | <guild id>
   const sources = useMemo(() => {
@@ -93,6 +108,7 @@ function NewsCard({ n, serverName, onEdit }: { n: NewsItem; serverName?: string;
   const mine = !!n.author && n.author.id === me?.id;
   const admin = n.scope === "instance" ? canWriteInstanceNews(me) && (mine || me?.is_admin || me?.instance_role === "master" || me?.instance_role === "admin") : n.scope === "guild" && !!n.guild_id && can(n.guild_id, P.MANAGE_MESSAGES);
   const tag = n.scope === "llamble" ? "Llamble" : n.scope === "instance" ? "Instance" : serverName || "Server";
+  const note = useMyNotes().find((x) => x.id === n.note);
   const remove = async () => {
     if (!window.confirm(`Delete "${n.title}"?`)) return;
     try {
@@ -106,6 +122,7 @@ function NewsCard({ n, serverName, onEdit }: { n: NewsItem; serverName?: string;
       {n.important ? <span className="hb-news-ribbon hb-news-ribbon-important">Important</span> : n.pinned && <span className="hb-news-ribbon">Pinned</span>}
       <div className="hb-news-meta">
         <span className={"hb-news-tag hb-news-tag-" + n.scope}>{tag}</span>
+        {note && <span className="hb-news-tag hb-news-tag-new">What's new</span>}
         <span>{ago(n.created_at)}</span>
         {n.edited_at && <span>· edited</span>}
       </div>
@@ -121,6 +138,11 @@ function NewsCard({ n, serverName, onEdit }: { n: NewsItem; serverName?: string;
           </span>
         ) : (
           <span className="hb-news-by">🦙 The Llamble project</span>
+        )}
+        {note && (
+          <button className="hb-news-show" onClick={() => showMe(note)}>
+            Show me
+          </button>
         )}
         {(mine || admin) && n.scope !== "llamble" && (
           <span className="hb-news-tools">
@@ -227,15 +249,17 @@ export function FeaturedLlambleNews() {
   const me = useStore((s) => s.me);
   const [seen, setSeen] = useState(() => localStorage.getItem("llamble.featuredSeen") || "");
   const [closed, setClosed] = useState<string[]>(() => (localStorage.getItem("llamble.importantClosed") || "").split(",").filter(Boolean));
+  const notes = useMyNotes();
   if (!llamble?.enabled) return null;
   const runsIt = !!me && (me.is_admin || me.instance_role === "master" || me.instance_role === "admin");
   // important notices show even if someone hid Llamble news for themselves
   const important = [...llamble.items]
     .filter((n) => n.important && !closed.includes(n.id) && (!n.update_to || (n.update_needed && runsIt)))
     .sort((a, b) => b.created_at - a.created_at)[0];
-  const newest = prefs.llamble_news ? [...llamble.items].sort((a, b) => b.created_at - a.created_at)[0] : undefined;
+  const newest = prefs.llamble_news ? llamble.items.filter((i) => !notes.some((x) => x.id === i.note)).sort((a, b) => b.created_at - a.created_at)[0] : undefined;
   const n = important || (newest && newest.id !== seen && Date.now() - newest.created_at <= FEATURE_DAYS * 864e5 ? newest : undefined);
   if (!n) return null;
+  const note = notes.find((x) => x.id === n.note);
   const close = () => {
     if (n === important) {
       const next = [...closed, n.id].slice(-50);
@@ -256,6 +280,11 @@ export function FeaturedLlambleNews() {
         {n.body && <div className="hb-featured-body">{n.body.replace(/[#*_`>]/g, "").slice(0, 220)}</div>}
       </div>
       <div className="hb-featured-actions">
+        {note && (
+          <button className="hb-featured-btn" onClick={() => showMe(note)}>
+            Show me
+          </button>
+        )}
         {n.url && (
           <a className="hb-featured-btn" href={n.url} target="_blank" rel="noreferrer">
             Read more

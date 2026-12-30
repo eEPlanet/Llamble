@@ -11,8 +11,6 @@ import { useUI } from "../ui";
 export function TutorialGuide() {
   const t = useTour();
   const [rect, setRect] = useState<DOMRect | null>(null);
-  const card = useRef<HTMLDivElement>(null);
-  const [cardSize, setCardSize] = useState({ w: 320, h: 160 });
   const step = t.index >= 0 ? t.steps[t.index] : undefined;
   // a right-click menu is open: step aside so its choices can be picked
   const menuOpen = useUI((u) => !!u.menu);
@@ -43,11 +41,6 @@ export function TutorialGuide() {
     }, 300);
     return () => clearInterval(i);
   }, [t.active, step, t.index]);
-
-  useLayoutEffect(() => {
-    const c = card.current;
-    if (c && (c.offsetWidth !== cardSize.w || c.offsetHeight !== cardSize.h)) setCardSize({ w: c.offsetWidth, h: c.offsetHeight });
-  }, [t.index, rect?.top, rect?.left]);
 
   if (!t.active) return null;
   const phone = !!t.ctx?.phone;
@@ -93,37 +86,9 @@ export function TutorialGuide() {
     );
   }
 
-  // where the card goes: under or over the spotlight, else the middle (phones: the bottom)
-  const pad = 8;
-  const vw = window.innerWidth;
-  const vh = window.innerHeight;
-  let style: React.CSSProperties;
-  if (phone) {
-    // at the bottom unless what it points at is down there (or a chat's message box is showing,
-    // which the card must never cover)
-    const typing = !rect && [...document.querySelectorAll(".composer")].some((c) => c.getBoundingClientRect().height > 0);
-    style = (rect && rect.top > vh * 0.55) || typing ? { left: 8, right: 8, top: 8 } : { left: 8, right: 8, bottom: 8 };
-  } else if (rect) {
-    const below = rect.bottom + pad + cardSize.h < vh;
-    const above = rect.top - pad - cardSize.h > 0;
-    const right = rect.right + pad + cardSize.w < vw;
-    if (rect.height > vh * 0.5 && right) style = { left: rect.right + pad * 2, top: Math.max(8, Math.min(vh - cardSize.h - 8, rect.top + 40)) };
-    else if (below) style = { left: clamp(rect.left, 8, vw - cardSize.w - 8), top: rect.bottom + pad * 2 };
-    else if (above) style = { left: clamp(rect.left, 8, vw - cardSize.w - 8), top: rect.top - cardSize.h - pad * 2 };
-    else if (right) style = { left: rect.right + pad * 2, top: clamp(rect.top, 8, vh - cardSize.h - 8) };
-    else style = { left: clamp(rect.left - cardSize.w - pad * 2, 8, vw - cardSize.w - 8), top: clamp(rect.top, 8, vh - cardSize.h - 8) };
-  } else {
-    style = { left: (vw - cardSize.w) / 2, top: (vh - cardSize.h) / 2 };
-  }
   const waits = !!step!.done;
   return (
-    <>
-      {rect ? (
-        <div className="tut-spot" style={{ left: rect.left - 6, top: rect.top - 6, width: rect.width + 12, height: rect.height + 12 }} />
-      ) : (
-        <div className="tut-dim passthrough" />
-      )}
-      <div className={"tut-card" + (phone ? " phone" : "") + (menuOpen ? " aside" : "")} ref={card} style={style} role="dialog" aria-live="polite">
+    <GuideCard rect={rect} phone={phone} aside={menuOpen} id={t.index}>
         <div className="tut-top">
           <span className="tut-count">
             {t.index + 1} of {total}
@@ -144,12 +109,66 @@ export function TutorialGuide() {
             </button>
           )}
         </div>
-      </div>
-    </>
+    </GuideCard>
   );
 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+
+/** Where something is on screen. A section's heading stands for everything under it, up to the next. */
+export function sectionRect(el: Element): DOMRect {
+  const r = el.getBoundingClientRect();
+  if (!el.classList.contains("profile-section")) return r;
+  let bottom = r.bottom;
+  for (let n = el.nextElementSibling; n && !n.classList.contains("profile-section") && !n.id; n = n.nextElementSibling) bottom = Math.max(bottom, n.getBoundingClientRect().bottom);
+  return new DOMRect(r.left, r.top, r.width, bottom - r.top);
+}
+
+/** The spotlight, and a card beside it. `id` changes when what the card says does. */
+export function GuideCard({ rect, phone, aside, id, children }: { rect: DOMRect | null; phone: boolean; aside: boolean; id: string | number; children: React.ReactNode }) {
+  const card = useRef<HTMLDivElement>(null);
+  const [cardSize, setCardSize] = useState({ w: 320, h: 160 });
+  useLayoutEffect(() => {
+    const c = card.current;
+    if (c && (c.offsetWidth !== cardSize.w || c.offsetHeight !== cardSize.h)) setCardSize({ w: c.offsetWidth, h: c.offsetHeight });
+  }, [id, rect?.top, rect?.left]);
+  // where the card goes: under or over the spotlight, else the middle (phones: the bottom)
+  const pad = 8;
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  let style: React.CSSProperties;
+  if (phone) {
+    // at the bottom unless what it points at is down there (or a chat's message box is showing,
+    // which the card must never cover)
+    const typing = !rect && [...document.querySelectorAll(".composer")].some((c) => c.getBoundingClientRect().height > 0);
+    style = (rect && rect.top > vh * 0.55) || typing ? { left: 8, right: 8, top: 8 } : { left: 8, right: 8, bottom: 8 };
+  } else if (rect) {
+    const below = rect.bottom + pad + cardSize.h < vh;
+    const above = rect.top - pad - cardSize.h > 0;
+    const right = rect.right + pad + cardSize.w < vw;
+    if (rect.height > vh * 0.5 && right) style = { left: rect.right + pad * 2, top: Math.max(8, Math.min(vh - cardSize.h - 8, rect.top + 40)) };
+    else if (below) style = { left: clamp(rect.left, 8, vw - cardSize.w - 8), top: rect.bottom + pad * 2 };
+    else if (above) style = { left: clamp(rect.left, 8, vw - cardSize.w - 8), top: rect.top - cardSize.h - pad * 2 };
+    else if (right) style = { left: rect.right + pad * 2, top: clamp(rect.top, 8, vh - cardSize.h - 8) };
+    // no room anywhere: over its bottom corner, never over its start
+    else if (rect.left - cardSize.w - pad * 2 < 8) style = { right: 16, bottom: 16 };
+    else style = { left: rect.left - cardSize.w - pad * 2, top: clamp(rect.top, 8, vh - cardSize.h - 8) };
+  } else {
+    style = { left: (vw - cardSize.w) / 2, top: (vh - cardSize.h) / 2 };
+  }
+  return (
+    <>
+      {rect ? (
+        <div className="tut-spot" style={{ left: rect.left - 6, top: rect.top - 6, width: rect.width + 12, height: rect.height + 12 }} />
+      ) : (
+        <div className="tut-dim passthrough" />
+      )}
+      <div className={"tut-card" + (phone ? " phone" : "") + (aside ? " aside" : "")} ref={card} style={style} role="dialog" aria-live="polite">
+        {children}
+      </div>
+    </>
+  );
+}
 
 /** A practice room: you, the pretend people, your mic level, and Hear myself. */
 export function PracticeVoice({ channel }: { channel: Channel }) {

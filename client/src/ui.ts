@@ -10,7 +10,7 @@ export type ModalSpec =
   | { kind: "invite"; guildId: string }
   /** `log` picks a person or an area on the Staff log tab ("stafflog") */
   | { kind: "serverSettings"; guildId: string; tab?: string; log?: import("./components/StaffLog").LogFilter }
-  | { kind: "userSettings"; tab?: string; log?: import("./components/StaffLog").LogFilter }
+  | { kind: "userSettings"; tab?: string; n?: number; log?: import("./components/StaffLog").LogFilter }
   /** no guildId: on the instance. dutyId: change that one. what/who: picked beforehand */
   | { kind: "giveDuty"; guildId?: string; dutyId?: string; what?: string; who?: string }
   | { kind: "markDuty"; duty: import("./duties").Duty }

@@ -327,6 +327,9 @@ export function can(guildId: string | null, perm: number): boolean {
   return (guildPerms(guildId) & perm) === perm;
 }
 
+/** May I make servers here? (the instance says who; a limited member only if theirs allows it) */
+export const canMakeServers = (s: State = get()): boolean => (s.config.guild_create === "all" || !!s.me?.is_admin) && (!s.limits || s.limits.create_servers);
+
 /** Server staff: can manage the server or kick people. */
 export function isStaff(guildId: string | null): boolean {
   return (guildPerms(guildId) & (P.ADMINISTRATOR | P.MANAGE_GUILD | P.KICK)) !== 0;
@@ -453,6 +456,7 @@ export function handleEvent(t: string, d: any) {
       presences[d.user.id] = myStatus.status === "invisible" ? "offline" : myStatus.status;
       localStorage.setItem("llamble.status", myStatus.status);
       import("./silence").then((q) => q.absorbSilence(d.silence));
+      import("./whatsnew").then((q) => q.absorbWhatsNew(d.whats_new));
       const voiceStates: Record<string, VoiceState> = {};
       for (const v of d.voice_states) voiceStates[v.user_id] = v;
       if (!st.selectedGuild.startsWith("@") && !st.guilds[st.selectedGuild]) st.selectedGuild = "@home";
@@ -641,6 +645,9 @@ export function handleEvent(t: string, d: any) {
     }
     case "SILENCE":
       import("./silence").then((q) => q.absorbSilence(d));
+      break;
+    case "WHATS_NEW":
+      import("./whatsnew").then((q) => q.absorbWhatsNew(d));
       break;
     case "WALKIE":
       import("./walkie").then((w) => w.onWalkie(d));

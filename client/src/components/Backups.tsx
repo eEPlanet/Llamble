@@ -213,7 +213,7 @@ export function Backups() {
         </div>
       )}
 
-      <div className="perm-row">
+      <div className="perm-row" id="backups-auto">
         <div className="grow">
           <div className="bold">Back up by itself</div>
           <div className="muted small">Nobody is disconnected while it runs</div>
@@ -270,7 +270,7 @@ export function Backups() {
         </div>
       </div>
 
-      <div className="profile-section">Where backups are saved</div>
+      <div className="profile-section" id="backups-places">Where backups are saved</div>
       {p.places.map((x) => (
         <PlaceRow key={x.id} x={x} page={p} load={load} />
       ))}

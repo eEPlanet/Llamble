@@ -96,6 +96,8 @@ export interface NewsItem {
   update_to?: string | null;
   /** this Llamble is older than update_to */
   update_needed?: boolean;
+  /** Llamble news: the What's new note it's about ("Show me") */
+  note?: string | null;
 }
 
 export interface LlambleNews {

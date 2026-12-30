@@ -75,7 +75,7 @@ function ModalBody({ m }: { m: ModalSpec }) {
     case "serverSettings":
       return <ServerSettings key={m.guildId + m.tab + JSON.stringify(m.log)} guildId={m.guildId} tab={m.tab} log={m.log} />;
     case "userSettings":
-      return <UserSettings key={m.tab + JSON.stringify(m.log)} tab={m.tab} log={m.log} />;
+      return <UserSettings key={(m.n ?? "") + (m.tab ?? "") + JSON.stringify(m.log)} tab={m.tab} log={m.log} />;
     case "giveDuty":
       return <GiveDuty guildId={m.guildId} dutyId={m.dutyId} what={m.what} who={m.who} />;
     case "markDuty":

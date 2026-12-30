@@ -50,6 +50,8 @@ import { androidListener, androidSend, isAndroidApp } from "../android";
 import { SilenceSettings } from "./Silence";
 import { WalkieSettings } from "./Walkie";
 import { HelpTab } from "./Help";
+import { WhatsNewPage } from "./WhatsNew";
+import { useFreshNotes, useWhatsNew } from "../whatsnew";
 import { appUpdates, setTestBuilds, useTestBuilds } from "../testbuilds";
 
 /** Shows the problem instead of a blank window when a settings page crashes. */
@@ -81,7 +83,7 @@ class PageGuard extends React.Component<{ children: React.ReactNode; page: strin
   }
 }
 
-type TabSpec = { id: string; label: string; hidden?: boolean; danger?: boolean; section?: boolean };
+type TabSpec = { id: string; label: string; hidden?: boolean; danger?: boolean; section?: boolean; dot?: boolean };
 
 function SettingsFrame({ tabs, tab, setTab, children, title }: { tabs: TabSpec[]; tab: string; setTab: (t: string) => void; children: React.ReactNode; title: string }) {
   return (
@@ -98,6 +100,7 @@ function SettingsFrame({ tabs, tab, setTab, children, title }: { tabs: TabSpec[]
             ) : (
               <button key={t.id} className={(tab === t.id ? "on " : "") + (t.danger ? "danger" : "")} onClick={() => setTab(t.id)}>
                 {t.label}
+                {t.dot && <span className="wn-dot" />}
               </button>
             ),
           )}
@@ -666,6 +669,8 @@ export function UserSettings({ tab: initial, log }: { tab?: string; log?: LogFil
   const ownsServer = useStore((s) => Object.values(s.guilds).some((g) => g.owner_id === s.me?.id));
   const gamesManager = useGames((s) => !!s.manager);
   const duties = useDuties((s) => s.mine);
+  const hasNotes = useWhatsNew((s) => !!s.w);
+  const freshNotes = useFreshNotes().length > 0;
   const walkieHere = useStore((s) => !!s.config.walkie?.on);
   return (
     <SettingsFrame
@@ -709,6 +714,7 @@ export function UserSettings({ tab: initial, log }: { tab?: string; log?: LogFil
         { id: "running", label: "What's running", hidden: !me.is_admin && !gamesManager },
         { id: "remote", label: "Remote Access", hidden: me.instance_role !== "master" },
         { id: "end-section", label: "", section: true },
+        { id: "whatsnew", label: "What's new", hidden: !hasNotes, dot: freshNotes },
         { id: "help", label: "Help" },
         { id: "tutorial", label: "Tutorial" },
         { id: "about", label: "About" },
@@ -763,6 +769,7 @@ export function UserSettings({ tab: initial, log }: { tab?: string; log?: LogFil
       )}
       {tab === "about" && <About />}
       {tab === "tutorial" && <TutorialTab />}
+      {tab === "whatsnew" && <WhatsNewPage />}
       {tab === "help" && <HelpTab />}
       {tab === "logout" && (
         <div>

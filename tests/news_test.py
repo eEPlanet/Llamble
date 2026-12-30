@@ -40,8 +40,8 @@ if MODE == "store":
             elif self.path.startswith("/news.json"):
                 base = f"http://127.0.0.1:{self.server.server_port}"
                 payload = json.dumps({"version": 1, "kind": "llamble-news", "items": [
-                    {"id": "fix", "title": "Security fix", "body": "Update", "url": "https://llamble.com/news.html#fix", "image": None, "published_at": 1797800000000, "important": True, "update_to": "0.2.90"},
-                    {"id": "old", "title": "Old fix", "body": "Done", "url": None, "image": None, "published_at": 1797700000000, "important": True, "update_to": "0.2.80"},
+                    {"id": "fix", "title": "Security fix", "body": "Update", "url": "https://llamble.com/news.html#fix", "image": None, "published_at": 1797800000000, "important": True, "update_to": "0.2.90", "note": "walkie"},
+                    {"id": "old", "title": "Old fix", "body": "Done", "url": None, "image": None, "published_at": 1797700000000, "important": True, "update_to": "0.2.80", "note": "<not an id>"},
                     {"id": "win", "title": "Winter update", "body": "**New**", "url": None, "image": base + "/news-image/win", "published_at": 1797600000000},
                 ]})
                 body, ct = json.dumps({"payload": payload, "signature": base64.b64encode(store["key"].sign(payload.encode())).decode()}).encode(), "application/json"
@@ -64,7 +64,7 @@ if MODE == "store":
     assert st["error"] is None and [i["title"] for i in st["items"]] == ["Security fix", "Old fix", "Winter update"], st
     fix, old, win = st["items"]
     assert st["version"] == "0.2.88"
-    assert fix["important"] is True and fix["update_to"] == "0.2.90" and fix["update_needed"] is True, fix
+    assert fix["important"] is True and fix["update_to"] == "0.2.90" and fix["update_needed"] is True and fix["note"] == "walkie", fix
     assert old["important"] is False and old["update_needed"] is False, "an update notice this Llamble already has isn't important"
     assert "source_image" not in win and win["image"]["url"].startswith("/api/news/llamble/image/"), win
     r = requests.get(B + win["image"]["url"], headers=H(M))

@@ -10,6 +10,7 @@ H = lambda t: {"Authorization": "Bearer " + t}
 s = requests.post(B + "/api/setup", json={"username": "bran", "password": "demo-pass-123", "display_name": "Bran", "server_name": "Family"}).json()
 T = s["token"]
 gid = s["guild_id"]
+requests.put(B + "/api/admin/setup", headers=H(T), json={"step": "done"})  # (the tour waits for the first-time setup)
 def png(path):
     raw = b"".join(b"\x00" + bytes([200, 120, 60] * 32) for _ in range(24))
     def chunk(t, d): return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
@@ -18,7 +19,7 @@ png("/tmp/tut.png")
 errors = []
 
 with sync_playwright() as p:
-    b = p.chromium.launch(args=["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", "--autoplay-policy=no-user-gesture-required"])
+    b = p.chromium.launch(executable_path=os.environ.get("CHROMIUM") or None, args=["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", "--autoplay-policy=no-user-gesture-required"])
     ctx = b.new_context(viewport={"width": 1280, "height": 860}, permissions=["microphone", "camera"])
     pg = ctx.new_page()
     pg.on("pageerror", lambda e: (errors.append(str(e)), print("PAGEERROR", e)))

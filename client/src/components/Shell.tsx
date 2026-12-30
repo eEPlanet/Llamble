@@ -16,7 +16,7 @@ import { CallScreens, CallStrip } from "./Calls";
 import { useEffect, useState } from "react";
 import { sendUpdatePrefs, useTestBuilds } from "../testbuilds";
 import { api, media as mediaSrc } from "../api";
-import { usePeopleName } from "../store";
+import { canMakeServers, usePeopleName } from "../store";
 import { openServersSeen } from "./Discover";
 import { GameAsks, GameFrame, GameHubButtons, GameHubView, GameInvitePicker, GameInvites, GameLauncher, GameSpaceView, GamesPage, StartLobbySheet } from "./GameHub";
 import { isGameHub } from "../gamehub";
@@ -38,6 +38,7 @@ import { Popouts } from "./Popouts";
 import { ShowPrompts } from "./Show";
 import { Modals } from "./Modals";
 import { SetupWalk } from "./SetupWalk";
+import { NoteGuide, WhatsNewCard } from "./WhatsNew";
 import { notifyResetRequest } from "./Recovery";
 import { Sidebar } from "./Sidebar";
 import { VoiceView } from "./VoiceView";
@@ -250,6 +251,8 @@ export function Shell() {
       <RecordingBar />
       <Lightbox />
       <TutorialGuide />
+      <WhatsNewCard />
+      <NoteGuide />
     </div>
   );
 }
@@ -341,7 +344,7 @@ function GuildBar() {
   useVoice((v) => v.channelId);
 
   const limits = useStore((s) => s.limits);
-  const canCreate = (cfg.guild_create === "all" || me?.is_admin) && (!limits || limits.create_servers);
+  const canCreate = useStore((s) => canMakeServers(s));
   const unreadNotes = useUnreadNotes();
   const unreadNotices = useUnreadNotices();
   const homeCount = unreadNotes + unreadNotices;
@@ -434,7 +437,7 @@ function GuildBar() {
         );
       })}
       {canCreate && (
-        <button className="guild-btn add" title="Create a server" onClick={() => openModal({ kind: "createGuild" })}>
+        <button className="guild-btn add new-server" title="Create a server" onClick={() => openModal({ kind: "createGuild" })}>
           <Icon name="plus" size={22} />
         </button>
       )}
