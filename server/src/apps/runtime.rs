@@ -143,6 +143,9 @@ fn gave_up(app: &str) -> bool {
 
 /// The app's running server, started if needed (waits for `ready`).
 pub async fn ensure(state: &Shared, app: &str) -> Result<Arc<AppProc>, String> {
+    if let Some(why) = crate::features::kind_off("app") {
+        return Err(why.into());
+    }
     if let Some(p) = RUNNING.get(app).map(|p| p.clone()) {
         if p.usable() {
             return wait_ready(p).await;
@@ -549,6 +552,9 @@ pub fn start_idle_stops(state: Shared) {
 }
 
 pub async fn idle_sweep(state: &Shared) {
+    if crate::features::kind_off("app").is_some() {
+        return; // (none are running, and always-on ones stay stopped until apps are back on)
+    }
     for app in super::installed_ids(state).await {
         let Some((_, m)) = super::active(state, &app).await else { continue };
         let s = super::storage::settings(state, &app).await;

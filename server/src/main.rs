@@ -9,6 +9,7 @@ mod db;
 mod demo;
 mod email;
 mod error;
+mod features;
 mod gateway;
 mod games;
 mod identity;

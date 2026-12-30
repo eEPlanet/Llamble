@@ -149,6 +149,12 @@ async fn post_card(state: &Shared, auth: &AuthUser, headers: HeaderMap, channel_
         let joined = is_member(state, gid, u).await.then(now_ms);
         sqlx::query("INSERT OR IGNORE INTO invite_card_people (card_id, user_id, joined_at) VALUES (?,?,?)").bind(&card).bind(u).bind(joined).execute(&state.db).await?;
     }
+    // DMs are off on this instance: there's no chat to post it in, so the invite is only the
+    // notification each person gets (Home)
+    if !crate::perms::sees_space(&state.db, &load_channel(&state.db, channel_id).await?, &auth.id).await {
+        tell_people(state, auth, &card, &guild, None, None, party, gid, people).await;
+        return Ok(card);
+    }
     let Json(msg) = crate::api::messages::create_message(
         State(state.clone()),
         auth.clone(),
@@ -171,7 +177,13 @@ async fn post_card(state: &Shared, auth: &AuthUser, headers: HeaderMap, channel_
     let ch = load_channel(&state.db, channel_id).await?;
     let m = crate::models::load_message(&state.db, &mid).await?;
     state.emit_channel(&ch, "MESSAGE_UPDATE", &serde_json::to_value(&m).unwrap()).await;
-    // each person who isn't in the server yet gets a notification
+    tell_people(state, auth, &card, &guild, Some(channel_id), Some(&mid), party, gid, people).await;
+    Ok(card)
+}
+
+/// Each person who isn't in the server yet gets a notification.
+#[allow(clippy::too_many_arguments)]
+async fn tell_people(state: &Shared, auth: &AuthUser, card: &str, guild: &Value, channel: Option<&str>, message: Option<&str>, party: bool, gid: &str, people: &[String]) {
     let from = crate::api::notifications::who(state, &auth.id).await;
     for u in people {
         if !is_member(state, gid, u).await {
@@ -179,13 +191,12 @@ async fn post_card(state: &Shared, auth: &AuthUser, headers: HeaderMap, channel_
                 state,
                 u,
                 "server_invite",
-                Some(&card),
-                json!({ "card_id": card, "guild": guild, "from": from, "channel_id": channel_id, "message_id": mid, "party": party }),
+                Some(card),
+                json!({ "card_id": card, "guild": guild, "from": from, "channel_id": channel, "message_id": message, "party": party }),
             )
             .await;
         }
     }
-    Ok(card)
 }
 
 /// The DM between two people, made if needed (the invite is reason enough to start one).
@@ -207,8 +218,10 @@ async fn dm_with(state: &Shared, a: &str, b: &str) -> ApiResult<String> {
     for u in [a, b] {
         sqlx::query("INSERT INTO dm_members (channel_id, user_id) VALUES (?,?)").bind(&c).bind(u).execute(&state.db).await?;
     }
-    let payload = crate::api::messages::dm_payload(state, &c).await?;
-    state.hub.send_users(&[a.to_string(), b.to_string()], "CHANNEL_CREATE", &payload);
+    if crate::features::off(&state.db, &load_channel(&state.db, &c).await?).await.is_none() {
+        let payload = crate::api::messages::dm_payload(state, &c).await?;
+        state.hub.send_users(&[a.to_string(), b.to_string()], "CHANNEL_CREATE", &payload);
+    }
     Ok(c)
 }
 
@@ -454,7 +467,7 @@ pub async fn remind(State(state): State<Shared>, auth: AuthUser, Path((id, uid))
         &uid,
         "server_invite",
         &id,
-        json!({ "card_id": id, "guild": guild, "from": from, "channel_id": c.channel_id, "message_id": mid, "party": c.party, "reminder": true }),
+        json!({ "card_id": id, "guild": guild, "from": from, "channel_id": mid.is_some().then_some(&c.channel_id), "message_id": mid, "party": c.party, "reminder": true }),
     )
     .await;
     changed(&state, &id, &c).await;

@@ -879,6 +879,9 @@ pub async fn create_invite(State(state): State<Shared>, auth: AuthUser, Json(req
     }
     let mut l = req.limits.clean()?;
     check(&state, &auth, &l, None, None).await?;
+    if let (Some(_), Some(why)) = (&req.party, crate::features::kind_off("party")) {
+        return Err(AppError::forbidden_msg(why));
+    }
     let party = match req.party.map(|n| n.trim().chars().take(60).collect::<String>()) {
         Some(n) if n.is_empty() => return Err(AppError::bad("give the party a name")),
         p => p,
@@ -1018,7 +1021,7 @@ async fn settle(state: &Shared, uid: &str, before: Option<&Limits>) -> ApiResult
 /// A party's people changed: everyone in it hears, and someone new gets it in their list.
 async fn party_changed(state: &Shared, cid: &str, new: Option<&str>) -> ApiResult<()> {
     let members: Vec<String> = sqlx::query_scalar("SELECT user_id FROM dm_members WHERE channel_id = ?").bind(cid).fetch_all(&state.db).await?;
-    if members.is_empty() {
+    if members.is_empty() || crate::features::kind_off("party").is_some() {
         return Ok(());
     }
     let v = crate::api::messages::dm_payload(state, cid).await?;
@@ -1031,6 +1034,9 @@ async fn party_changed(state: &Shared, cid: &str, new: Option<&str>) -> ApiResul
 /// The DM with someone they may message, made now so it's in both lists: they may have no
 /// server in common to start one from.
 async fn ensure_dm(state: &Shared, a: &str, b: &str) -> ApiResult<()> {
+    if crate::features::kind_off("dm").is_some() {
+        return Ok(());
+    }
     let has: Option<String> = sqlx::query_scalar(
         "SELECT c.id FROM channels c JOIN dm_members x ON x.channel_id = c.id AND x.user_id = ?1 JOIN dm_members y ON y.channel_id = c.id AND y.user_id = ?2 WHERE c.kind = 'dm' LIMIT 1",
     )

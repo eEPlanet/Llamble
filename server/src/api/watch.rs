@@ -92,13 +92,10 @@ async fn watch_channel(state: &Shared, cid: &str, uid: &str) -> ApiResult<(Chann
     }
     let p = perms::channel_perms(&state.db, &ch, uid).await?;
     if p & perms::VIEW == 0 {
-        return Err(AppError::not_found());
+        return Err(perms::refusal(&state.db, &ch, uid, perms::VIEW, AppError::not_found()).await);
     }
     if !perms::open_to(&ch, p) && !in_room(state, cid, uid) {
         return Err(AppError::forbidden_msg("This space is locked right now."));
-    }
-    if !state.s().watch_party {
-        return Err(AppError::forbidden_msg("Watch Party is turned off on this Llamble"));
     }
     Ok((ch, p))
 }

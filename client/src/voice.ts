@@ -14,6 +14,7 @@ import { helpers, needsChain, virtualKey, type MicSound, type PushToTalk } from 
 import { MicProcessor, micContext, phoneOwnsNoise } from "./micfx";
 import { needsBackup, pickCodec, useEncoder, verifyEncoder, type VideoKind } from "./encoder";
 import { onEvent, useStore } from "./store";
+import { featureOn } from "./features";
 import { isAndroidApp, onAndroid } from "./android";
 import { holdCallAudio, releaseCallAudio, renewCallAudio } from "./callaudio";
 import { startSpeaking, stopSpeaking } from "./speaking";
@@ -791,7 +792,7 @@ async function connect(channelId: string, rejoining: boolean) {
         return;
       }
       wanted = null;
-      const why = reason === DisconnectReason.DUPLICATE_IDENTITY ? "You joined voice from another device." : reason === DisconnectReason.PARTICIPANT_REMOVED ? "You were removed from the voice room." : null;
+      const why = reason === DisconnectReason.DUPLICATE_IDENTITY ? "You joined voice from another device." : reason === DisconnectReason.PARTICIPANT_REMOVED ? offWhy(channelId) ?? "You were removed from the voice room." : null;
       stopSpeaking();
       localSpeaking = false;
       vset({ channelId: null, status: "idle", camera: false, screen: false, speaking: [], error: why });
@@ -1395,6 +1396,28 @@ export async function enableAudio() {
   } catch {}
   vset({ audioBlocked: !room.canPlaybackAudio });
 }
+
+/** The voice you're in was turned off for the whole instance: the words for it (null: it's on). */
+function offWhy(cid: string): string | null {
+  const kind = useStore.getState().channels[cid]?.kind;
+  const off =
+    kind === "voice" ? !featureOn("voice_rooms") && "Voice rooms were" :
+    kind === "stage" ? !featureOn("shows") && "Shows were" :
+    kind === "watch" ? useStore.getState().config.watch?.on === false && "Watch Parties were" :
+    kind === "party" ? (!featureOn("parties") ? "Parties were" : !featureOn("calls") && "Calls were") :
+    kind === "dm" ? (!featureOn("dms") ? "DMs were" : !featureOn("calls") && "Calls were") : false;
+  return off ? `${off} turned off on this instance.` : null;
+}
+
+// Turned off for the whole instance: leave the voice you're in (and say why), or stop sending
+// your camera or screen. The server does the same to apps that don't.
+useStore.subscribe((s, was) => {
+  if (s.config === was.config) return;
+  const why = vget().channelId ? offWhy(vget().channelId!) : null;
+  if (why) return void leaveVoice().then(() => vset({ error: why }));
+  if (!featureOn("cameras", s) && vget().camera) toggleCamera();
+  if (!featureOn("screens", s) && vget().screen && s.channels[vget().channelId || ""]?.kind !== "watch") stopScreenShare();
+});
 
 // After the gateway reconnects (server restart/update), make sure the server still
 // lists us in our voice channel; if it forgot, announce ourselves again so everyone

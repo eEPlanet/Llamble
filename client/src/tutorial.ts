@@ -7,6 +7,7 @@
 // The tour follows what this person can actually do on this Llamble: the staff powers they hold
 // in their real servers (as each server set them), whether they run the instance, kid accounts,
 // and which parts are switched on here (voice, Watch, the AI bot).
+import { featureOn, talkTabs } from "./features";
 import { create } from "zustand";
 import { ApiError, apiHooks, api } from "./api";
 import { connectGateway, disconnectGateway } from "./gateway";
@@ -90,7 +91,7 @@ function readCtx(): TourCtx {
     perms: perms === ALL_PERMS ? ALL_PERMS : perms & STAFF_BITS,
     roleName,
     owner,
-    voice: !!s.config.voice_enabled,
+    voice: !!s.config.voice_enabled && featureOn("voice_rooms", s),
     watch: !!s.config.watch?.on,
     bot: s.config.bot?.name || null,
     people: s.config.people_name || "Friends",
@@ -798,15 +799,18 @@ function steps(ctx: TourCtx, w: World): Step[] {
       optional: true,
     },
   );
-  add({
+  // (what's left of Talk when some of it is turned off here)
+  const has = talkTabs();
+  const holds = [has.includes("@me") && "direct messages", has.includes("@parties") && "parties", has.includes("@voicemail") && "voicemail"].filter(Boolean).join(", ").replace(/, ([^,]*)$/, " and $1");
+  if (has.length) add({
     id: "talk",
     title: "Talk",
-    text: `Talk holds your direct messages, parties and voicemail. ${tap} it.`,
+    text: `Talk holds your ${holds}. ${tap} it.`,
     target: '[data-tut="talk"]',
     nav: true,
     done: () => isMessages(s().selectedGuild),
   });
-  add({
+  if (featureOn("dms")) add({
     id: "dm",
     title: "Direct messages",
     text: "Open your chat with Maya and send her something.",

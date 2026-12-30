@@ -55,6 +55,9 @@ async fn chan(state: &Shared, id: &str) -> Option<Chan> {
 
 /// Is this a place for this app: one of its spaces, a DM (not with the AI bot) or a party.
 async fn is_place(state: &Shared, app: &str, c: &Chan) -> bool {
+    if crate::features::kind_off(&c.kind).is_some() {
+        return false; // turned off on this instance
+    }
     match c.kind.as_str() {
         "app" => c.app_id.as_deref() == Some(app) && c.guild_id.is_some(),
         "party" => true,

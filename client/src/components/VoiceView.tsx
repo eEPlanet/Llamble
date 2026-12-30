@@ -1,4 +1,5 @@
 import { useAllowed } from "../limits";
+import { useFeature } from "../features";
 import { PlayGameButton, RoomLobbies } from "./GameHub";
 import { VolumeMixButton } from "./VolumeMix";
 import { useEffect, useRef, useState } from "react";
@@ -102,6 +103,8 @@ function VoiceRoom({ channel, chat, onChat }: { channel: Channel; chat: boolean;
   const v = useVoice();
   const mayCamera = useAllowed("camera");
   const mayScreen = useAllowed("screen");
+  const cameras = useFeature("cameras");
+  const screens = useFeature("screens");
   const maySounds = useAllowed("soundboard");
   const inThis = v.channelId === channel.id;
   const others = useStore(
@@ -281,6 +284,7 @@ function VoiceRoom({ channel, chat, onChat }: { channel: Channel; chat: boolean;
             <CameraFxPicker />
           </div>
         )}
+        {cameras && (
         <button
           className={"call-btn" + (v.camera ? " on" : "")}
           onClick={toggleCamera}
@@ -289,7 +293,8 @@ function VoiceRoom({ channel, chat, onChat }: { channel: Channel; chat: boolean;
         >
           <Icon name={v.camera ? "video" : "videoOff"} size={22} />
         </button>
-        {v.canVideo && (
+        )}
+        {v.canVideo && cameras && (
           <button
             className={"call-btn" + (fxOpen ? " on" : "")}
             onClick={() => (setFxOpen((o) => !o), setBoard(false))}
@@ -299,7 +304,7 @@ function VoiceRoom({ channel, chat, onChat }: { channel: Channel; chat: boolean;
           </button>
         )}
         {/* phones and tablets that can't share their screen don't get a dead button */}
-        {(v.screen || canShareScreen()) && (
+        {screens && (v.screen || canShareScreen()) && (
           <button
             className={"call-btn" + (v.screen ? " on" : "")}
             disabled={!v.canVideo || !mayScreen || (!v.screen && !canShareScreen())}

@@ -93,6 +93,24 @@ pub async fn guardians_of(state: &Shared, kid: &str) -> Vec<String> {
     sqlx::query_scalar("SELECT guardian_id FROM guardians WHERE kid_id = ?").bind(kid).fetch_all(&state.db).await.unwrap_or_default()
 }
 
+/// A person's kids, or a kid's parents.
+pub async fn family(state: &Shared, uid: &str) -> Vec<UserPublic> {
+    sqlx::query_as(&format!(
+        "SELECT {USER_COLS} FROM users WHERE id IN (SELECT kid_id FROM guardians WHERE guardian_id = ?1 UNION SELECT guardian_id FROM guardians WHERE kid_id = ?1) ORDER BY display_name"
+    ))
+    .bind(uid)
+    .fetch_all(&state.db)
+    .await
+    .unwrap_or_default()
+}
+
+/// Who looks after whom changed: the open apps of both hear it.
+async fn family_changed(state: &Shared, uids: [&str; 2]) {
+    for u in uids {
+        state.hub.send_users(&[u.to_string()], "FAMILY_UPDATE", &json!({ "family": family(state, u).await }));
+    }
+}
+
 pub async fn is_guardian(state: &Shared, kid: &str, uid: &str) -> bool {
     sqlx::query_scalar::<_, i64>("SELECT 1 FROM guardians WHERE kid_id = ? AND guardian_id = ?")
         .bind(kid)
@@ -344,6 +362,7 @@ pub async fn create_kid(State(state): State<Shared>, auth: AuthUser, Json(req): 
         .execute(&state.db)
         .await?;
     sqlx::query("INSERT INTO guardians (kid_id, guardian_id) VALUES (?,?)").bind(&id).bind(&auth.id).execute(&state.db).await?;
+    family_changed(&state, [&id, &auth.id]).await;
     Ok(Json(kid_json(&state, &id).await?))
 }
 
@@ -395,6 +414,7 @@ pub async fn add_guardian(State(state): State<Shared>, auth: AuthUser, Path(kid)
         return Err(AppError::bad("a parent must be a regular account"));
     }
     sqlx::query("INSERT OR IGNORE INTO guardians (kid_id, guardian_id) VALUES (?,?)").bind(&kid).bind(&g).execute(&state.db).await?;
+    family_changed(&state, [&kid, &g]).await;
     Ok(Json(kid_json(&state, &kid).await?))
 }
 
@@ -404,6 +424,7 @@ pub async fn remove_guardian(State(state): State<Shared>, auth: AuthUser, Path((
         return Err(AppError::bad("a kid account needs at least one parent"));
     }
     sqlx::query("DELETE FROM guardians WHERE kid_id = ? AND guardian_id = ?").bind(&kid).bind(&g).execute(&state.db).await?;
+    family_changed(&state, [&kid, &g]).await;
     Ok(Json(kid_json(&state, &kid).await?))
 }
 
@@ -517,6 +538,14 @@ pub async fn kid_channels(State(state): State<Shared>, auth: AuthUser, Path(kid)
     let dms: Vec<String> = sqlx::query_scalar("SELECT channel_id FROM dm_members WHERE user_id = ?").bind(&kid).fetch_all(&state.db).await?;
     let mut dm_list = vec![];
     for cid in dms {
+        // (one the instance has turned off, or a limit of the kid's hides)
+        let seen = match crate::models::load_channel(&state.db, &cid).await {
+            Ok(ch) => crate::perms::sees_space(&state.db, &ch, &kid).await,
+            Err(_) => false,
+        };
+        if !seen {
+            continue;
+        }
         let others: Vec<UserPublic> = sqlx::query_as(&format!(
             "SELECT {USER_COLS} FROM users WHERE id IN (SELECT user_id FROM dm_members WHERE channel_id = ? AND user_id != ?)"
         ))

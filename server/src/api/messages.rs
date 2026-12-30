@@ -195,6 +195,9 @@ pub async fn create_message(State(state): State<Shared>, auth: AuthUser, Path(ci
         if v.voicemail && ch.guild_id.is_some() {
             return Err(AppError::bad("voicemail is for DMs and parties"));
         }
+        if v.voicemail && p & perms::CONNECT == 0 {
+            return Err(perms::refusal(&state.db, &ch, &auth.id, perms::CONNECT, AppError::forbidden()).await);
+        }
     }
     let reply_to = match req.reply_to {
         Some(r) => {
@@ -514,6 +517,12 @@ pub async fn open_dm(State(state): State<Shared>, auth: AuthUser, Json(req): Jso
     if shares.is_none() && !auth.is_admin && !family && !crate::api::social::is_friend(&state, &auth.id, &req.recipient_id).await {
         return Err(AppError::forbidden());
     }
+    // DMs off for the whole instance: only a kid and their own parents still have one
+    if let Some(why) = crate::features::kind_off("dm") {
+        if !(family && crate::features::now().f.dms_parents) {
+            return Err(AppError::forbidden_msg(why));
+        }
+    }
     if let Err(kid) = crate::kids::dm_allowed(&state, &auth.id, &req.recipient_id).await {
         let target = if kid == auth.id { req.recipient_id.clone() } else { auth.id.clone() };
         crate::kids::request(&state, &kid, "dm", &target).await?;
@@ -712,7 +721,7 @@ pub async fn voicemail(State(state): State<Shared>, auth: AuthUser) -> ApiResult
     .await?;
     let mut seen = vec![];
     for r in rows {
-        if crate::restrict::is(&auth.id) {
+        if crate::restrict::is(&auth.id) || crate::features::kind_off("dm").is_some() || crate::features::kind_off("party").is_some() {
             let ch = load_channel(&state.db, &r.channel_id).await?;
             if !perms::sees_space(&state.db, &ch, &auth.id).await || !crate::restrict::sees_message(&state.db, &ch, &auth.id, &r.id).await {
                 continue;

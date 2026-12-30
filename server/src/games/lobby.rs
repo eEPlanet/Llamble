@@ -524,8 +524,14 @@ impl Origin {
         Origin { kind: "games".into(), ..Default::default() }
     }
     /// The call the lobby shares for its voice: a DM or party call, or a server's voice room.
+    /// None when that kind of call is turned off on this instance: the lobby has its own voice.
     pub fn call(&self) -> Option<&String> {
-        if matches!(self.kind.as_str(), "dm" | "party" | "voice_room") {
+        let on = match self.kind.as_str() {
+            "dm" | "party" => crate::features::kind_off(&self.kind).is_none() && crate::features::now().calls(),
+            "voice_room" => crate::features::kind_off("voice").is_none(),
+            _ => false,
+        };
+        if on {
             self.channel.as_ref()
         } else {
             None
@@ -554,6 +560,9 @@ async fn origin_from(state: &Shared, uid: &str, o: &Value) -> Result<Origin, (St
     if let Some(cid) = o.as_str().or(o["channel"].as_str()) {
         let here = state.hub.voice.get(uid).map(|v| v.channel_id == cid).unwrap_or(false);
         let ch = crate::models::load_channel(&state.db, cid).await.map_err(|_| err("not_in_call", "Join the call first"))?;
+        if let Some(why) = crate::features::off(&state.db, &ch).await {
+            return Err(err("turned_off", why));
+        }
         // a DM's or party's chat (its game button) works without being in its call
         if !here && !(matches!(ch.kind.as_str(), "dm" | "party") && dm_member(state, cid, uid).await) {
             return Err(err("not_in_call", "Join the call first"));
@@ -5346,6 +5355,37 @@ pub async fn invite(state: &Shared, uid: &str, lobby: &str, users: &[String]) ->
 }
 
 pub async fn close_package(state: &Shared, package: &str) {
+    close_lobbies(state, package, "The game was removed from this instance").await;
+}
+
+/// Games were turned off on this instance: every lobby closes.
+pub async fn close_all(state: &Shared) {
+    let mut packages: Vec<String> = {
+        let g = G.lock().await;
+        g.lobbies.values().map(|l| l.package.clone()).chain(g.waiting.keys().cloned()).collect()
+    };
+    packages.sort();
+    packages.dedup();
+    for p in packages {
+        close_lobbies(state, &p, crate::features::GAMES).await;
+    }
+}
+
+/// People in a lobby right now, playing or not.
+pub async fn people_in_lobbies() -> usize {
+    G.lock().await.lobbies.values().map(|l| l.humans().count()).sum()
+}
+
+/// What calls are turned on changed: every lobby's voice is worked out again.
+pub async fn resync_voice(state: &Shared) {
+    let mut g = G.lock().await;
+    for l in g.lobbies.values_mut() {
+        voice_sync(state, l);
+        push_lobby(state, l).await;
+    }
+}
+
+async fn close_lobbies(state: &Shared, package: &str, why: &str) {
     let mut g = G.lock().await;
     let ids: Vec<String> = g.lobbies.values().filter(|l| l.package == package).map(|l| l.id.clone()).collect();
     for id in ids {
@@ -5369,7 +5409,7 @@ pub async fn close_package(state: &Shared, package: &str) {
             }
             for m in l.members.iter().filter(|m| m.human()) {
                 g.by_user.remove(&m.user);
-                send(state, &m.user, package, json!({ "op": "kicked", "by": "", "reason": "The game was removed from this instance" }));
+                send(state, &m.user, package, json!({ "op": "kicked", "by": "", "reason": why }));
             }
         }
     }

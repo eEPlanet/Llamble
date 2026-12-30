@@ -10,7 +10,7 @@ export type ModalSpec =
   | { kind: "invite"; guildId: string }
   | { kind: "serverSettings"; guildId: string; tab?: string }
   | { kind: "userSettings"; tab?: string }
-  | { kind: "confirm"; title: string; body: string; danger?: boolean; confirmLabel?: string; onConfirm: () => void | Promise<void> }
+  | { kind: "confirm"; title: string; body: string; /** a list under the words */ points?: string[]; danger?: boolean; confirmLabel?: string; onConfirm: () => void | Promise<void> }
   | { kind: "profile"; userId: string; guildId: string | null }
   | { kind: "screenPicker"; mode?: "share" | "record" }
   | { kind: "saveGif"; fileId?: string; url?: string; preview?: string }

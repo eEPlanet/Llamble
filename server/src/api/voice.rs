@@ -172,10 +172,7 @@ pub async fn join(State(state): State<Shared>, auth: AuthUser, Path(cid): Path<S
     if !(ch.kind == "voice" || ch.kind == "dm" || ch.kind == "party" || ch.kind == "watch" || ch.kind == "stage" || app_lobby) {
         return Err(AppError::bad("that isn't a voice room"));
     }
-    if ch.kind == "watch" {
-        if !state.s().watch_party {
-            return Err(AppError::forbidden_msg("Watch Party is turned off on this Llamble"));
-        }
+    if ch.kind == "watch" && crate::features::kind_off("watch").is_none() {
         crate::api::watch::kid_may_join(&state, &auth).await?;
     }
     // someone added to a DM or party call joins with talk + video, without seeing the chat
@@ -187,13 +184,13 @@ pub async fn join(State(state): State<Shared>, auth: AuthUser, Path(cid): Path<S
     } else {
         let p = perms::channel_perms(&state.db, &ch, &auth.id).await?;
         if p & perms::VIEW == 0 {
-            return Err(AppError::not_found());
+            return Err(perms::refusal(&state.db, &ch, &auth.id, perms::CONNECT, AppError::not_found()).await);
         }
         if !already && !perms::open_to(&ch, p) {
             return Err(AppError::forbidden_msg("This space is locked right now."));
         }
         if p & perms::CONNECT == 0 {
-            return Err(AppError::forbidden());
+            return Err(perms::refusal(&state.db, &ch, &auth.id, perms::CONNECT, AppError::forbidden()).await);
         }
         p
     };
@@ -225,7 +222,7 @@ pub async fn join(State(state): State<Shared>, auth: AuthUser, Path(cid): Path<S
         return Err(AppError::forbidden_msg("Voice rooms are turned off for your account."));
     }
     crate::restrict::dm_open(&state, &ch, &auth.id).await?;
-    let sources = crate::restrict::sources(&auth.id, sources);
+    let sources = crate::features::sources(&ch.kind, crate::restrict::sources(&auth.id, sources));
     let user = get_user(&state.db, &auth.id).await?;
     let token = mint_livekit_token(&state, &cid, &auth.id, &user.display_name, &sources).await?;
     JOINED.insert(auth.id.clone(), (cid.clone(), sources.iter().map(|s| s.to_string()).collect()));
@@ -258,8 +255,8 @@ pub async fn join(State(state): State<Shared>, auth: AuthUser, Path(cid): Path<S
     let url = crate::voice_server::client_url(&state, &headers).await;
     let (can_speak, can_video) = if ch.kind == "stage" { (sources.contains(&"microphone"), sources.contains(&"camera")) } else { (p & perms::SPEAK != 0 && !held, p & perms::VIDEO != 0) };
     let limits = crate::restrict::of(&auth.id);
-    let can_camera = can_video && limits.as_ref().map(|r| r.limits.camera).unwrap_or(true);
-    let can_screen = can_video && limits.as_ref().map(|r| r.limits.screen).unwrap_or(true);
+    let can_camera = can_video && crate::features::now().f.cameras && limits.as_ref().map(|r| r.limits.camera).unwrap_or(true);
+    let can_screen = can_video && (crate::features::now().f.screens || ch.kind == "watch") && limits.as_ref().map(|r| r.limits.screen).unwrap_or(true);
     Ok(Json(json!({ "url": url, "token": token, "room": cid, "can_speak": can_speak, "held": held, "can_video": can_video, "can_camera": can_camera, "can_screen": can_screen })))
 }
 
@@ -282,8 +279,9 @@ pub async fn update(State(state): State<Shared>, auth: AuthUser, Json(req): Json
         let mut e = state.hub.voice.get_mut(&auth.id).ok_or_else(|| AppError::bad("not in voice"))?;
         if let Some(v) = req.muted { e.muted = v; }
         if let Some(v) = req.deafened { e.deafened = v; }
-        if let Some(v) = req.video { e.video = v; }
-        if let Some(v) = req.screen { e.screen = v; }
+        let f = crate::features::now().f;
+        if let Some(v) = req.video { e.video = v && f.cameras; }
+        if let Some(v) = req.screen { e.screen = v && f.screens; }
         if let Some(v) = req.friends_only { e.friends_only = v; }
         e.clone()
     };
@@ -401,6 +399,52 @@ async fn end_ring(state: &Shared, cid: &str, reason: &str) {
     }
     if (reason == "missed" || reason == "cancelled") && !r.added {
         missed_call_note(state, cid, &r.from).await;
+    }
+}
+
+/// Calls were turned off (or DMs, or parties): what's ringing there stops, everywhere, and
+/// nothing is left in a chat nobody can open.
+pub async fn rings_off(state: &Shared) {
+    let ringing: Vec<String> = RINGS.iter().map(|r| r.key().clone()).collect();
+    for cid in ringing {
+        let from = RINGS.get(&cid).map(|r| r.from.clone()).unwrap_or_default();
+        let open = match load_channel(&state.db, &cid).await {
+            Ok(ch) => perms::channel_perms(&state.db, &ch, &from).await.unwrap_or(0) & perms::CONNECT != 0,
+            Err(_) => false,
+        };
+        if !open {
+            end_ring(state, &cid, "off").await;
+        }
+    }
+}
+
+/// Cameras or screen sharing were turned on or off: what someone in a room may send follows,
+/// and nobody is shown with a camera that's gone.
+pub async fn refresh_video(state: &Shared, ch: &crate::models::Channel, uid: &str, p: i64) {
+    let f = crate::features::now().f;
+    if ch.kind == "stage" {
+        crate::api::stage::refresh_sources(state, ch, uid).await;
+    } else {
+        let mut want = vec![];
+        if p & perms::SPEAK != 0 {
+            want.push("microphone");
+        }
+        if p & perms::VIDEO != 0 {
+            want.extend(["camera", "screen_share", "screen_share_audio"]);
+        }
+        let want = crate::features::sources(&ch.kind, crate::restrict::sources(uid, want));
+        JOINED.insert(uid.to_string(), (ch.id.clone(), want.iter().map(|s| s.to_string()).collect()));
+        set_sources(state, &ch.id, uid, &want).await;
+    }
+    let changed = {
+        let Some(mut v) = state.hub.voice.get_mut(uid) else { return };
+        let was = (v.video, v.screen);
+        v.video &= f.cameras;
+        v.screen &= f.screens;
+        (was != (v.video, v.screen)).then(|| v.clone())
+    };
+    if let Some(vs) = changed {
+        broadcast_voice(state, &ch.id, serde_json::to_value(&vs).unwrap()).await;
     }
 }
 
@@ -566,6 +610,10 @@ pub async fn add_to_call(State(state): State<Shared>, auth: AuthUser, Path(cid):
     if req.user_ids.is_empty() || req.user_ids.len() > 10 {
         return Err(AppError::bad("add 1 to 10 people at a time"));
     }
+    // the call moves to a party of its own, so there have to be parties
+    if let Some(why) = crate::features::kind_off("party") {
+        return Err(AppError::forbidden_msg(why));
+    }
     let members = channel_audience(&state.db, &ch).await;
     let in_call: Vec<String> = state.hub.voice.iter().filter(|v| v.channel_id == cid).map(|v| v.user_id.clone()).collect();
     let mut added = vec![];
@@ -696,7 +744,11 @@ pub static JOINED: once_cell::sync::Lazy<dashmap::DashMap<String, (String, Vec<S
 
 /// Change what someone in a room may send, live (e.g. give a held Watch Party guest their mic).
 pub async fn set_sources(state: &Shared, room: &str, identity: &str, sources: &[&str]) -> bool {
-    let sources = crate::restrict::sources(identity, sources.to_vec());
+    let kind: String = match sources.iter().any(|s| *s != "microphone") {
+        true => sqlx::query_scalar("SELECT kind FROM channels WHERE id = ?").bind(room).fetch_optional(&state.db).await.ok().flatten().unwrap_or_default(),
+        false => String::new(),
+    };
+    let sources = crate::features::sources(&kind, crate::restrict::sources(identity, sources.to_vec()));
     let srcs: Vec<String> = sources.iter().map(|s| s.to_uppercase()).collect();
     update_permission(state, room, identity, json!({ "canSubscribe": true, "canPublish": !srcs.is_empty(), "canPublishData": true, "canPublishSources": srcs })).await
 }

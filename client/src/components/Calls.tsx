@@ -2,6 +2,8 @@
 // for the person being rung; the dialer-style call screen (who, the timer, mute, where the
 // sound comes out, video, add people, hang up); and a small bar when it's minimized.
 import { useAllowed } from "../limits";
+import { useFeature } from "../features";
+import { useCallsIn } from "./Sidebar";
 import { useEffect, useRef, useState } from "react";
 import { MixSliders } from "./VolumeMix";
 import { useShallow } from "zustand/react/shallow";
@@ -126,6 +128,10 @@ function CallScreen() {
   const v = useVoice();
   const mayCamera = useAllowed("camera");
   const mayScreen = useAllowed("screen");
+  const cameras = useFeature("cameras");
+  const screens = useFeature("screens");
+  // (adding people makes a party of everyone on the call)
+  const parties = useFeature("parties");
   const cid = v.channelId ?? outgoing?.channel_id ?? null;
   const answering = !!cid && answeringAt === cid;
   const me = useStore((s) => s.me?.id);
@@ -254,17 +260,19 @@ function CallScreen() {
               )}
             </div>
           )}
+          {cameras && (
           <button className={"dial-btn" + (v.camera ? " on" : "")} onClick={toggleCamera} disabled={!v.canVideo || !mayCamera || !v.channelId}>
             <Icon name={v.camera ? "video" : "videoOff"} size={26} />
             <span>Video</span>
           </button>
+          )}
           {isPhoneUA && v.camera && (
             <button className="dial-btn" onClick={() => flipCamera()}>
               <Icon name="flip" size={26} />
               <span>Flip</span>
             </button>
           )}
-          {(v.screen || canShareScreen()) && (
+          {screens && (v.screen || canShareScreen()) && (
             <button
               className={"dial-btn" + (v.screen ? " on" : "")}
               disabled={!v.canVideo || !mayScreen || v.status !== "connected"}
@@ -286,10 +294,12 @@ function CallScreen() {
               </div>
             </div>
           )}
+          {parties && (
           <button className={"dial-btn" + (adding ? " on" : "")} onClick={() => setAdding(!adding)} disabled={!v.channelId || v.status !== "connected"}>
             <Icon name="userPlus" size={26} />
             <span>Add</span>
           </button>
+          )}
           {cid && !guestOf && <ChatGameButton channelId={cid} big />}
         </div>
 
@@ -619,6 +629,7 @@ function MissedCall() {
   const m = useCalls((s) => s.missed);
   const channels = useStore((s) => s.channels);
   const users = useStore((s) => s.users);
+  const mayCall = useCallsIn(m?.channel_id || "");
   if (!m) return null;
   const ch = channels[m.channel_id];
   const who = (m.from && users[m.from]?.display_name) || (ch?.kind === "party" ? ch.name : "them");
@@ -631,9 +642,11 @@ function MissedCall() {
           The call ended just before you answered.
         </p>
         <div className="noanswer-actions">
-          <button className="btn primary" onClick={() => (close(), startCall(m.channel_id))}>
-            <Icon name="phone" size={18} /> Call back
-          </button>
+          {mayCall && (
+            <button className="btn primary" onClick={() => (close(), startCall(m.channel_id))}>
+              <Icon name="phone" size={18} /> Call back
+            </button>
+          )}
           <button className="btn" onClick={close}>
             Close
           </button>

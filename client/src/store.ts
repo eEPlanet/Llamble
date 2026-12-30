@@ -2,6 +2,7 @@ import { create } from "zustand";
 import type { BoardPrefs, Channel, Guild, GuildBoardPrefs, GuildPayload, Highlight, LlambleNews, Member, Message, NewsItem, Note, Role, User, VoiceState, Friend } from "./types";
 import { ALL_PERMS, P } from "./types";
 import type { Limits } from "./limits";
+import { featureOn, leaveGone, talkTabs, type Features } from "./features";
 
 export interface ServerConfig {
   voice_enabled: boolean;
@@ -19,15 +20,20 @@ export interface ServerConfig {
   bot?: { id: string; name: string; server_backend: boolean; worker_policy: string };
   /** Watch Party module: on, and which sources the instance allows */
   watch?: { on: boolean; library: boolean; device: boolean };
+  games?: { on: boolean };
+  /** what the whole instance has turned off (features.ts) */
+  features?: Features;
 }
 
-interface State {
+export interface State {
   me: User | null;
   ready: boolean;
   conn: "connecting" | "open" | "closed";
   config: ServerConfig;
   /** what an instance admin limits me to (null = a full member) */
   limits: Limits | null;
+  /** my kids, or my parents if this is a kid's account */
+  family: User[];
   guildOrder: string[];
   guilds: Record<string, Guild>;
   channels: Record<string, Channel>;
@@ -88,6 +94,7 @@ export const useStore = create<State>(() => ({
   conn: "connecting",
   config: { voice_enabled: false, max_upload_bytes: 500 * 1024 * 1024, guild_create: "admin" },
   limits: null,
+  family: [],
   guildOrder: [],
   guilds: {},
   channels: {},
@@ -167,7 +174,11 @@ export function openVoicemail() {
 export type MsgTab = "@me" | "@parties" | "@voicemail";
 export const isMessages = (g: string) => g === "@me" || g === "@parties" || g === "@voicemail";
 export function openMessages(tab?: MsgTab) {
-  const t = tab ?? ((localStorage.getItem("llamble.msgTab") as MsgTab) || "@me");
+  // (only the tabs this instance has: what's turned off isn't there)
+  const tabs = talkTabs();
+  let t = tab ?? ((localStorage.getItem("llamble.msgTab") as MsgTab) || "@me");
+  if (!tabs.includes(t)) t = tabs[0];
+  if (!t) return openHome();
   if (t === "@voicemail") return openVoicemail();
   localStorage.setItem("llamble.msgTab", t);
   selectChannel(t, null);
@@ -289,7 +300,7 @@ function limited(p: number, l: Limits | null): number {
 }
 
 export function guildPerms(guildId: string | null, s: State = get()): number {
-  return limited(rolePerms(guildId, s), s.limits);
+  return limited(rolePerms(guildId, s), s.limits) & ~(!featureOn("cameras", s) && !featureOn("screens", s) ? P.VIDEO : 0);
 }
 
 function rolePerms(guildId: string | null, s: State): number {
@@ -439,7 +450,8 @@ export function handleEvent(t: string, d: any) {
       const voiceStates: Record<string, VoiceState> = {};
       for (const v of d.voice_states) voiceStates[v.user_id] = v;
       if (!st.selectedGuild.startsWith("@") && !st.guilds[st.selectedGuild]) st.selectedGuild = "@home";
-      set({ ...st, me: d.user, ready: true, readStates, presences, games, activityHidden, blocked: d.blocked || [], myStatus, viewers, voiceStates, config: d.config, limits: d.limits ?? null, messages: {}, hasMore: {} });
+      const next: State = { ...st, me: d.user, ready: true, readStates, presences, games, activityHidden, blocked: d.blocked || [], myStatus, viewers, voiceStates, config: d.config, limits: d.limits ?? null, family: d.family || [], messages: {}, hasMore: {} };
+      set({ ...next, ...leaveGone(next) });
       break;
     }
     case "GUILD_CREATE": {
@@ -616,8 +628,17 @@ export function handleEvent(t: string, d: any) {
       set({ readStates: { ...s.readStates, [d.channel_id]: d.last_read_id }, mentions });
       break;
     }
-    case "CONFIG_UPDATE":
-      set({ config: { ...s.config, ...d } });
+    case "CONFIG_UPDATE": {
+      const config: ServerConfig = { ...s.config, ...d };
+      const was = JSON.stringify([s.config.features, s.config.games?.on, s.config.watch?.on]);
+      set({ config, ...leaveGone({ ...s, config }) });
+      // something was turned on or off for everyone: the lists of spaces, DMs and parties are
+      // different now, so ask for them again
+      if (d.features && was !== JSON.stringify([config.features, config.games?.on, config.watch?.on])) import("./gateway").then((g) => g.resyncSoon());
+      break;
+    }
+    case "FAMILY_UPDATE":
+      set({ family: d.family || [] });
       break;
     case "PRESENCE_UPDATE": {
       const games = { ...s.games };

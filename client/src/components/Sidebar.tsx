@@ -1,4 +1,5 @@
 import { useAllowed } from "../limits";
+import { canMessage, familyOnly, featureOn, talkTabs, useFeature } from "../features";
 import { isAppView } from "../apps";
 import { isDeviceAppView } from "../deviceapps";
 import { LobbySidebar, ServerLobbies } from "./Apps";
@@ -471,7 +472,7 @@ export function userMenu(e: React.MouseEvent, userId: string, guildId: string | 
   const items: any[] = [
     { label: "Profile", onClick: () => openModal({ kind: "profile", userId, guildId }) },
   ];
-  if (userId !== me.id) {
+  if (userId !== me.id && canMessage(userId, s)) {
     items.push({
       label: "Message",
       onClick: async () => {
@@ -601,6 +602,7 @@ function HomeSidebar() {
   const onPlay = usePlayLink((p) => !!p.token);
   const kid = useStore((s) => !!s.me?.is_kid);
   const gamesOn = useStore((s) => !!(s.config as any)?.games?.on) || (onPlay && !kid);
+  const appsOn = useFeature("apps");
   return (
     <>
       <div className="sidebar-header static">Home</div>
@@ -634,10 +636,12 @@ function HomeSidebar() {
           <span className="channel-emoji">📚</span>
           <span className="ellipsis">My Media</span>
         </div>
-        <div className={"channel" + (page === "apps" ? " active" : "")} onClick={() => openAppsPage()} title="Apps for you and the people you share with">
-          <span className="channel-emoji">🧩</span>
-          <span className="ellipsis">Apps</span>
-        </div>
+        {appsOn && (
+          <div className={"channel" + (page === "apps" ? " active" : "")} onClick={() => openAppsPage()} title="Apps for you and the people you share with">
+            <span className="channel-emoji">🧩</span>
+            <span className="ellipsis">Apps</span>
+          </div>
+        )}
         {gamesOn && (
           <div className={"channel" + (page === "games" ? " active" : "")} onClick={() => openGamesPage()} title="Games to play together">
             <span className="channel-emoji">🎲</span>
@@ -685,13 +689,16 @@ function MessagesSidebar({ tab }: { tab: MsgTab }) {
   const dms = useStore((s) => Object.values(s.channels).filter((c) => c.kind === "dm" && isUnread(c, s)).length);
   const parties = useStore((s) => Object.values(s.channels).filter((c) => c.kind === "party" && isUnread(c, s)).length);
   const vm = useVoicemailCount((s) => s.n);
-  const mayDm = useStore((s) => !s.limits || s.limits.dms !== "none");
+  const dmsOn = useFeature("dms");
+  const mayDm = useStore((s) => !s.limits || s.limits.dms !== "none") && dmsOn;
   const mayStart = useAllowed("make_parties");
-  const tabs: [MsgTab, string, number][] = [
+  const here = useStore((s) => talkTabs(s).join());
+  const all: [MsgTab, string, number][] = [
     ["@me", "Direct", dms],
     ["@parties", "Parties", parties],
     ["@voicemail", "Voicemail", vm],
   ];
+  const tabs = all.filter(([t]) => here.split(",").includes(t));
   return (
     <>
       <div className="sidebar-header static">
@@ -707,14 +714,16 @@ function MessagesSidebar({ tab }: { tab: MsgTab }) {
           </button>
         )}
       </div>
-      <div className="msg-tabs" role="tablist">
-        {tabs.map(([t, label, n]) => (
-          <button key={t} role="tab" aria-selected={tab === t} className={"msg-tab" + (tab === t ? " on" : "")} onClick={() => openMessages(t)}>
-            {label}
-            {n > 0 && <span className="badge inline">{n}</span>}
-          </button>
-        ))}
-      </div>
+      {tabs.length > 1 && (
+        <div className="msg-tabs" role="tablist">
+          {tabs.map(([t, label, n]) => (
+            <button key={t} role="tab" aria-selected={tab === t} className={"msg-tab" + (tab === t ? " on" : "")} onClick={() => openMessages(t)}>
+              {label}
+              {n > 0 && <span className="badge inline">{n}</span>}
+            </button>
+          ))}
+        </div>
+      )}
       {tab === "@me" ? <DmList /> : tab === "@parties" ? <PartiesSidebar bare /> : <VoicemailInbox />}
     </>
   );
@@ -724,8 +733,19 @@ function MessagesSidebar({ tab }: { tab: MsgTab }) {
 function DmList() {
   const channels = useStore((s) => s.channels);
   const me = useStore((s) => s.me);
-  const bot = useStore((s) => s.config.bot);
+  const dmsOn = useFeature("dms");
+  const bot = useStore((s) => (dmsOn ? s.config.bot : undefined));
   const selected = useStore((s) => currentChannelId(s));
+  // DMs turned off here, but not between kids and their parents: everyone in the family is
+  // listed, also before the first message
+  const family = useStore((s) => (familyOnly(s) ? s.family : null));
+  const openWith = async (id: string) => {
+    try {
+      selectChannel("@me", (await api("/api/users/@me/channels", { body: { recipient_id: id } })).id);
+    } catch (e: any) {
+      toast(e.message, "error");
+    }
+  };
   const dms = Object.values(channels)
     .filter((c) => c.kind === "dm")
     .sort((a, b) => (b.last_message_id || b.id).localeCompare(a.last_message_id || a.id));
@@ -751,15 +771,33 @@ function DmList() {
           const other = dm.recipients?.find((r) => r.id !== me?.id) || dm.recipients?.[0];
           return <DmRow key={dm.id} ch={dm} active={selected === dm.id} other={other} />;
         })}
-        {dms.length === 0 && <p className="muted small pad">No conversations yet. Press + to message someone.</p>}
+        {family
+          ?.filter((u) => !dms.some((d) => d.recipients?.some((r) => r.id === u.id)))
+          .map((u) => (
+            <div key={u.id} className="dm-row" onClick={() => openWith(u.id)}>
+              <Avatar user={u} size={32} status />
+              <span className="ellipsis">{u.display_name}</span>
+            </div>
+          ))}
+        {family ? (
+          <p className="muted small pad">{me?.is_kid ? "Only parents. Nobody else can message you here, and you can't message anyone else." : "Only your kids: DMs are turned off on this instance."}</p>
+        ) : (
+          dms.length === 0 && <p className="muted small pad">No conversations yet. Press + to message someone.</p>
+        )}
       </div>
     </>
   );
 }
 
+/** Can this DM or party be called? (Calls on for the whole instance; a family chat that stayed
+ *  while DMs are off is for messages only.) */
+export const useCallsIn = (channelId: string) => useStore((s) => featureOn("calls", s) && featureOn(s.channels[channelId]?.kind === "dm" ? "dms" : "parties", s));
+
 /** The call button on a Talk row: one tap calls (or returns to the call you're in with them). */
 export function RowCall({ channelId, name }: { channelId: string; name: string }) {
   const inThis = useVoice((v) => v.channelId === channelId);
+  const on = useCallsIn(channelId);
+  if (!on) return null;
   return (
     <button
       className={"row-call" + (inThis ? " live" : "")}
@@ -799,6 +837,8 @@ function VoicePanel() {
   const v = useVoice();
   const mayCamera = useAllowed("camera");
   const mayScreen = useAllowed("screen");
+  const cameras = useFeature("cameras");
+  const screens = useFeature("screens");
   const channel = useStore((s) => (v.channelId ? s.channels[v.channelId] : undefined));
   const guild = useStore((s) => (channel?.guild_id ? s.guilds[channel.guild_id] : undefined));
   const recipient = useStore((s) => (channel?.kind === "dm" ? channel.recipients?.find((r) => r.id !== s.me?.id) : undefined));
@@ -830,11 +870,14 @@ function VoicePanel() {
       </div>
       {v.error && <div className="voice-error small">{v.error}</div>}
       <ListeningLine channelId={v.channelId} />
-      {channel?.kind === "watch" || channel?.kind === "stage" ? null : (
+      {channel?.kind === "watch" || channel?.kind === "stage" || (!cameras && !screens) ? null : (
       <div className="voice-panel-btns">
+        {cameras && (
         <button className={"vbtn" + (v.camera ? " on" : "")} disabled={!v.canVideo || !mayCamera} onClick={toggleCamera} title={mayCamera ? "Camera" : "The camera is turned off for your account"}>
           <Icon name={v.camera ? "video" : "videoOff"} size={18} /> Video
         </button>
+        )}
+        {screens && (
         <button
           className={"vbtn" + (v.screen ? " on" : "")}
           disabled={!v.canVideo || !mayScreen || (!v.screen && !canShareScreen())}
@@ -843,6 +886,7 @@ function VoicePanel() {
         >
           <Icon name="screen" size={18} /> {v.screen ? "Stop" : "Screen"}
         </button>
+        )}
       </div>
       )}
     </div>

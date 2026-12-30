@@ -31,6 +31,9 @@ async fn guild_payload_inner(state: &Shared, guild_id: &str, viewer: Option<&str
     if let Some(u) = viewer {
         let mut keep = vec![];
         for c in channels {
+            if crate::features::kind_off(&c.kind).is_some() {
+                continue;
+            }
             if (c.access != "private" && !crate::restrict::is(u)) || perms::sees_space(&state.db, &c, u).await {
                 keep.push(c);
             }
@@ -107,7 +110,7 @@ pub async fn create_guild(State(state): State<Shared>, auth: AuthUser, Json(req)
     }
     // every space is checked before anything is made, so a refusal never leaves half a server
     let start = req.spaces.unwrap_or_else(|| {
-        [("text", "general"), ("voice", "General")].map(|(k, n)| StartSpace { kind: k.into(), name: n.into(), app_id: None, game: None }).into()
+        [("text", "general"), ("voice", "General")].into_iter().filter(|(k, _)| crate::features::kind_off(k).is_none()).map(|(k, n)| StartSpace { kind: k.into(), name: n.into(), app_id: None, game: None }).collect()
     });
     if start.len() > MAX_START_SPACES {
         return Err(AppError::bad("That's too many spaces to start with. Add the rest once the server is made."));
@@ -392,6 +395,9 @@ pub fn clean_channel_name(kind: &str, name: &str) -> String {
 /// keeps: (app_id, game).
 async fn check_space_kind(state: &Shared, kind: &str, app_id: Option<&str>, game: Option<&str>) -> ApiResult<(Option<String>, Option<String>)> {
     let app_id = app_id.unwrap_or_default();
+    if let Some(why) = crate::features::kind_off(kind) {
+        return Err(AppError::forbidden_msg(why));
+    }
     match kind {
         // a game space: an installed game (the same place every time for it)
         "game" => {
@@ -411,7 +417,6 @@ async fn check_space_kind(state: &Shared, kind: &str, app_id: Option<&str>, game
             crate::apps::seat_for_new_space(state, app_id, &m).await.map_err(AppError::forbidden_msg)?;
             Ok((Some(app_id.to_string()), None))
         }
-        "watch" if !state.s().watch_party => Err(AppError::forbidden_msg("Watch Party is turned off on this Llamble")),
         _ => Ok((None, None)),
     }
 }
@@ -422,6 +427,9 @@ pub async fn create_channel(State(state): State<Shared>, auth: AuthUser, Path(gi
         return Err(AppError::bad("kind must be text, voice, watch, forum, stage, app, game or category"));
     }
     let (app_id, game) = if req.kind == "space_type" {
+        if let Some(why) = crate::features::kind_off(&req.kind) {
+            return Err(AppError::forbidden_msg(why));
+        }
         // a space type from the store (spaces.rs): added to this server first
         let id = req.app_id.clone().unwrap_or_default();
         crate::spaces::check_new_space(&state, &gid, &id).await?;

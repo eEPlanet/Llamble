@@ -1,4 +1,5 @@
 import { openAppLink } from "../apps";
+import { featureOn } from "../features";
 // The Notifications desk (Home), its section on the Home board, and the invite card that
 // shows in chats.
 import { goToForumPost } from "../forumnav";
@@ -39,7 +40,8 @@ function describe(n: Notice): { text: string; who?: any; guild?: any; open?: () 
         text: `${nameOf(d.from)} ${d.reminder ? "reminded you about" : "invited you to"} ${d.guild?.name || "a server"}${d.party ? " (in your party)" : ""}`,
         who: d.from,
         guild: d.guild,
-        open: () => d.channel_id && openCardChat(d.channel_id, !!d.party),
+        // (DMs turned off here: the invite is only in this list, with its buttons)
+        open: d.channel_id ? () => openCardChat(d.channel_id, !!d.party) : undefined,
       };
     case "invite_accepted":
       return d.guild
@@ -60,7 +62,7 @@ function describe(n: Notice): { text: string; who?: any; guild?: any; open?: () 
     case "friend_accepted":
       return { text: `${nameOf(d.by)} accepted your friend request`, who: d.by, open: () => openFriend(d.by?.id || null) };
     case "party_added":
-      return { text: `${nameOf(d.by)} added you to the party ${d.party?.name || ""}`.trim(), who: d.by, open: () => d.party?.id && selectChannel("@parties", d.party.id) };
+      return { text: `${nameOf(d.by)} added you to the party ${d.party?.name || ""}`.trim(), who: d.by, open: featureOn("parties") ? () => d.party?.id && selectChannel("@parties", d.party.id) : undefined };
     case "party_removed":
       return { text: `${nameOf(d.by)} removed you from the party ${d.party?.name || ""}`.trim(), who: d.by };
     case "mention": {
@@ -68,7 +70,7 @@ function describe(n: Notice): { text: string; who?: any; guild?: any; open?: () 
       return {
         text: `${nameOf(d.from)} ${d.reply ? "replied to you" : "mentioned you"} in ${where}${d.preview ? `: “${d.preview}”` : ""}`,
         who: d.from,
-        open: () => openMessage(d.kind === "party" ? "@parties" : d.guild?.id, d.channel_id, d.message_id),
+        open: d.kind === "party" && !featureOn("parties") ? undefined : () => openMessage(d.kind === "party" ? "@parties" : d.guild?.id, d.channel_id, d.message_id),
       };
     }
     case "forum_reply":

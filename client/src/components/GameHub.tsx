@@ -2,6 +2,7 @@
 // same lobby the game shows inside itself), the game frame, Play a game from a call, the
 // invite picker, and the staff settings.
 import { useAllowed } from "../limits";
+import { useFeature } from "../features";
 import { DeviceAppTiles } from "./DeviceApps";
 import { usePlay } from "../play";
 import { checkPlay, goPlay, loadPlayGames, usePlayLink } from "../playlink";
@@ -904,6 +905,8 @@ function LobbySpace({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
   // a sheet belongs to the lobby it was opened in
   useEffect(() => () => useGames.setState({ lobbySheet: null }), [lobby.id]);
   const [tab, setTab] = useState<"lobby" | "people" | "chat" | "voice">("lobby");
+  // with lobby voice turned off, that tab still has who can get in, who's here and Keep it
+  const voiceOn = useFeature("lobby_voice");
   const me = lobby.members.find((m) => m.user === lobby.you);
   const host = lobby.host === lobby.you;
   const info = p.games.find((x) => x.id === lobby.game);
@@ -976,7 +979,7 @@ function LobbySpace({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
               ["lobby", "Lobby"],
               ["people", `People · ${lobby.members.filter((m) => !m.bot).length}`],
               ["chat", "Chat"],
-              ["voice", "Voice"],
+              ["voice", voiceOn ? "Voice" : "More"],
             ] as const
           ).filter(([k]) => k !== "chat" || !playOnly).map(([k, v]) => (
             <button key={k} role="tab" aria-selected={tab === k} className={"lobby-tab" + (tab === k ? " on" : "")} onClick={() => setTab(k)}>
@@ -1262,7 +1265,8 @@ function LobbyVoiceBar({ lobby, pickRoom }: { lobby: Lobby; pickRoom: () => void
   const gv = useGameVoice();
   const v = useVoice();
   const me = lobby.members.find((m) => m.user === lobby.you);
-  if (!me) return null;
+  const voiceOn = useFeature("lobby_voice");
+  if (!me || !voiceOn) return null;
   const wanted = gv.wanted === lobby.id;
   const on = wanted && !!gv.joined && gv.route?.lobby === lobby.id;
   const room = lobby.channels?.find((c) => c.id === me.channel)?.name ?? "Lobby";
@@ -1319,11 +1323,12 @@ export function LobbySide({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
   const setSheet = (x: LobbySheet) => useGames.setState({ lobbySheet: x });
   const k = lobby.origin?.kind ?? "games";
   const here = lobby.members.filter((m) => !m.bot);
+  const voiceOn = useFeature("lobby_voice");
   return (
     <div className="lobby-side">
       <LobbyAccessBox lobby={lobby} host={host} send={send} open={(x) => setSheet(x)} />
-      <LobbyVoiceChannels lobby={lobby} />
-      <GameVoice lobby={lobby} />
+      {voiceOn && <LobbyVoiceChannels lobby={lobby} />}
+      {voiceOn && <GameVoice lobby={lobby} />}
       <div className="lobby-group">
         <div className="lobby-group-head">Here now · {here.length}</div>
         {here.map((m) => (

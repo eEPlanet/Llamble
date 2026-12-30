@@ -47,7 +47,7 @@ async fn ready_payload(state: &Shared, auth: &AuthUser) -> anyhow::Result<Value>
         .bind(&auth.id)
         .fetch_all(&state.db)
         .await?;
-    if crate::restrict::is(&auth.id) {
+    if crate::restrict::is(&auth.id) || crate::features::kind_off("dm").is_some() || crate::features::kind_off("party").is_some() {
         // the DMs and parties they may use now; the others are kept, out of sight
         let mut keep = vec![];
         for c in dm_ids {
@@ -91,6 +91,8 @@ async fn ready_payload(state: &Shared, auth: &AuthUser) -> anyhow::Result<Value>
         "user": user,
         // a restricted member's limits, so their app leaves out what's off (null: a full member)
         "limits": crate::restrict::mine(&auth.id),
+        // their kids, or a kid's parents: who they can still message when DMs are turned off here
+        "family": crate::kids::family(state, &auth.id).await,
         "guilds": guilds,
         "dms": dms,
         "friends": crate::api::social::list_friends(axum::extract::State(state.clone()), auth.clone()).await.map(|j| j.0).unwrap_or(json!([])),
@@ -115,7 +117,9 @@ async fn ready_payload(state: &Shared, auth: &AuthUser) -> anyhow::Result<Value>
             "people_name": state.s().people_name,
             "member_invites": state.s().member_invites,
             "games": { "on": state.s().games_enabled },
-            "watch": { "on": state.s().watch_party, "library": state.s().watch_library && !demo, "device": state.s().watch_device_stream, "jellyfin": !demo && state.s().watch_library && !state.s().jellyfin_url.is_empty() && !state.s().jellyfin_libraries.is_empty() },
+            "watch": crate::settings::watch_json(&state.s(), demo),
+            // what the whole instance has turned off: the app leaves it out
+            "features": crate::features::json(),
             "media": {
                 "max_share": state.s().max_share,
                 "max_camera": state.s().max_camera,

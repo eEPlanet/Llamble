@@ -7,7 +7,7 @@ import { openMenu, openModal, toast, useUI } from "../ui";
 import { Composer, type ComposerHandle } from "./Composer";
 import { Avatar, BotTag, Icon, formatDay } from "./common";
 import { MessageItem } from "./MessageItem";
-import { userMenu } from "./Sidebar";
+import { useCallsIn, userMenu } from "./Sidebar";
 import { joinVoice, useVoice } from "../voice";
 import { hangUp, showCallScreen, startCall, urgentCall } from "../calls";
 import { ChatGameButton } from "./GameHub";
@@ -25,6 +25,7 @@ export function ChatView({ channel }: { channel: Channel }) {
   const [search, setSearch] = useState("");
   const [results, setResults] = useState<Message[] | null>(null);
   const inCall = useVoice((v) => v.channelId === channel.id);
+  const mayCall = useCallsIn(channel.id);
 
   const runSearch = async (q: string) => {
     if (q.trim().length < 2) return setResults(null);
@@ -74,7 +75,7 @@ export function ChatView({ channel }: { channel: Channel }) {
         {otherUser?.is_bot && <BotTag />}
         {channel.topic && <span className="chat-topic ellipsis">{channel.topic}</span>}
         <div className="grow" />
-        {channel.kind === "dm" && !otherUser?.is_bot && (
+        {channel.kind === "dm" && mayCall && !otherUser?.is_bot && (
           inCall ? null : (
             <button
               className="icon-btn"
@@ -89,7 +90,7 @@ export function ChatView({ channel }: { channel: Channel }) {
             </button>
           )
         )}
-        {party && !inCall && (
+        {party && mayCall && !inCall && (
           <button className="btn small green" title={inPartyVoice ? "Join the party's call" : "Call everyone in the party"} onClick={() => (inPartyVoice ? joinVoice(channel.id) : startCall(channel.id))}>
             <Icon name="phone" size={16} /> {inPartyVoice ? `Join call (${inPartyVoice} in)` : "Call"}
           </button>

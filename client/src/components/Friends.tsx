@@ -4,6 +4,7 @@
 // Parties: a small named group with its own chat and voice room, outside any server — like a
 // mini server with nothing to set up. Each has its own button in the left bar.
 import { useAllowed } from "../limits";
+import { canCall, canMessage, featureOn, useCanCall, useCanMessage, useFeature } from "../features";
 import { RowCall } from "./Sidebar";
 import { urgentCall } from "../calls";
 import { usePeopleName } from "../store";
@@ -176,6 +177,8 @@ export function InviteToLlamble() {
 
 /** A favorite: pinned at the top, with Call and Message one tap away. */
 function FavoriteRow({ f, active, status }: { f: Friend; active: boolean; status: string }) {
+  const mayMessage = useCanMessage(f.user.id);
+  const mayCall = useCanCall();
   return (
     <div className={"dm-row fav-row" + (active ? " active" : "")} onClick={() => openFriend(f.user.id)} onContextMenu={(e) => openMenu(e, friendMenu(f))}>
       <Avatar user={f.user} size={36} status />
@@ -184,9 +187,12 @@ function FavoriteRow({ f, active, status }: { f: Friend; active: boolean; status
         <div className="muted small ellipsis">{status === "offline" ? "Offline" : status === "dnd" ? "Do not disturb" : status === "idle" ? "Away" : "Online"}</div>
       </div>
       <span className="row gap-s" onClick={(e) => e.stopPropagation()}>
-        <button className="icon-btn fav-act" title={`Message ${f.user.display_name}`} aria-label={`Message ${f.user.display_name}`} onClick={() => message(f.user.id)}>
-          <Icon name="chat" size={17} />
-        </button>
+        {mayMessage && (
+          <button className="icon-btn fav-act" title={`Message ${f.user.display_name}`} aria-label={`Message ${f.user.display_name}`} onClick={() => message(f.user.id)}>
+            <Icon name="chat" size={17} />
+          </button>
+        )}
+        {mayCall && (
         <button
           className="icon-btn fav-act call"
           title={`Call ${f.user.display_name} (press and hold for an urgent call)`}
@@ -199,6 +205,7 @@ function FavoriteRow({ f, active, status }: { f: Friend; active: boolean; status
         >
           <Icon name="phone" size={17} />
         </button>
+        )}
       </span>
     </div>
   );
@@ -321,14 +328,15 @@ function friendMenuMain(f: Friend) {
       },
     ];
   return [
-    { label: "Message", onClick: () => message(f.user.id) },
-    { label: "Call", onClick: () => call(f.user.id) },
-    { label: "Urgent call", danger: true, onClick: () => urgentCall({ userId: f.user.id, name: f.user.display_name }) },
+    ...(canMessage(f.user.id) ? [{ label: "Message", onClick: () => message(f.user.id) }] : []),
+    ...(canCall()
+      ? [
+          { label: "Call", onClick: () => call(f.user.id) },
+          { label: "Urgent call", danger: true, onClick: () => urgentCall({ userId: f.user.id, name: f.user.display_name }) },
+        ]
+      : []),
     { label: f.favorite ? "Remove from Favorites" : "Add to Favorites", onClick: () => setFavorite(f, !f.favorite) },
-    {
-      label: "Start a party with them",
-      onClick: () => openModal({ kind: "party", with: [f.user.id] }),
-    },
+    ...(featureOn("parties") ? [{ label: "Start a party with them", onClick: () => openModal({ kind: "party", with: [f.user.id] }) }] : []),
     { separator: true, label: "" },
     {
       label: `Remove ${f.user.display_name}`,
@@ -363,6 +371,9 @@ async function call(userId: string) {
 /** A friend's page in the main window (or a hello when nobody's picked). */
 export function FriendProfile() {
   const id = useStore((s) => s.selectedFriend);
+  const mayMessage = useCanMessage(id || "");
+  const mayCall = useCanCall();
+  const partiesOn = useFeature("parties");
   const f = useStore((s) => (id ? s.friends[id] : undefined));
   const live = useStore((s) => (id ? s.users[id] : undefined));
   const status = useStore((s) =>
@@ -478,31 +489,30 @@ export function FriendProfile() {
             </div>
           )}
           <div className="friend-actions">
-            <button className="btn primary" onClick={() => message(user.id)}>
-              <Icon name="chat" size={16} /> Message
-            </button>
-            <button className="btn green" onClick={() => call(user.id)}>
-              <Icon name="phone" size={16} /> Call
-            </button>
+            {mayMessage && (
+              <button className="btn primary" onClick={() => message(user.id)}>
+                <Icon name="chat" size={16} /> Message
+              </button>
+            )}
+            {mayCall && (
+              <button className="btn green" onClick={() => call(user.id)}>
+                <Icon name="phone" size={16} /> Call
+              </button>
+            )}
             <button className={"btn" + (f.favorite ? " on" : "")} onClick={() => setFavorite(f, !f.favorite)} title={f.favorite ? "Unpin from Favorites" : "Pin to the top of the list"}>
               {f.favorite ? "★ Favorite" : "☆ Favorite"}
             </button>
-            <button
-              className="btn"
-              onClick={() => openModal({ kind: "party", with: [user.id] })}
-            >
-              <Icon name="party" size={16} /> Start a party
-            </button>
+            {partiesOn && (
+              <button className="btn" onClick={() => openModal({ kind: "party", with: [user.id] })}>
+                <Icon name="party" size={16} /> Start a party
+              </button>
+            )}
             <button
               className="btn"
               title="More"
               onClick={(e) =>
                 openMenu(e, [
-                  {
-                    label: "Urgent call",
-                    danger: true,
-                    onClick: () => urgentCall({ userId: user.id, name: user.display_name }),
-                  },
+                  ...(mayCall ? [{ label: "Urgent call", danger: true, onClick: () => urgentCall({ userId: user.id, name: user.display_name }) }] : []),
                   {
                     label: `Remove ${user.display_name}`,
                     danger: true,
@@ -661,12 +671,13 @@ function PartyRow({ ch, active }: { ch: Channel; active: boolean }) {
 /** Parties, with none open. */
 export function PartiesEmpty() {
   const mayStart = useAllowed("make_parties");
+  const calls = useFeature("calls");
   return (
     <div className="empty-main">
       <div className="empty-art">🎉</div>
       <h2>Parties</h2>
       <p className="muted">
-        A party is a small group with its own chat and voice room, outside any
+        A party is a small group with its own chat{calls ? " and voice room" : ""}, outside any
         server. Good for playing something or watching something together.
       </p>
       {mayStart && (
@@ -971,12 +982,7 @@ export function partyMenuItems(channel: Channel) {
       label: "New party with more people",
       onClick: () => openModal({ kind: "party", partyId: channel.id }),
     },
-    {
-      label: "Ring everyone",
-      onClick: () => {
-        startCall(channel.id);
-      },
-    },
+    ...(featureOn("calls") ? [{ label: "Ring everyone", onClick: () => void startCall(channel.id) }] : []),
   ];
   if (owner)
     items.push({

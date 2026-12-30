@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, formatBytes } from "../api";
 import { offLine, type Limits, type LimitSwitch } from "../limits";
+import { wholeOff } from "../features";
 import { useStore } from "../store";
 import type { User } from "../types";
 import { closeModal, copy, openModal, toast } from "../ui";
@@ -107,6 +108,7 @@ function AllSwitches({ l, change, servers, o, reload, done }: { l: Limits; chang
   );
   const pick = (p: Partial<Limits>) => change({ ...p, set: "custom" });
   const mine = servers.filter((s) => s.id in l.servers);
+  const off = useStore((s) => wholeOff(s).join(", "));
   const setPick = (on: boolean) => {
     setPicking(on);
     change({ servers: Object.fromEntries(Object.keys(l.servers).map((g) => [g, on ? (servers.find((s) => s.id === g)?.spaces.map((c) => c.id) ?? l.servers[g]) : null])) });
@@ -129,6 +131,7 @@ function AllSwitches({ l, change, servers, o, reload, done }: { l: Limits; chang
       <p className="muted small rs-sub">
         {l.set === "custom" ? "Custom." : <>Starting from <b>{from}</b>. Changing a switch makes it Custom.</>}
       </p>
+      {off && <p className="muted small">Turned off for everyone on this instance, whatever you pick here: {off}.</p>}
       <div className="rs-cols">
         <div>
           <section className="rs-group">

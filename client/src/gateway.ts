@@ -185,6 +185,12 @@ function restart(ms: number) {
   retryIn(ms);
 }
 
+/** What there is to see here changed for everyone (Settings → Features): load it all again.
+ *  At a random moment, so everyone's app doesn't ask at once. */
+export function resyncSoon() {
+  window.setTimeout(() => ws?.readyState === WebSocket.OPEN && restart(50), Math.random() * 1500);
+}
+
 /**
  * Coming back to the app (tab shown, window focused, phone app resumed): make sure the
  * connection is really alive, and if not, replace it now instead of waiting it out.

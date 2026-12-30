@@ -5,6 +5,7 @@ import { api } from "../api";
 import { Markdown } from "../markdown";
 import { ago, deleteNote, dismissNote, editNote, expiresText, markNoteRead, noteReads, postNote } from "../notes";
 import { can, memberName, openGuildView, selectChannel, useStore } from "../store";
+import { useCanMessage } from "../features";
 import { P, type Note, type NoteColor, type User } from "../types";
 import { openModal, toast } from "../ui";
 import { Avatar, Icon } from "./common";
@@ -25,6 +26,7 @@ export async function replyTo(user: User) {
 export function NoteCard({ note, onHome, pinned, serverName }: { note: Note; onHome?: boolean; pinned?: boolean; serverName?: string }) {
   const me = useStore((s) => s.me?.id);
   const mine = note.author.id === me;
+  const mayReply = useCanMessage(note.author.id);
   const canDelete = mine || can(note.guild_id, P.MANAGE_MESSAGES);
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(note.content);
@@ -108,7 +110,7 @@ export function NoteCard({ note, onHome, pinned, serverName }: { note: Note; onH
                   ✓ Dismiss
                 </button>
               ))}
-            {!mine && (
+            {!mine && mayReply && (
               <button className="btn small" onClick={() => replyTo(note.author)}>
                 Reply
               </button>

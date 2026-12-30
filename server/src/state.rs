@@ -336,6 +336,9 @@ pub async fn guild_member_ids(db: &SqlitePool, guild_id: &str) -> Vec<String> {
 }
 
 pub async fn channel_audience(db: &SqlitePool, ch: &Channel) -> Vec<String> {
+    if crate::features::off(db, ch).await.is_some() {
+        return vec![]; // turned off on this instance: nobody has it
+    }
     match &ch.guild_id {
         Some(g) if ch.access == "private" => {
             // a private space: only the people who may see it
@@ -375,8 +378,9 @@ impl AppState {
     pub async fn emit_space(&self, ch: &Channel, t: &str, d: &impl Serialize) {
         let Some(g) = &ch.guild_id else { return };
         let (mut yes, mut no) = (vec![], vec![]);
+        let off = crate::features::kind_off(&ch.kind).is_some();
         for u in guild_member_ids(&self.db, g).await {
-            if (ch.access != "private" && !crate::restrict::is(&u)) || crate::perms::sees_space(&self.db, ch, &u).await {
+            if !off && (ch.access != "private" && !crate::restrict::is(&u)) || crate::perms::sees_space(&self.db, ch, &u).await {
                 yes.push(u);
             } else {
                 no.push(u);
@@ -503,6 +507,10 @@ impl FromRequestParts<Shared> for AuthUser {
         }
         // a restricted member: only what an admin left on
         if let Some(why) = crate::restrict::gate(&u.id, &parts.method, parts.uri.path()) {
+            return Err(AppError::forbidden_msg(why));
+        }
+        // turned off for the whole instance
+        if let Some(why) = crate::features::gate(&parts.method, parts.uri.path(), u.is_admin) {
             return Err(AppError::forbidden_msg(why));
         }
         Ok(u)

@@ -93,8 +93,23 @@ pub async fn require_guild(pool: &SqlitePool, guild_id: &str, user_id: &str, nee
 
 /// Permissions in a channel (guild channel or DM). DMs grant normal chat perms to participants.
 pub async fn channel_perms(pool: &SqlitePool, ch: &Channel, user_id: &str) -> ApiResult<i64> {
+    let p = own_perms(pool, ch, user_id).await?;
+    Ok(crate::features::mask_channel(pool, ch, p).await)
+}
+
+/// The same, before what the whole instance has turned off (features.rs) is taken away.
+async fn own_perms(pool: &SqlitePool, ch: &Channel, user_id: &str) -> ApiResult<i64> {
     let p = space_perms(pool, ch, user_id).await?;
     Ok(crate::restrict::mask_channel(pool, ch, user_id, p).await)
+}
+
+/// The refusal when `need` isn't there: says so when it's the instance that turned it off.
+pub async fn refusal(pool: &SqlitePool, ch: &Channel, user_id: &str, need: i64, plain: AppError) -> AppError {
+    let had = own_perms(pool, ch, user_id).await.unwrap_or(0);
+    match crate::features::why(pool, ch, had, need).await {
+        Some(w) => AppError::forbidden_msg(w),
+        None => plain,
+    }
 }
 
 async fn space_perms(pool: &SqlitePool, ch: &Channel, user_id: &str) -> ApiResult<i64> {
@@ -126,13 +141,13 @@ async fn space_perms(pool: &SqlitePool, ch: &Channel, user_id: &str) -> ApiResul
 pub async fn require_channel(pool: &SqlitePool, ch: &Channel, user_id: &str, need: i64) -> ApiResult<i64> {
     let p = channel_perms(pool, ch, user_id).await?;
     if p & VIEW == 0 {
-        return Err(AppError::not_found());
+        return Err(refusal(pool, ch, user_id, need, AppError::not_found()).await);
     }
     if !open_to(ch, p) {
         return Err(AppError::forbidden_msg("This space is locked right now."));
     }
     if p & need != need {
-        return Err(AppError::forbidden());
+        return Err(refusal(pool, ch, user_id, need, AppError::forbidden()).await);
     }
     Ok(p)
 }

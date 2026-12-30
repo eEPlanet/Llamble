@@ -218,6 +218,8 @@ pub fn router(state: Shared) -> Router<Shared> {
         .route("/api/admin/demo", get(crate::demo::get).put(crate::demo::set))
         .route("/api/admin/demo/reset", post(crate::demo::reset))
         .route("/api/admin/users/{uid}", delete(admin_delete_user))
+        // what the whole instance offers (features.rs)
+        .route("/api/admin/features", get(crate::features::get).put(crate::features::put))
         // restricted members (restrict.rs)
         .route("/api/admin/restrict", get(crate::restrict::options))
         .route("/api/admin/restrict/sets", post(crate::restrict::save_set))

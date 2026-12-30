@@ -1,4 +1,5 @@
 import { useSpaceTypes } from "../spacetypes";
+import { useCanCall, useCanMessage, useFeature } from "../features";
 import { AddAppSpace, useSpaceApps } from "./Apps";
 import { bannerCss, useProfile } from "./Profile";
 import { useShallow } from "zustand/react/shallow";
@@ -164,7 +165,9 @@ function CreateGuild() {
   const me = useStore((s) => s.me);
   const [name, setName] = useState(`${me?.display_name}'s server`);
   const watchOn = useStore((s) => s.config.watch?.on ?? false);
-  const kinds = START_KINDS.filter((k) => k.kind !== "watch" || watchOn);
+  const voiceOn = useFeature("voice_rooms");
+  const showsOn = useFeature("shows");
+  const kinds = START_KINDS.filter((k) => (k.kind !== "watch" || watchOn) && (k.kind !== "voice" || voiceOn) && (k.kind !== "stage" || showsOn));
   const [on, setOn] = useState<string[]>(["text", "voice"]);
   const packages = useGames((s) => s.packages);
   const gamesOn = useGames((s) => s.enabled);
@@ -362,6 +365,8 @@ function CreateChannel({ guildId, parentId, kind: initialKind }: { guildId: stri
   const pickedGame = gameRef || (gamePkgs[0] ? `${gamePkgs[0].id}/${gamePkgs[0].games[0].id}` : "");
   const [acc, setAcc] = useState<SpaceAccess>({ access: "public", members: [], roles: [] });
   const watchOn = useStore((s) => s.config.watch?.on ?? false);
+  const voiceOn = useFeature("voice_rooms");
+  const showsOn = useFeature("shows");
   const [name, setName] = useState("");
   // it lands under its type (Chat, Voice & Video, Watch), or in the group it was added from
   const group = useStore((s) => (parentId ? s.channels[parentId] : undefined));
@@ -384,7 +389,7 @@ function CreateChannel({ guildId, parentId, kind: initialKind }: { guildId: stri
       {kind === "category" && <p className="muted small">A group holds any spaces you move into it (drag them, or right-click → Move to…). Spaces outside groups stay under their type.</p>}
       {kind !== "category" && (
         <div className="kind-pick">
-          {((watchOn ? ["text", "voice", "watch", "stage", "forum"] : ["text", "voice", "stage", "forum"]) as ("text" | "voice" | "watch" | "forum" | "stage")[]).map((k) => (
+          {(["text", "voice", "watch", "stage", "forum"] as const).filter((k) => (k !== "watch" || watchOn) && (k !== "voice" || voiceOn) && (k !== "stage" || showsOn)).map((k) => (
             <label key={k} className={"kind-opt" + (kind === k ? " on" : "")}>
               <input type="radio" checked={kind === k} onChange={() => pickKind(k)} />
               <span className="kind-emoji">{k === "watch" ? "🍿" : k === "voice" ? "🔊" : k === "forum" ? "🗂️" : k === "stage" ? "🎙️" : "💬"}</span>
@@ -677,7 +682,14 @@ function Confirm(m: Extract<ModalSpec, { kind: "confirm" }>) {
   return (
     <div className="modal">
       <h2>{m.title}</h2>
-      <p>{m.body}</p>
+      {m.body && <p>{m.body}</p>}
+      {m.points && (
+        <ul className="confirm-points">
+          {m.points.map((x) => (
+            <li key={x}>{x}</li>
+          ))}
+        </ul>
+      )}
       {error && <div className="form-error">{error}</div>}
       <div className="modal-foot">
         <button className="btn link" onClick={closeModal}>
@@ -700,6 +712,8 @@ function Profile({ userId, guildId }: { userId: string; guildId: string | null }
   const game = useStore((s) => s.games[userId]);
   const manageRoles = guildId ? can(guildId, P.MANAGE_ROLES) : false;
   const prof = useProfile(user && !user.is_bot ? userId : null);
+  const mayMessage = useCanMessage(userId);
+  const mayCall = useCanCall();
   if (!user) return null;
   const toggleRole = (rid: string, has: boolean) =>
     api(`/api/guilds/${guildId}/members/${userId}/roles/${rid}`, { method: has ? "DELETE" : "PUT" }).catch((e) => toast(e.message, "error"));
@@ -765,10 +779,12 @@ function Profile({ userId, guildId }: { userId: string; guildId: string | null }
         )}
         {userId !== me.id && (
           <div className="profile-actions">
+            {mayMessage && (
             <button className="btn primary wide" onClick={message}>
               <Icon name="chat" size={18} /> Message
             </button>
-            {!user.is_bot && (
+            )}
+            {!user.is_bot && mayCall && (
               <button className="btn green wide" onClick={call}>
                 <Icon name="phone" size={18} /> Call
               </button>

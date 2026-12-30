@@ -199,7 +199,7 @@ pub async fn preview(State(state): State<Shared>, auth: AuthUser, Path(gid): Pat
         .await?;
     let mut out = vec![];
     for c in chans {
-        if c.locked || c.access == "private" || !["text", "voice", "watch", "category"].contains(&c.kind.as_str()) {
+        if c.locked || c.access == "private" || crate::features::kind_off(&c.kind).is_some() || !["text", "voice", "watch", "category"].contains(&c.kind.as_str()) {
             continue;
         }
         let here = state.hub.voice.iter().filter(|v| v.channel_id == c.id).count();

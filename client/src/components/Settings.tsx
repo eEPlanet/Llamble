@@ -1,3 +1,5 @@
+import { talkTabs } from "../features";
+import { FeaturesPage } from "./Features";
 import { RestrictButtons, restrictedLine, useRestrictOptions } from "./Restricted";
 import { listenHome } from "../playlink";
 import { AppDevices, AppsAdmin, MyAppData } from "./Apps";
@@ -645,6 +647,7 @@ function BotSettings({ guildId }: { guildId: string }) {
 export function UserSettings({ tab: initial }: { tab?: string }) {
   const [tab, setTab] = useState(initial || "account");
   const me = useStore((s) => s.me)!;
+  const talk = useStore((s) => talkTabs(s).join());
   const ownsServer = useStore((s) => Object.values(s.guilds).some((g) => g.owner_id === s.me?.id));
   const gamesManager = useGames((s) => !!s.manager);
   return (
@@ -658,7 +661,7 @@ export function UserSettings({ tab: initial }: { tab?: string }) {
         { id: "voice", label: "Voice & Video" },
         { id: "ai", label: "Lend My GPU", hidden: !window.llambleNative },
         { id: "notifications", label: "Notifications" },
-        { id: "voicemail", label: "Voicemail" },
+        { id: "voicemail", label: "Voicemail", hidden: !talk.includes("@voicemail") },
         { id: "schedule", label: "Schedule & alarms" },
         { id: "overlay", label: "Overlay & replay" },
         { id: "games", label: "Games" },
@@ -666,7 +669,7 @@ export function UserSettings({ tab: initial }: { tab?: string }) {
         { id: "performance", label: "Performance", hidden: !window.llambleNative?.metrics },
         { id: "recordings", label: "Recordings" },
         { id: "sessions", label: "Devices" },
-        { id: "appdata", label: "My data in apps" },
+        { id: "appdata", label: "My data in apps" }, // (stays with apps turned off: it's still their data)
         { id: "blocked", label: "Blocked" },
         { id: "reports", label: "Reports", hidden: !me.is_admin && !ownsServer },
         { id: "family", label: "Family", hidden: !!me.is_kid },
@@ -675,6 +678,7 @@ export function UserSettings({ tab: initial }: { tab?: string }) {
         { id: "admin", label: "Accounts", hidden: !me.is_admin },
         { id: "demo", label: "Demo account", hidden: !me.is_admin },
         { id: "server", label: "Settings & Updates", hidden: me.instance_role !== "master" },
+        { id: "features", label: "Features", hidden: me.instance_role !== "master" },
         { id: "aimodel", label: "AI Model", hidden: me.instance_role !== "master" },
         { id: "gamesadmin", label: "Games on this Llamble", hidden: !me.is_admin && !gamesManager },
         { id: "appsadmin", label: "Apps on this Llamble", hidden: !me.is_admin && !gamesManager },
@@ -713,6 +717,7 @@ export function UserSettings({ tab: initial }: { tab?: string }) {
       {tab === "family" && <Family />}
       {tab === "remote" && <RemoteAccess />}
       {tab === "server" && <ServerConfig />}
+      {tab === "features" && <FeaturesPage />}
       {tab === "aimodel" && (
         <div>
           <h2>AI Model (on this server)</h2>

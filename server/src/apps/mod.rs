@@ -332,6 +332,9 @@ pub fn refuse(code: &str, msg: &str) -> Refusal {
 /// with `kids`, under their rating limit, and covered by a license when the app is paid. Checked
 /// on every call (frame and gateway).
 pub async fn access(state: &Shared, id: &str, m: &Value, uid: &str) -> Result<(), Refusal> {
+    if let Some(why) = crate::features::kind_off("app") {
+        return Err(refuse("forbidden", why));
+    }
     let row: Option<(bool, bool, String)> = sqlx::query_as("SELECT is_kid, is_bot, username FROM users WHERE id = ?").bind(uid).fetch_optional(&state.db).await.ok().flatten();
     let Some((kid, bot, username)) = row else { return Err(refuse("forbidden", "Unknown person")) };
     // (the phone apps' own sign-ins come through here too, so a paused account is out of them)

@@ -153,7 +153,7 @@ pub async fn may_join(state: &Shared, cid: &str, uid: &str, p: i64) -> ApiResult
 }
 
 /// Apply someone's voice pass now (after their role changed), and tell their app.
-async fn refresh_sources(state: &Shared, ch: &Channel, uid: &str) {
+pub async fn refresh_sources(state: &Shared, ch: &Channel, uid: &str) {
     let p = perms::channel_perms(&state.db, ch, uid).await.unwrap_or(0);
     let srcs = sources_for(state, &ch.id, uid, p).await;
     let in_room = state.hub.voice.get(uid).map(|v| v.channel_id == ch.id).unwrap_or(false);

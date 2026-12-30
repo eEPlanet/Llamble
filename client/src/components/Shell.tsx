@@ -1,4 +1,5 @@
 import { useAllowed } from "../limits";
+import { talkTabs, useFeature } from "../features";
 import { SpaceTypeView } from "./SpaceTypes";
 import { AppLobbyView, AppPlacePicker, AppRail, AppSpaceView, AppsPage, AppView } from "./Apps";
 import { appOf, isAppView, openStartupLink } from "../apps";
@@ -247,7 +248,8 @@ export function Shell() {
 }
 
 function EmptyMain({ home }: { home: boolean }) {
-  const bot = useStore((s) => s.config.bot);
+  const dms = useFeature("dms");
+  const bot = useStore((s) => (dms ? s.config.bot : undefined));
   return (
     <div className="empty-main">
       <div className="empty-art">💬</div>
@@ -340,6 +342,10 @@ function GuildBar() {
   useEffect(() => refreshVoicemailCount(), []);
   const inMessages = isMessages(selected);
   const peopleName = usePeopleName();
+  // nothing left in Talk (DMs, parties and calls turned off): no button
+  const talk = useStore((s) => talkTabs(s).length > 0);
+  const talkTitle = useStore((s) => (talkTabs(s).length === 3 ? "Talk: calls and chats with people, parties and voicemail" : "Talk"));
+  const appsOn = useFeature("apps");
   const msgCount = Math.max(unreadDms, unread["@me"]?.mentions || 0) + Math.max(unreadParties, unread["@parties"]?.mentions || 0) + vmCount;
 
   return (
@@ -357,18 +363,20 @@ function GuildBar() {
         </button>
       </div>
       <div className="guild-sep" />
+      {talk && (
       <div className="guild-wrap">
         <Lines k="@talk" here={inMessages} myVoice={!!voiceTalk} />
         <button
           className={"guild-btn dms" + (inMessages ? " active" : "") + (msgCount ? " has-unread" : "")}
           data-tut="talk"
           onClick={() => openMessages()}
-          title={msgCount ? `Talk · ${msgCount} new` : "Talk: calls and chats with people, parties and voicemail"}
+          title={msgCount ? `Talk · ${msgCount} new` : talkTitle}
         >
           <Icon name="talk" size={22} />
           {msgCount ? <span className="badge">{msgCount}</span> : null}
         </button>
       </div>
+      )}
       <div className="guild-wrap">
         <span className={"guild-pill" + (selected === "@friends" ? " active" : "")} />
         <button
@@ -384,7 +392,7 @@ function GuildBar() {
       <div className="guild-sep" />
       <PlayButton />
       <GameHubButtons />
-      <AppRail />
+      {appsOn && <AppRail />}
       {order.map((id) => {
         const g = guilds[id];
         if (!g) return null;

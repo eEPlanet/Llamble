@@ -2568,3 +2568,12 @@ button.first-opt, .first-opt-head { cursor: pointer; }
 .accounts .member-trow { flex-wrap: wrap; justify-content: flex-end; }
 .rs-note + .rs-group { margin-top: 10px; }
 .accounts .member-trow > .grow { min-width: min(300px, 70%); }
+
+/* Settings → Features: what the whole instance offers */
+.ft-page > .rs-cols { margin: 14px 0 12px; }
+.ft-page .rs-group { padding-bottom: 8px; }
+.ft-sub { margin-left: 12px; padding-left: 12px; border-left: 2px solid rgba(255, 255, 255, 0.1); }
+.ft-off .rs-row-text { opacity: 0.5; }
+.ft-foot { display: flex; justify-content: flex-end; }
+.confirm-points { margin: 8px 0 4px; padding-left: 20px; line-height: 1.45; }
+.confirm-points li { margin: 6px 0; }

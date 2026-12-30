@@ -127,6 +127,9 @@ pub struct ServerSettings {
     /// invite from staff (testers) get in.
     #[serde(default)]
     pub play_signups_open: bool,
+    /// what the whole instance has turned off (Settings, Features; see features.rs)
+    #[serde(default)]
+    pub features: crate::features::Features,
 }
 
 fn default_lobby_idle_minutes() -> u32 {
@@ -214,6 +217,7 @@ impl ServerSettings {
             hold_deleted: false,
             hold_days: default_hold_days(),
             play_signups_open: false,
+            features: Default::default(),
         }
     }
     pub fn max_upload_bytes(&self) -> u64 {
@@ -240,6 +244,7 @@ pub async fn load_into_cache(state: &Shared) {
             }
         }
     }
+    crate::features::learn(&s);
     *state.settings.write().unwrap() = s;
 }
 
@@ -249,7 +254,15 @@ pub async fn save(state: &Shared, s: &ServerSettings) -> ApiResult<()> {
         .execute(&state.db)
         .await?;
     *state.settings.write().unwrap() = s.clone();
+    let before = crate::features::learn(s);
+    crate::features::take_effect(state, before).await;
     Ok(())
+}
+
+/// Watch Parties, for the apps. A demo account sees none of the owner's movies.
+pub fn watch_json(s: &ServerSettings, demo: bool) -> Value {
+    let library = s.watch_library && !demo;
+    json!({ "on": s.watch_party, "library": library, "device": s.watch_device_stream, "jellyfin": library && !s.jellyfin_url.is_empty() && !s.jellyfin_libraries.is_empty() })
 }
 
 pub async fn get(state: &Shared) -> ServerSettings {
@@ -295,7 +308,8 @@ pub async fn put_settings(State(state): State<Shared>, auth: AuthUser, Json(req)
     let mut cur = serde_json::to_value(get(&state).await).unwrap();
     if let (Some(c), Some(r)) = (cur.as_object_mut(), req.as_object()) {
         for (k, v) in r {
-            if c.contains_key(k) {
+            // (features have their own page and request: an older page's copy never undoes them)
+            if c.contains_key(k) && k != "features" {
                 c.insert(k.clone(), v.clone());
             }
         }
@@ -387,7 +401,7 @@ pub async fn put_settings(State(state): State<Shared>, auth: AuthUser, Json(req)
             "people_name": s.people_name,
             "member_invites": s.member_invites,
             "games": { "on": s.games_enabled },
-            "watch": { "on": s.watch_party, "library": s.watch_library, "device": s.watch_device_stream, "jellyfin": s.watch_library && !s.jellyfin_url.is_empty() && !s.jellyfin_libraries.is_empty() },
+            "watch": watch_json(&s, false),
             "media": { "max_share": s.max_share, "max_camera": s.max_camera, "mic_default_kbps": s.mic_default_kbps, "mic_max_kbps": s.mic_max_kbps, "server_recording": s.allow_server_recording },
         }),
     );

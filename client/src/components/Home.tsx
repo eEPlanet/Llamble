@@ -1,3 +1,4 @@
+import { useFeature } from "../features";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { api } from "../api";
@@ -475,7 +476,9 @@ export function useBotCardShown(): boolean {
 }
 
 function ChatWithBot() {
-  const bot = useStore((s) => s.config.bot);
+  // (the AI's own chat is a DM)
+  const dms = useFeature("dms");
+  const bot = useStore((s) => (dms ? s.config.bot : undefined));
   const shown = useBotCardShown();
   if (!bot || !shown) return null;
   return (

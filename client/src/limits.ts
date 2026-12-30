@@ -1,6 +1,7 @@
 /** Restricted members: what an instance admin lets an account do (server: restrict.rs, which
  *  enforces every one of these). The app reads its own limits to leave out what's off. */
 import { useStore } from "./store";
+import { featureOn, type Features } from "./features";
 
 export interface Limits {
   set: string;
@@ -41,9 +42,12 @@ export interface Limits {
 /** The switches that are simply on or off. */
 export type LimitSwitch = { [K in keyof Limits]: Limits[K] extends boolean ? K : never }[keyof Limits];
 
-/** Is this open to me? Full members: always. */
+/** The switches the whole instance has too (features.ts): off there is off for everyone. */
+const WHOLE: Partial<Record<LimitSwitch, keyof Features>> = { camera: "cameras", screen: "screens", apps: "apps", make_parties: "parties" };
+
+/** Is this open to me? Full members: always, unless it's turned off for the whole instance. */
 export function useAllowed(k: LimitSwitch): boolean {
-  return useStore((s) => !s.limits || !!s.limits[k]);
+  return useStore((s) => (!s.limits || !!s.limits[k]) && (!WHOLE[k] || featureOn(WHOLE[k]!, s)));
 }
 
 const LINK =

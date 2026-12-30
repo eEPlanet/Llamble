@@ -305,6 +305,9 @@ pub fn joined_call(state: &Shared, user: &str, channel: &str) {
 /// "Join lobby voice" (POST /api/games/voice/join): they're in the lobby's own voice now, and
 /// out of the voice room they were in (unless it's the lobby's own call: that's its voice).
 pub async fn join(state: &Shared, user: &str, lobby: &str) -> Result<Value, (u16, String)> {
+    if !crate::features::now().f.lobby_voice {
+        return Err((403, crate::features::LOBBY_VOICE.into()));
+    }
     let origin = {
         let p = PLANS.get(lobby).ok_or((404, "No game voice in that lobby".to_string()))?;
         if !p.places.contains_key(user) {
@@ -330,6 +333,24 @@ pub fn leave(_state: &Shared, user: &str, lobby: Option<&str>) {
     let gone = IN_LOBBY_VOICE.remove_if(user, |_, l| lobby.map(|x| x == l).unwrap_or(true));
     if let Some((_, l)) = gone {
         let _ = TX.0.send(Cmd::Resync(l));
+    }
+}
+
+/// People in some lobby's own voice right now.
+pub fn people() -> usize {
+    IN_LOBBY_VOICE.len()
+}
+
+/// Lobby voice was turned off on this instance: everyone is out of it (they stay in their
+/// lobbies), and their apps are told.
+pub fn all_out(state: &Shared) {
+    let who: Vec<(String, String)> = IN_LOBBY_VOICE.iter().map(|e| (e.key().clone(), e.value().clone())).collect();
+    for (user, lobby) in who {
+        IN_LOBBY_VOICE.remove(&user);
+        let package = PLANS.get(&lobby).and_then(|p| p.view.as_ref().map(|v| v.package.clone()));
+        if let Some(package) = package {
+            super::lobby::send(state, &user, &package, json!({ "op": "lobby_voice", "lobby": lobby, "on": false }));
+        }
     }
 }
 
@@ -359,6 +380,13 @@ fn places(state: &Shared, v: &View) -> HashMap<String, Place> {
     for w in &v.members {
         // moved to the lobby's voice: treated like someone who isn't in the call
         let in_the_call = in_call(state, &w.user, &v.origin);
+        if !crate::features::now().f.lobby_voice {
+            // lobby voice is off on this instance: a call it started from stays as it is, and
+            // the lobby itself has only its text chat
+            let p = if in_the_call { Place::main(if w.player { w.team } else { None }, w.dead) } else { Place { label: "none".into(), grants: vec![], team: w.team, dead: w.dead, alone: false, hear: vec![], moved: false } };
+            out.insert(w.user.clone(), p);
+            continue;
+        }
         let call = in_the_call && !w.moved;
         let spec_lobby = v.dead_voice == "spectators_in_lobby" || v.spectators_hear == "lobby";
         let mut p = if let Some(c) = &w.channel {
@@ -692,6 +720,9 @@ async fn sweep(state: &Shared) {
 /// is one of their rooms by its label (none: the first, where they talk). A room they may only
 /// listen to gets a token that can't send anything.
 pub async fn token(state: &Shared, auth: &crate::state::AuthUser, lobby: &str, want: Option<&str>, headers: &axum::http::HeaderMap) -> Result<Value, (u16, String)> {
+    if !crate::features::now().f.lobby_voice {
+        return Err((403, crate::features::LOBBY_VOICE.into()));
+    }
     if !crate::voice_server::enabled(state) {
         return Err((400, "Voice isn't available on this server".into()));
     }
