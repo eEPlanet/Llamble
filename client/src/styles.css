@@ -557,7 +557,7 @@ h1.md-h { font-size: 24px; } h2.md-h { font-size: 20px; } h3.md-h { font-size: 1
 .settings-nav button.on { background: var(--bg-active); color: #fff; }
 .settings-nav button.danger { color: var(--red); }
 .settings-body { flex: 1; padding: 40px 60px 80px 40px; overflow-y: auto; max-width: 900px; position: relative; }
-.settings-close { position: fixed; right: 40px; top: 70px; width: 36px; height: 36px; border-radius: 50%; border: 2px solid var(--muted); color: var(--muted); display: flex; align-items: center; justify-content: center; }
+.settings-close { position: fixed; right: 40px; top: calc(70px + var(--callbar, 0px)); width: 36px; height: 36px; border-radius: 50%; border: 2px solid var(--muted); color: var(--muted); display: flex; align-items: center; justify-content: center; }
 .settings-close:hover { color: var(--text); border-color: var(--text); }
 .settings-body .btn { margin-top: 12px; }
 .settings-body .row .btn, .settings-body .member-trow .btn, .settings-body .copy-row .btn { margin-top: 0; }
@@ -1288,7 +1288,7 @@ body.pop-body > .pop { height: 100vh; }
   .settings { flex-direction: column; }
   .settings-nav { width: auto; max-height: 30vh; padding: 8px; flex-shrink: 0; }
   .settings-body { padding: 16px 14px 60px; max-width: none; }
-  .settings-close { right: 12px; top: calc(var(--titlebar) + 8px); }
+  .settings-close { right: 12px; top: calc(var(--titlebar) + var(--callbar, 0px) + 8px); }
   .modal { padding: 16px; max-width: 96vw; }
   /* the buttons' bar reaches the edges, no further (past them, the whole window slid sideways) */
   .modal-foot { margin: 24px -16px -16px; padding: 16px; }
