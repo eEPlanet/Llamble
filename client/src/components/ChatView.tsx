@@ -80,7 +80,7 @@ export function ChatView({ channel }: { channel: Channel }) {
         {channel.kind === "dm" && mayCall && !otherUser?.is_bot && (
           inCall ? null : (
             <button
-              className="icon-btn"
+              className="icon-btn head-call"
               title={`Call ${title} (press and hold for an urgent call)`}
               onClick={() => startCall(channel.id)}
               onContextMenu={(e) => {

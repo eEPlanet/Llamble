@@ -463,7 +463,7 @@ function Floating({ id, self, onTap, children }: { id: string; self: boolean; on
   const [pos, setPos] = useState<{ x: number; y: number }>(() => {
     const saved = floatPos.get(id);
     if (saved) return saved;
-    const p = self ? { x: window.innerWidth - W - 12, y: window.innerHeight - H - 250 } : { x: 12, y: 90 + (floatNext++ % 4) * (H + 10) };
+    const p = self ? { x: window.innerWidth - W - 12, y: 130 } : { x: 12, y: 90 + (floatNext++ % 4) * (H + 10) };
     floatPos.set(id, p);
     return p;
   });

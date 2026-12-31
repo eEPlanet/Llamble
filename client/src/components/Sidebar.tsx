@@ -975,10 +975,10 @@ function UserPanel() {
         </div>
       </div>
       <SilenceBell />
-      <button className={"icon-btn" + (v.muted ? " red" : "")} title={`${v.muted ? "Unmute" : "Mute"} (${hotkeyLabel("mute")})`} onClick={toggleMute}>
+      <button className={"icon-btn" + (v.muted ? " lit" : "")} title={`${v.muted ? "Unmute" : "Mute"} (${hotkeyLabel("mute")})`} onClick={toggleMute}>
         <Icon name={v.muted ? "micOff" : "mic"} size={18} />
       </button>
-      <button className={"icon-btn" + (v.deafened ? " red" : "")} title={`${v.deafened ? "You hear nobody and nobody hears you" : "Mic off and hear nobody"} (${hotkeyLabel("deafen")})`} onClick={toggleDeafen}>
+      <button className={"icon-btn" + (v.deafened ? " lit" : "")} title={`${v.deafened ? "You hear nobody and nobody hears you" : "Mic off and hear nobody"} (${hotkeyLabel("deafen")})`} onClick={toggleDeafen}>
         <Icon name={v.deafened ? "headsetOff" : "headset"} size={18} />
       </button>
       <FriendsButton />

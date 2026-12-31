@@ -13,6 +13,9 @@
   --muted: #93a1ba;
   --faint: #67748d;
   --brand: #3f84eb;
+  /* a switched call button: inverted */
+  --lit-bg: #fff;
+  --lit-fg: var(--bg-3);
   --brand-hover: #3574d6;
   --on-brand: #ffffff;
   --btn: #33415f;
@@ -223,7 +226,7 @@ h2 { font-size: 20px; }
 .mix-pop-title { font-weight: 600; margin-bottom: 8px; }
 .vbtn { flex: 1; display: flex; align-items: center; justify-content: center; gap: 6px; background: var(--bg-1); padding: 6px; border-radius: 6px; font-size: 13px; }
 .vbtn:hover:not(:disabled) { background: var(--bg-3); }
-.vbtn.on { background: var(--green); color: #fff; }
+.vbtn.on, .vbtn.on:hover:not(:disabled) { background: var(--lit-bg); color: var(--lit-fg); }
 .user-panel { height: 52px; background: #232428; display: flex; align-items: center; padding: 0 8px; gap: 2px; flex-shrink: 0; }
 .user-panel-me { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; padding: 4px; border-radius: 4px; cursor: pointer; }
 .user-panel-me:hover { background: var(--bg-hover); }
@@ -453,9 +456,13 @@ h1.md-h { font-size: 24px; } h2.md-h { font-size: 20px; } h3.md-h { font-size: 1
 .stage-strip .tile { height: 100%; flex-shrink: 0; }
 .call-controls { display: flex; justify-content: center; gap: 12px; padding: 16px; flex-shrink: 0; }
 .call-btn { width: 56px; height: 56px; border-radius: 50%; background: var(--bg-3); color: #fff; display: flex; align-items: center; justify-content: center; }
-.call-btn:hover:not(:disabled) { background: var(--btn); }
-.call-btn.on { background: #fff; color: #000; }
-.call-btn.off { background: #fff; color: var(--red); }
+/* hover must not swap the fill of a button that is already coloured: a dark hover under the "on"
+   button's black icon hides it */
+.call-btn:where(:not(.on, .off, .hang, .rec, .friends, .stream-game)):hover:not(:disabled) { background: var(--btn); }
+@media (hover: hover) { .call-btn:where(.on, .off, .rec, .friends):hover:not(:disabled) { filter: brightness(0.9); } }
+/* a call button that's switched (on, or muted) inverts, like a phone's: light fill, dark icon; mute
+   also swaps to the slashed icon. Never a red icon. */
+.call-btn.on, .call-btn.off { background: var(--lit-bg); color: var(--lit-fg); }
 .call-btn.hang { background: var(--red); }
 .call-btn.hang:hover { background: #a12828; }
 .screen-picker .tabs { display: flex; gap: 6px; margin-bottom: 12px; }
@@ -489,11 +496,13 @@ h1.md-h { font-size: 24px; } h2.md-h { font-size: 20px; } h3.md-h { font-size: 1
 @keyframes call-pulse { 0% { box-shadow: 0 0 0 0 rgba(67, 181, 129, 0.55); } 100% { box-shadow: 0 0 0 28px rgba(67, 181, 129, 0); } }
 .call-name { font-size: 26px; font-weight: 700; margin-top: 12px; }
 .call-actions { display: flex; gap: 56px; margin-top: 36px; }
-.call-btn { display: flex; flex-direction: column; align-items: center; gap: 8px; background: none; border: 0; color: var(--text); cursor: pointer; font-size: 14px; }
-.call-btn svg { width: 64px; height: 64px; padding: 18px; border-radius: 50%; box-sizing: border-box; color: #fff; }
-.call-btn.accept svg { background: var(--green); }
-.call-btn.decline svg { background: var(--red); }
-.call-btn:hover svg { filter: brightness(1.12); }
+/* the incoming call's Decline and Accept only: unscoped, these reach the round .call-btn controls and
+   paint their icons white on the white "on" and "off" buttons */
+.call-actions .call-btn { display: flex; flex-direction: column; align-items: center; gap: 8px; background: none; border: 0; color: var(--text); cursor: pointer; font-size: 14px; }
+.call-actions .call-btn svg { width: 64px; height: 64px; padding: 18px; border-radius: 50%; box-sizing: border-box; color: #fff; overflow: visible; }
+.call-actions .call-btn.accept svg { background: var(--green); }
+.call-actions .call-btn.decline svg { background: var(--red); }
+.call-actions .call-btn:hover svg { filter: brightness(1.12); }
 .calling-bar { position: fixed; top: 44px; left: 50%; transform: translateX(-50%); background: var(--bg-float); border-radius: 999px; padding: 8px 10px 8px 12px; display: flex; gap: 12px; align-items: center; z-index: 900; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5); }
 .empty-main { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: var(--muted); }
 .empty-art { font-size: 64px; }
@@ -1409,10 +1418,10 @@ body.pop-body > .pop { height: 100vh; }
 .dial-status { font-variant-numeric: tabular-nums; min-height: 20px; }
 .dial-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px 10px; width: 100%; margin-top: 36px; }
 .dial-btn { display: flex; flex-direction: column; align-items: center; gap: 8px; background: none; border: 0; color: var(--text); cursor: pointer; font-size: 13px; min-width: 0; width: 100%; }
-.dial-btn svg { width: 64px; height: 64px; padding: 19px; box-sizing: border-box; border-radius: 50%; background: var(--bg-3); color: var(--text-strong); transition: background 0.12s; }
+.dial-btn svg { width: 64px; height: 64px; padding: 19px; box-sizing: border-box; border-radius: 50%; background: var(--bg-3); color: var(--text-strong); transition: background 0.12s; overflow: visible; /* the round edge was slicing the icon's corners off */ }
 @media (hover: hover) { .dial-btn:hover:not(:disabled):not(.on) svg { background: var(--btn); } }
 /* on (Speaker, Mute…): the whole circle lights up in the accent color */
-.dial-btn.on svg { background: var(--brand); color: var(--on-brand); }
+.dial-btn.on svg { background: var(--lit-bg); color: var(--lit-fg); }
 .dial-btn:disabled { opacity: 0.4; cursor: default; }
 .dial-btn span { max-width: 100%; }
 .dial-route { position: relative; min-width: 0; }
@@ -1440,7 +1449,9 @@ body.pop-body > .pop { height: 100vh; }
 .call-screen.dial.video .call-name { font-size: 16px; margin-top: 30px; }
 .call-screen.dial.video .dial-grid { margin-top: 10px; max-width: 460px; margin-left: auto; margin-right: auto; }
 .call-screen.dial.video .dial-btn svg { width: 52px; height: 52px; padding: 14px; background: rgba(255, 255, 255, 0.14); color: #fff; }
-.call-screen.dial.video .dial-btn.on svg { background: var(--brand); color: var(--on-brand); }
+/* the icon takes the colour this screen's buttons rest at: charcoal over video */
+.call-screen.dial.video .dial-btn.on svg { background: var(--lit-bg); color: #2a2d33; }
+.call-screen.dial.video:not(.bare) .dial-main .tile-name { display: none; } /* it showed through under the buttons */
 .call-screen.dial.video .dial-btn { color: #fff; }
 .call-screen.dial.video .dial-hang { margin-top: 12px; width: 60px; height: 60px; }
 .call-screen.dial.video .dial-min { z-index: 3; color: #fff; }
@@ -1525,11 +1536,9 @@ body.pop-body > .pop { height: 100vh; }
 .msg-tab:hover { background: var(--bg-3); color: var(--text); }
 .msg-tab.on { background: var(--brand); color: var(--on-brand); }
 .msg-tab.on .badge { background: var(--on-brand); color: var(--brand); }
-.row-call { flex: none; margin-left: auto; width: 32px; height: 32px; border: 0; border-radius: 50%; background: none; color: var(--muted); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; opacity: 0; }
-.dm-row:hover .row-call, .dm-row.active .row-call, .row-call.live { opacity: 1; }
-.row-call:hover { background: var(--green); color: #07210f; }
-.row-call.live { background: var(--green); color: #07210f; }
-@media (hover: none) { .row-call { opacity: 1; } }
+.row-call { flex: none; margin-left: auto; width: 34px; height: 34px; border: 0; border-radius: 50%; background: var(--bg-3); color: var(--text-strong); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+.row-call:hover { background: var(--btn); }
+.row-call.live, .row-call.live:hover { background: var(--lit-bg); color: var(--lit-fg); }
 .party-person.pick { width: 100%; border: 0; background: none; color: inherit; text-align: left; cursor: pointer; font: inherit; }
 .party-person.pick:hover { background: var(--bg-3); }
 .fav-row { padding-top: 6px; padding-bottom: 6px; }
@@ -1754,7 +1763,7 @@ body.pop-body > .pop { height: 100vh; }
 
 /* who you hear, and per-person volume */
 .icon-btn.green { color: var(--green) !important; }
-.call-btn.friends, .call-controls .call-btn.friends:hover:not(:disabled) { background: var(--green); color: #fff; }
+.call-btn.friends, .call-controls .call-btn.friends:hover:not(:disabled) { background: var(--lit-bg); color: var(--lit-fg); }
 .vu-mark { display: inline-flex; }
 /* app lobbies in the left bar: a quiet one (nobody on it) is just its name, dimmed */
 .applobby-row.quiet { opacity: .55; }
@@ -1780,10 +1789,8 @@ body.pop-body > .pop { height: 100vh; }
 @media (hover: none) {
   .icon-btn:hover:not(:disabled) { background: none; color: var(--muted); }
   .icon-btn.red:hover, .icon-btn.green:hover { background: none; }
-  .call-controls .call-btn:hover:not(:disabled) { background: var(--bg-3); }
-  .call-controls .call-btn.off:hover:not(:disabled), .call-controls .call-btn.on:hover:not(:disabled) { background: #fff; }
-  .call-controls .call-btn.friends:hover:not(:disabled) { background: var(--green); }
-  .call-controls .call-btn.hang:hover:not(:disabled) { background: var(--red); }
+  /* a tap leaves hover behind on phones: only the plain buttons go back to their resting fill */
+  .call-controls .call-btn:where(:not(.on, .off, .hang, .rec, .friends, .stream-game)):hover:not(:disabled) { background: var(--bg-3); }
 }
 
 /* Watch: full screen (the player fills the screen; controls and chat on a bar that fades away) */
@@ -1959,8 +1966,7 @@ body.pop-body > .pop { height: 100vh; }
 .stage-layouts { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .stage-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 0 2px; }
 .stage-controls .icon-btn.round { width: 40px; height: 40px; border-radius: 50%; background: var(--btn); display: inline-flex; align-items: center; justify-content: center; }
-.stage-controls .icon-btn.round.on { background: var(--green); color: #0b1a10; }
-.stage-controls .icon-btn.round.off { background: var(--red); color: #fff; }
+.stage-controls .icon-btn.round.on, .stage-controls .icon-btn.round.off { background: var(--lit-bg); color: var(--lit-fg); }
 @media (max-width: 700px) {
   .stage-golive { margin-left: 0; width: 100%; }
   .stage-golive input { flex: 1; width: auto; }
@@ -2681,12 +2687,13 @@ button.first-opt, .first-opt-head { cursor: pointer; }
 }
 
 /* Walkie: hold to talk (Walkie.tsx) */
-.row-walkie { flex: none; margin-left: auto; width: 34px; height: 32px; border: 0; border-radius: 8px; background: var(--brand); color: var(--on-brand); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.row-walkie { flex: none; margin-left: auto; width: 34px; height: 34px; border: 0; border-radius: 50%; background: var(--bg-3); color: var(--text-strong); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .row-walkie + .row-call { margin-left: 0; }
-.row-walkie:hover { filter: brightness(1.08); }
-.row-walkie.on, .icon-btn.wk-head.on { background: var(--green); color: #07210f; }
-.icon-btn.wk-head { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; background: var(--brand); color: var(--on-brand); border-radius: 8px; }
-@media (pointer: coarse) { .row-walkie { width: 42px; height: 40px; } }
+.row-walkie:hover { background: var(--btn); }
+.chat-header .icon-btn.wk-head, .chat-header .icon-btn.head-call { width: 34px; height: 34px; border-radius: 50%; background: var(--bg-3); color: var(--text-strong); }
+.row-walkie.on, .chat-header .icon-btn.wk-head.on { background: var(--lit-bg); color: var(--lit-fg); }
+.icon-btn.wk-head { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+@media (pointer: coarse) { .row-walkie, .row-call { width: 40px; height: 40px; } }
 .wk-screen .call-card { gap: 8px; padding: 20px; max-width: 420px; }
 .wk-close { position: absolute; top: calc(14px + env(safe-area-inset-top)); right: 14px; }
 .wk-party { width: 96px; height: 96px; font-size: 32px; }
@@ -2854,3 +2861,8 @@ button.first-opt, .first-opt-head { cursor: pointer; }
 .settings-nav button .wn-dot { float: right; margin-top: 6px; }
 .hb-news-tag-new { background: #d9e6ff; color: #1d3f78; }
 .hb-news-show { padding: 9px 14px; border-radius: 999px; background: #2c5a17; color: #fff; font: 700 13px/1 system-ui, sans-serif; }
+
+/* the mic, silent and Just friends buttons by your name invert too */
+.user-panel .icon-btn.lit, .user-panel .icon-btn.green { background: var(--lit-bg); color: var(--lit-fg) !important; border-radius: 50%; }
+/* nobody's picture in the big tile: keep their avatar above the buttons on a short window */
+.call-screen.dial.video:not(.bare) .dial-main .tile:not(:has(video)) { padding-bottom: 40vh; box-sizing: border-box; }
