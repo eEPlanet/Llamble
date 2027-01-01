@@ -56,7 +56,7 @@ with sync_playwright() as p:
     at("Movie Night"); pg.click(".practice-poster:has-text('The Lost Kite')"); pg.wait_for_timeout(800)
     pg.screenshot(path=f"{OUT}/tut-watch-playing.png"); pg.click(".practice-leave")
     at("Talk"); pg.click("[data-tut=talk]")
-    at("Direct messages"); pg.click(".dm-row:has-text('Maya')")
+    at("Direct messages"); pg.click(".dm-row:has-text('Maya') .row-msg")
     pg.fill(".composer textarea", "Hi Maya!"); pg.keyboard.press("Enter")
     at("Friends"); pg.click("[data-tut=friends]"); pg.wait_for_timeout(400)
     pg.click("[data-uid] button[title='Accept']")

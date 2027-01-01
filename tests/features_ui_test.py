@@ -87,8 +87,8 @@ with sync_playwright() as p:
     ph = page(b, RILEY, viewport={"width": 390, "height": 844}, device_scale_factor=2, has_touch=True, is_mobile=True)
 
     # everything on: it's all there, and only the Master Admin has the page
-    there(sa, TALK); sa.click(TALK); tabs(sa, "Direct", "Parties", "Voicemail")
-    sa.click(".dm-row:has-text('Riley')"); there(sa, ".chat-header [title^='Call Riley']"); there(sa, "text=See you at eight")
+    there(sa, TALK); sa.click(TALK); tabs(sa, "Quick dial", "Inbox")
+    sa.click(".dm-row:has-text('Riley') .row-msg"); there(sa, ".chat-header [title^='Call Riley']"); there(sa, "text=See you at eight")
     sa.click("[title='User Settings']"); sa.wait_for_selector("text=My Account"); assert sa.get_by_text("Features", exact=True).count() == 0; sa.keyboard.press("Escape")
 
     # one off: the check says what happens; Cancel changes nothing
@@ -114,10 +114,10 @@ with sync_playwright() as p:
     mom.keyboard.press("Escape"); mom.click("[title='Create a server']"); expect(mom.locator(".start-tile b", has_text="Chat")).to_have_count(1); gone(mom, ".start-tile:has-text('Voice & Video')"); there(mom, ".start-tile:has-text('Show')"); mom.keyboard.press("Escape")
 
     # Max, a kid, keeps Talk, with only their parent, before a first message too. No call button.
-    there(kid, TALK); kid.click(TALK); gone(kid, ".msg-tab"); expect(kid.locator(".dm-row")).to_have_count(1); there(kid, "text=Only parents.")
-    kid.click(".dm-row:has-text('Mom')"); kid.wait_for_selector(".composer textarea"); kid.fill(".composer textarea", "Can I play one more?"); kid.keyboard.press("Enter")
+    there(kid, TALK); kid.click(TALK); tabs(kid, "Quick dial", "Inbox"); expect(kid.locator(".dm-row")).to_have_count(1); there(kid, "text=Only parents.")
+    kid.click(".dm-row:has-text('Mom') .row-msg"); kid.wait_for_selector(".composer textarea"); kid.fill(".composer textarea", "Can I play one more?"); kid.keyboard.press("Enter")
     gone(kid, ".row-call"); gone(kid, ".chat-header [title^='Call']"); there(kid, ".chat >> text=Can I play one more?"); kid.wait_for_timeout(300); shot(kid, "6-a-kid")
-    there(mom, TALK); mom.click(TALK); mom.click(".dm-row:has-text('Max')"); there(mom, "text=Can I play one more?")
+    there(mom, TALK); mom.click(TALK); mom.click(".dm-row:has-text('Max') .row-msg"); there(mom, "text=Can I play one more?")
 
     # a lobby: voice of its own, then none, always its chat
     sa.click(".play-rail"); sa.wait_for_selector(".game-hub-btn, .tile-art"); assert post(SAM, "/api/games/call", {"package": PK, "msg": {"op": "host", "game": "race"}})["ok"]
@@ -133,11 +133,11 @@ with sync_playwright() as p:
 
     # back on: everything is where it was
     for k in ("dms", "parties", "voice_rooms", "lobby_voice"): sw(mom, k).click()
-    save(mom); there(sa, TALK); there(sa, ".lobby-voices"); sa.click(TALK); sa.click(".msg-tab:has-text('Direct')"); sa.click(".dm-row:has-text('Riley')"); there(sa, "text=See you at eight"); there(sa, ".row-call")
-    sa.click(".msg-tab:has-text('Parties')"); sa.click(".dm-row:has-text('Weekend Crew')"); there(sa, "text=Pizza first")
-    # calls alone: chats stay, their call buttons and Voicemail go
+    save(mom); there(sa, TALK); there(sa, ".lobby-voices"); sa.click(TALK); sa.click(".msg-tab:has-text('Quick dial')"); sa.click(".dm-row:has-text('Riley') .row-msg"); there(sa, "text=See you at eight"); there(sa, ".row-call")
+    sa.select_option(".qd-filter", "party"); sa.click(".dm-row:has-text('Weekend Crew') .row-msg"); there(sa, "text=Pizza first")
+    # calls alone: chats stay, their call buttons and voicemail go
     sw(mom, "calls").click(); sw(mom, "walkie").click(); sw(mom, "games").click(); sw(mom, "apps").click(); save(mom, "Turn off 4 features?"); mom.locator(".modal").last.locator("button.red").click()
-    gone(sa, ".row-call"); gone(sa, ".chat-header button:has-text('Call')"); tabs(sa, "Direct", "Parties"); gone(sa, ".play-rail"); gone(sa, ".game-hub-btn")
+    gone(sa, ".row-call"); gone(sa, ".chat-header button:has-text('Call')"); tabs(sa, "Quick dial", "Inbox"); gone(sa, ".play-rail"); gone(sa, ".game-hub-btn")
     there(sa, "text=Pizza first"); sa.click(".guild-logo"); gone(sa, ".channel:has-text('Apps')")
     assert not mom.errors + sa.errors + kid.errors + ph.errors + mp.errors, (mom.errors, sa.errors, kid.errors, ph.errors, mp.errors)
 print("features_ui ok")

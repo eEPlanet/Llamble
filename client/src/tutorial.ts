@@ -15,6 +15,7 @@ import { guildPerms, handleEvent, isMessages, onEvent, currentChannelId, useStor
 import type { Channel, FileObj, Friend, Member, Message, Note, Role, User } from "./types";
 import { P, ALL_PERMS } from "./types";
 import { useUI } from "./ui";
+import { useTalkLists } from "./talk";
 import { isPhone } from "./phone";
 import { leaveVoice, useVoice, voiceHooks } from "./voice";
 
@@ -539,6 +540,10 @@ function hookApi(path: string, opts: { method?: string; body?: unknown }): Promi
   if (p === "/api/friends" && method === "GET") return json(Object.values(w.friends));
   if (p === "/api/home") return json({ notes: w.notes, highlights: [], news: [] });
   if ((m = p.match(/^\/api\/guilds\/([^/]+)\/notes$/)) && m[1] === w.guildId && method === "GET") return json(w.notes);
+  // Talk: everyone you have a practice DM with is on quick dial
+  if (p === "/api/talk" && method === "GET") return json({ dial: Object.values(w.channels).flatMap((c) => (c.kind === "dm" ? (c.recipients ?? []).filter((r) => r.id !== w.me.id && !r.is_bot).map((r) => ({ id: r.id, on: true, pinned: null, uses: 0 })) : [])) });
+  if (p === "/api/talk/inbox") return json({ inbox: [] });
+  if (p.match(/^\/api\/talk\/dial\/[^/]+\/used$/)) return json({});
   if (p === "/api/notifications" || p === "/api/voicemail" || p === "/api/parties") return method === "GET" ? json([]) : practiceNo();
   if (p === "/api/discover" && method === "GET") {
     return json({
@@ -801,11 +806,11 @@ function steps(ctx: TourCtx, w: World): Step[] {
   );
   // (what's left of Talk when some of it is turned off here)
   const has = talkTabs();
-  const holds = [has.includes("@me") && "direct messages", has.includes("@parties") && "parties", has.includes("@voicemail") && "voicemail"].filter(Boolean).join(", ").replace(/, ([^,]*)$/, " and $1");
+  const holds = [has.includes("@me") && "direct messages", has.includes("@parties") && "parties", has.includes("@voicemail") && "your Inbox"].filter(Boolean).join(", ").replace(/, ([^,]*)$/, " and $1");
   if (has.length) add({
     id: "talk",
     title: "Talk",
-    text: `Talk holds your ${holds}. ${tap} it.`,
+    text: `Talk holds ${holds.startsWith("your Inbox") ? "" : "your "}${holds}. ${tap} it.`,
     target: '[data-tut="talk"]',
     nav: true,
     done: () => isMessages(s().selectedGuild),
@@ -813,10 +818,10 @@ function steps(ctx: TourCtx, w: World): Step[] {
   if (featureOn("dms")) add({
     id: "dm",
     title: "Direct messages",
-    text: "Open your chat with Maya and send her something.",
+    text: "Open your chat with Maya with the message button on her row, and send her something.",
     // her row in the list, then (once her chat is open) the message box. On a phone the list
     // is hidden once the chat opens, so pointing at her row left the card over the message box.
-    target: () => (currentChannelId() === w.mayaDm ? document.querySelector(".composer") : document.querySelector(`[data-cid="${w.mayaDm}"]`)),
+    target: () => (currentChannelId() === w.mayaDm ? document.querySelector(".composer") : document.querySelector(`[data-cid="${w.mayaDm}"] .row-msg`) || document.querySelector(`[data-cid="${w.mayaDm}"]`)),
     nav: !(currentChannelId() === w.mayaDm),
     done: () => mine(w.mayaDm),
   });
@@ -969,6 +974,7 @@ export async function startTutorial(first = false) {
   voiceHooks.join = joinPractice;
   voiceHooks.leave = () => usePractice.getState().joined && leavePractice();
   handleEvent("READY", readyPayload(ctx, W));
+  useTalkLists.setState({ dial: null, inbox: null });
   useStore.setState({ selectedGuild: "@home", homePage: "board", messages: {}, hasMore: {} });
   useTour.setState({ active: true, index: -1, steps: steps(ctx, W), ctx, first });
 }
@@ -982,6 +988,7 @@ export async function endTutorial() {
   voiceHooks.join = undefined;
   voiceHooks.leave = undefined;
   W = null;
+  useTalkLists.setState({ dial: null, inbox: null });
   for (const u of uploads.values()) URL.revokeObjectURL(u.url);
   uploads.clear();
   useTour.setState({ active: false, index: -1, steps: [], ctx: null, first: false });

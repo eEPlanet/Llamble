@@ -302,7 +302,7 @@ async fn recordings(state: &Shared) -> Value {
 /// Delete the voicemail of an instance whose Calls have been off for VOICEMAIL_DAYS.
 pub async fn clean_up_voicemail(state: &Shared) -> usize {
     let s = state.s();
-    if s.features.calls || s.calls_off_at == 0 || crate::error::now_ms() - s.calls_off_at < VOICEMAIL_DAYS * 86_400_000 {
+    if s.features.calls || s.calls_off_at == 0 || crate::error::now_ms() - s.calls_off_at < std::env::var("LLAMBLE_VOICEMAIL_KEEP_S").ok().and_then(|v| v.parse::<i64>().ok()).map(|v| v * 1000).unwrap_or(VOICEMAIL_DAYS * 86_400_000) {
         return 0;
     }
     let ids: Vec<String> = sqlx::query_scalar("SELECT message_id FROM voice_notes WHERE voicemail = 1 LIMIT 5000").fetch_all(&state.db).await.unwrap_or_default();

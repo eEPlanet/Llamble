@@ -38,9 +38,13 @@ function useEntries(): Entry[] {
   const dmsOn = useFeature("dms");
   const partiesOn = useFeature("parties");
   const family = useStore((s) => (familyOnly(s) ? s.family : null));
+  // read when Talk opens, and again if it was dropped (the practice tour swaps the world)
   useEffect(() => {
     loadDial();
   }, []);
+  useEffect(() => {
+    if (!dial) loadDial();
+  }, [dial]);
   return useMemo(() => {
     const out: Entry[] = [];
     const person = (id: string) => {
@@ -72,6 +76,7 @@ export function RowActions({ userId, channel, name, dialId }: { userId?: string;
   const callsHere = useCallsIn(channel?.id ?? "");
   const mayCall = channel ? callsHere : callsOn;
   const inThis = useVoice((v) => !!channel && v.channelId === channel.id);
+  const walkieOn = useStore((s) => !!s.config.walkie?.on);
   const chan = async () => channel?.id ?? (userId ? await openDm(userId) : null);
   const call = async (urgent: boolean) => {
     const id = await chan();
@@ -86,7 +91,7 @@ export function RowActions({ userId, channel, name, dialId }: { userId?: string;
     <span className="qd-acts" onClick={(e) => e.stopPropagation()} onContextMenu={(e) => e.stopPropagation()}>
       <button
         type="button"
-        className="row-call row-msg"
+        className="row-msg"
         title={`Message ${name}`}
         aria-label={`Message ${name}`}
         onClick={async () => {
@@ -97,9 +102,10 @@ export function RowActions({ userId, channel, name, dialId }: { userId?: string;
         <Icon name="chat" size={16} />
         {unread && <i className="qd-dot" />}
       </button>
-      {channel && (
+      {walkieOn && (
+        // (a gap where they can't be walkied, so the buttons stay in their columns)
         <span className="qd-wk" onPointerUpCapture={() => used(dialId)}>
-          <WalkieButton channelId={channel.id} name={name} />
+          {channel && <WalkieButton channelId={channel.id} name={name} />}
         </span>
       )}
       {mayCall && (
@@ -431,7 +437,7 @@ function InboxLine({ row, chip }: { row: InboxRow; chip: Chip }) {
   const line =
     item.type === "walkie"
       ? row.new_walkie > 0
-        ? `${row.new_walkie} new Walkie message${row.new_walkie > 1 ? "s" : ""}`
+        ? `${row.new_walkie} new Walkie`
         : `${who}Walkie${len}`
       : item.type === "voicemail"
         ? `${who}Voicemail${len}`

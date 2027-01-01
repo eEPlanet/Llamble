@@ -259,7 +259,7 @@ export function WalkieTalk() {
         <div className={"wk-line" + (talking ? (away ? " bad" : " ok") : "")} aria-live="polite">
           {line ?? (sent && <WalkieReceipts msg={sent} big />)}
         </div>
-        <div className="wk-bars" aria-hidden>
+        <div className={"wk-bars" + (talking ? "" : " idle")} aria-hidden>
           {bars.map((b, i) => (
             <i key={i} style={{ height: `${Math.max(8, b * 100)}%` }} />
           ))}
@@ -314,7 +314,7 @@ export function WalkieIncoming() {
           <button className="btn small primary" onClick={() => hear(w)}>
             <Icon name="play" size={14} /> Play
           </button>
-          <button className="icon-btn" aria-label="Later" title="Later (it's in Voicemail)" onClick={() => later(w.message_id)}>
+          <button className="icon-btn" aria-label="Later" title="Later (it's in your Inbox)" onClick={() => later(w.message_id)}>
             <Icon name="x" size={16} />
           </button>
         </div>
@@ -407,14 +407,14 @@ function PhoneWalkie({ p }: { p: Phone }) {
 function NowLine({ p, kid, phone, now, picked, loud }: { p: WalkiePrefs; kid: boolean; phone: Phone; now: Now; picked: number; loud: boolean }) {
   const q = now.what.walkie;
   const until = now.until ? when(now.until) : "you turn it off";
-  const saved = "Messages are saved in Voicemail.";
+  const saved = "Messages are saved in your Inbox.";
   const [good, line]: [boolean, string] =
     !kid && !picked && p.others === "block"
       ? [false, "Nobody can reach you: everyone below is blocked."]
       : q === "save"
         ? [false, now.why === "status" ? `Silenced, because your status is Do Not Disturb. ${saved}` : now.why === "time" ? `${now.name}: silenced until ${until}. ${saved}` : `Silenced with the bell until ${until}. ${saved}`]
         : p.follow_phone && phone.quiet
-          ? [false, "This phone is on silent, so messages are saved in Voicemail."]
+          ? [false, "This phone is on silent, so messages are saved in your Inbox."]
           : q === "ring"
             ? [true, `${now.name || "Right now"}: rings instead of playing out loud until ${until}.`]
             : p.headphones || q === "headphones"
@@ -465,7 +465,7 @@ export function WalkieSettings() {
       <h2>Walkie</h2>
       <p className="muted small">Hold the Walkie button next to someone's name and talk. Their phone rings and they tap to hear you, or you play out loud if they picked you for that. Your microphone is only on while you hold the button.</p>
       {locked ? (
-        <p className="wk-warn">{kid?.on ? "A parent turned Walkie on for you, and picks whose voice plays out loud. In quiet hours messages are saved in Voicemail." : "A parent hasn't turned Walkie on for you."}</p>
+        <p className="wk-warn">{kid?.on ? "A parent turned Walkie on for you, and picks whose voice plays out loud. In quiet hours messages are saved in your Inbox." : "A parent hasn't turned Walkie on for you."}</p>
       ) : (
         <>
           <div id="walkie-modes">

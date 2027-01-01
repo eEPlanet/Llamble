@@ -25,7 +25,7 @@ with sync_playwright() as p:
         pages[who] = pg
         pg.on("console", lambda msg, who=who: con.append(f"{who}: {msg.type}: {msg.text[:200]}"))
     m, sm = pages["maya"], pages["sam"]
-    m.click("button[title^='Talk']"); m.click(".dm-row:has-text('sam')"); m.wait_for_timeout(500)
+    m.click("button[title^='Talk']"); m.click(".dm-row:has-text('sam') .row-msg"); m.wait_for_timeout(500)
     t0 = time.time(); m.click("button[title='Call sam']")
     for i in range(30):
         time.sleep(0.5)

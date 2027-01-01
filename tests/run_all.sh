@@ -51,6 +51,7 @@ run stay_in_call "${LK[@]}" LIVEKIT_INTERNAL_URL=http://127.0.0.1:8093 -- stay_i
 run voicemsg -- voicemsg_test.py http://127.0.0.1:8099
 run whatsnew -- whatsnew_test.py http://127.0.0.1:8099 @DATA@
 run silence LLAMBLE_LIVEKIT_BIN=$T/fake_livekit.py FAKE_LK_OUT=/tmp/fake_lk6.yaml -- silence_test.py http://127.0.0.1:8099 @DATA@
+run talk LLAMBLE_JANITOR_S=2 LLAMBLE_VOICEMAIL_KEEP_S=4 -- talk_test.py http://127.0.0.1:8099 @DATA@
 run walkie LLAMBLE_JANITOR_S=2 -- walkie_test.py http://127.0.0.1:8099 @DATA@
 run social -- social_test.py http://127.0.0.1:8099
 run invites -- invites_test.py http://127.0.0.1:8099

@@ -40,7 +40,7 @@ with sync_playwright() as p:
     sm.route(f"**/api/channels/{dm}/voice", lambda r: slow(r, "join") if r.request.method == "POST" else r.continue_())
 
     def call():
-        m.click("button[title^='Talk']"); m.click(".dm-row:has-text('sam')"); m.wait_for_timeout(500)
+        m.click("button[title^='Talk']"); m.click(".dm-row:has-text('sam') .row-msg"); m.wait_for_timeout(500)
         m.click("button[title='Call sam']")
         sm.wait_for_selector(".call-btn.accept", timeout=20000)
         return time.time()

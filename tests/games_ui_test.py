@@ -459,7 +459,7 @@ with sync_playwright() as p:
     pg.screenshot(path="/tmp/shots/games-dm-joined.png")
     call(M, {"op": "leave"}); voice_out(M)
     # the DM's own Game button (its chat header): Sam's lobby going now, and games to start
-    pg.click("button[title^='Talk']"); pg.locator(f".dm-row[data-cid='{dm}']").click(); pg.wait_for_timeout(600)
+    pg.click("button[title^='Talk']"); pg.locator(f".dm-row[data-cid='{dm}'] .row-msg").click(); pg.wait_for_timeout(600)
     btn = pg.locator(".chat-header .chat-game-btn")
     btn.wait_for(timeout=8000)
     btn.locator(".game-dot").wait_for(timeout=8000)

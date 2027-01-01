@@ -73,11 +73,11 @@ with sync_playwright() as p:
     pg.keyboard.press("Escape"); pg.wait_for_timeout(300)
     pg.goto(B + "/"); pg.wait_for_timeout(2500)
     pg.locator("[data-tut='friends']").click(); pg.wait_for_timeout(500)
-    pg.locator(".dm-row:has-text('troll')").first.click(); pg.wait_for_timeout(600)
+    pg.locator(".dm-row:has-text('troll') .dm-row-name, .dm-row:has-text('troll') .grow").first.click(); pg.wait_for_timeout(600)
     assert pg.locator(".profile-safety >> text=Block").count() and pg.locator(".profile-safety >> text=Report").count(), "friend page has Block and Report"
     pg.screenshot(path=f"{OUT}/safety-friend-page.png")
     pg.locator("[data-tut='talk']").click(); pg.wait_for_timeout(500)
-    pg.locator(f".dm-row[data-cid='{dm}']").click(); pg.wait_for_timeout(800)
+    pg.locator(f".dm-row[data-cid='{dm}'] .row-msg").click(); pg.wait_for_timeout(800)
     pg.locator(".chat-header .chat-person").click(); pg.wait_for_timeout(500)
     assert pg.locator(".modal.profile .profile-safety >> text=Report").count(), "DM header name opens the profile"
     pg.keyboard.press("Escape"); pg.mouse.click(5, 5); pg.wait_for_timeout(300)

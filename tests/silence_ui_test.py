@@ -28,7 +28,7 @@ with sync_playwright() as p:
     ph, pc = page(D, {"width": 390, "height": 844}, True), page(D, {"width": 1280, "height": 800}, False)
     for pg in (ph, pc):
         if pg is ph and pg.locator(".m-menu").is_visible(): pg.click(".m-menu"); pg.wait_for_timeout(300)
-        pg.click("button[title^='Talk']"); pg.click(".msg-tab:has-text('Direct')"); pg.wait_for_timeout(300)
+        pg.click("button[title^='Talk']"); pg.click(".msg-tab:has-text('Quick dial')"); pg.wait_for_timeout(300)
     shot = lambda pg, n: (pg.wait_for_timeout(350), pg.screenshot(path=f"{SHOTS}/sil-{n}.png"))
     bell, bar = ph.locator(".sil-bell"), ph.locator(".sil-bar")
     expect(bar).to_have_count(0); shot(ph, "1-bell"); shot(pc, "pc-bell")

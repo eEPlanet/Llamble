@@ -35,7 +35,8 @@ pub async fn migrate(pool: &SqlitePool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The first time: everyone they already have a DM with is on it, so nobody disappears.
+/// The first time: everyone they already have a DM with is on it (what Direct listed), so
+/// nobody disappears.
 async fn start(state: &Shared, uid: &str) -> ApiResult<()> {
     let new = sqlx::query("INSERT OR IGNORE INTO quick_dial_started (user_id) VALUES (?)").bind(uid).execute(&state.db).await?;
     if new.rows_affected() == 1 {
@@ -43,7 +44,7 @@ async fn start(state: &Shared, uid: &str) -> ApiResult<()> {
             "INSERT OR IGNORE INTO quick_dial (user_id, target, on_dial) SELECT ?1, o.user_id, 1 FROM channels c
              JOIN dm_members me ON me.channel_id = c.id AND me.user_id = ?1
              JOIN dm_members o ON o.channel_id = c.id AND o.user_id != ?1
-             WHERE c.kind = 'dm' AND o.user_id != ?2 AND EXISTS (SELECT 1 FROM messages m WHERE m.channel_id = c.id)",
+             WHERE c.kind = 'dm' AND o.user_id != ?2",
         )
         .bind(uid)
         .bind(&state.bot_id)

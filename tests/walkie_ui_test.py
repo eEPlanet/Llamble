@@ -43,7 +43,7 @@ with sync_playwright() as p:
         return pg
     phone, desk = {"width": 390, "height": 844}, {"width": 1280, "height": 800}
     maya, dad = page(M, phone, True), page(D, desk, False)
-    def talk(pg, tab="Direct", mobile=False):
+    def talk(pg, tab="Quick dial", mobile=False):
         if mobile and pg.locator(".m-menu").is_visible(): pg.click(".m-menu"); pg.wait_for_timeout(300)
         pg.click("button[title^='Talk']"); pg.click(f".msg-tab:has-text('{tab}')"); pg.wait_for_timeout(300)
     def settings(pg, mobile=False):
@@ -56,9 +56,9 @@ with sync_playwright() as p:
     close = lambda pg: (pg.keyboard.press("Escape"), pg.wait_for_timeout(300))
 
     # brand new accounts: on for everyone, the button is there, and it only rings
-    talk(maya, mobile=True); row = maya.locator(f".dm-row[data-cid='{dm}'] .row-walkie"); expect(row).to_be_visible(); expect(maya.locator(".row-walkie")).to_have_count(2)
+    talk(maya, mobile=True); row = maya.locator(f".dm-row[data-cid='{dm}'] .row-walkie"); expect(row).to_be_visible(); expect(maya.locator(".row-walkie")).to_have_count(3)
     hold(maya, row, 1.5)(); dad.wait_for_selector(".wk-card >> text=Play"); expect(maya.locator(".wk-line")).to_have_text("Rang their phone", timeout=8000)
-    dad.click(".wk-card >> text=Play"); expect(maya.locator(".wk-line")).to_have_text("Heard", timeout=8000); maya.click(".wk-close")
+    dad.click(".wk-card >> text=Play"); expect(maya.locator(".wk-line")).to_have_text("Heard", timeout=8000); maya.click(".wk-close [aria-label=Close]")
     # the page always says what it's doing right now, and one place quiets it
     settings(dad); now = dad.locator(".wk-now"); sel = dad.locator(".wk-mode.on b")
     expect(sel).to_have_text("On"); expect(now).to_contain_text("It rings, and you tap"); expect(dad.locator(".wk-card")).to_have_count(0, timeout=9000); dad.screenshot(path=f"{SHOTS}/settings-new.png")
@@ -85,7 +85,7 @@ with sync_playwright() as p:
     # slide away: nothing is sent. A quick tap only opens the big button
     n = count(); big = maya.locator(".wk-big")
     up = hold(maya, big, 1.2, slide=True); expect(maya.locator(".wk-big.away")).to_be_visible(); maya.screenshot(path=f"{SHOTS}/slide-away.png"); up(); maya.wait_for_timeout(600)
-    maya.click(".wk-close"); expect(big).to_have_count(0); hold(maya, row, 0.05)(); expect(big).to_be_visible(); maya.wait_for_timeout(800)
+    maya.click(".wk-close [aria-label=Close]"); expect(big).to_have_count(0); hold(maya, row, 0.05)(); expect(big).to_be_visible(); maya.wait_for_timeout(800)
     assert count() == n, "nothing sent"
     # Dad mutes it: an ordinary one is saved, an urgent one plays
     ok(requests.patch(B + "/api/walkie", headers=H(D), json={"mode": "on"})); sil(D, until=-1, what=WK, through={dm: "urgent"})
@@ -97,14 +97,18 @@ with sync_playwright() as p:
     ok(requests.patch(B + "/api/walkie", headers=H(D), json={"places": {dm: {"how": "ring"}, party: {"how": "loud"}}})); sil(D, until=0)
     hold(maya, big, 1.5)(); dad.wait_for_selector(".wk-card >> text=Play"); expect(maya.locator(".wk-line")).to_have_text("Rang their phone", timeout=8000)
     dad.screenshot(path=f"{SHOTS}/ring.png"); dad.click(".wk-card >> text=Play"); expect(maya.locator(".wk-line")).to_have_text("Heard", timeout=8000)
-    maya.click(".wk-close")
-    # the missed one is in Dad's Voicemail, and in the chat with what became of it
-    talk(dad, "Voicemail"); expect(dad.locator(".vm-row.new")).to_have_count(1); dad.click(".vm-row.new .vm-head"); dad.wait_for_timeout(300)
-    dad.screenshot(path=f"{SHOTS}/voicemail.png"); dad.click(".vm-row.open .vnote-play"); expect(dad.locator(".vm-row.new")).to_have_count(0)
-    dad.click(".vm-row.open >> text=Keep"); expect(dad.locator(".vm-row.open >> text=Kept")).to_be_visible()
-    maya.locator(f".dm-row[data-cid='{dm}']").click(position={"x": 60, "y": 15}); maya.wait_for_selector(".wk-foot"); expect(maya.locator(".wk-head")).to_be_visible(); maya.wait_for_timeout(500); maya.screenshot(path=f"{SHOTS}/in-the-chat.png")
+    maya.click(".wk-close [aria-label=Close]")
+    # the missed one waits at the top of Dad's Inbox; tapping it opens the Walkie screen, with what was said
+    talk(dad, "Inbox"); first = dad.locator(f".ib-row[data-cid='{dm}']"); expect(first).to_contain_text("new Walkie"); expect(dad.locator(".dm-section").first).to_have_text("Waiting on you")
+    dad.screenshot(path=f"{SHOTS}/inbox.png"); first.click(); expect(dad.locator(".wk-h.new")).to_have_count(1); dad.screenshot(path=f"{SHOTS}/screen-history.png")
+    dad.click(".wk-h.new .wk-h-play"); expect(dad.locator(".wk-h.new")).to_have_count(0, timeout=8000)
+    dad.locator(".wk-h >> text=Keep").last.click(); expect(dad.locator(".wk-h >> text=Kept")).to_have_count(1, timeout=12000)
+    dad.click(".wk-screen >> text=Minimize"); expect(dad.locator(".wk-screen")).to_have_count(0); expect(dad.locator(".wk-strip")).to_contain_text("Walkie with Maya"); dad.screenshot(path=f"{SHOTS}/minimized.png")
+    dad.click(".wk-strip-main"); expect(dad.locator(".wk-screen")).to_be_visible(); dad.click(".wk-close [aria-label=Close]"); expect(dad.locator(".wk-strip")).to_have_count(0)
+    # the chat isn't filled with them: one line, with the way back
+    maya.locator(f".dm-row[data-cid='{dm}'] .row-msg").click(); maya.wait_for_selector(".wk-chatline"); expect(maya.locator(".wk-foot")).to_have_count(0); expect(maya.locator(".wk-head")).to_be_visible(); maya.wait_for_timeout(500); maya.screenshot(path=f"{SHOTS}/in-the-chat.png")
     # turned off while the button is on screen: what was said becomes a voice message if she likes
-    talk(maya, "Parties", True); expect(maya.locator(".row-walkie")).to_have_count(1); maya.screenshot(path=f"{SHOTS}/talk-parties.png")
+    talk(maya, mobile=True); maya.select_option(".qd-filter", "party"); expect(maya.locator(".row-walkie")).to_have_count(1); maya.screenshot(path=f"{SHOTS}/talk-parties.png"); maya.select_option(".qd-filter", "all")
     # a parent's page
     maya.evaluate("0"); ok(requests.post(f"{B}/api/kids/{kid.get('user', kid)['id']}/settings", headers=H(M), json={"walkie": {"on": True, "loud": "family", "parents_through": True, "can_turn_off": False}}))
     # the instance switch: the buttons go away at once, everywhere
