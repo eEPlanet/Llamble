@@ -412,6 +412,22 @@ final class Walkie {
         }
     }
 
+    /** The answer to a question, as the person signed in here. Null: it couldn't be asked. */
+    static String get(Context c, String path) {
+        SharedPreferences p = ListenerService.prefs(c);
+        String server = p.getString("server", null), token = p.getString("token", null);
+        if (server == null || token == null) return null;
+        try {
+            HttpURLConnection h = open(server, path, token, null);
+            if (h.getResponseCode() != 200) return null;
+            String s = new String(all(h.getInputStream(), 1_000_000), "UTF-8");
+            h.disconnect();
+            return s;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     private static HttpURLConnection open(String server, String path, String token, String type) throws Exception {
         HttpURLConnection h = (HttpURLConnection) new URL(server.replaceAll("/+$", "") + path).openConnection();
         h.setConnectTimeout(10_000);
@@ -500,7 +516,7 @@ final class Walkie {
     }
 
     /** Send what was just said. Returns what to show. */
-    static String say(Context c, String channel, File f, long ms) {
+    static String say(Context c, String channel, File f, long ms, boolean urgent) {
         SharedPreferences p = ListenerService.prefs(c);
         String server = p.getString("server", null), token = p.getString("token", null);
         if (server == null || token == null) return "Open Llamble and sign in first";
@@ -513,7 +529,7 @@ final class Walkie {
             StringBuilder a = new StringBuilder();
             int code = finish(open(server, "/api/files", token, "multipart/form-data; boundary=" + mark), o.toByteArray(), a);
             if (code != 200) return reason(a, "Couldn't send it");
-            JSONObject voice = new JSONObject().put("duration_ms", ms).put("walkie", true);
+            JSONObject voice = new JSONObject().put("duration_ms", ms).put("walkie", true).put("urgent", urgent);
             JSONObject msg = new JSONObject().put("content", "").put("voice", voice)
                     .put("attachments", new org.json.JSONArray().put(new JSONObject().put("id", new JSONObject(a.toString()).getString("id"))));
             a.setLength(0);

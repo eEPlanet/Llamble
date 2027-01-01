@@ -307,5 +307,5 @@ pub async fn screen(State(state): State<Shared>, auth: AuthUser, Path(cid): Path
     }
     let history = crate::models::hydrate_messages(&state.db, seen).await?;
     let heard: Vec<String> = sqlx::query_scalar("SELECT a.message_id FROM voice_acks a JOIN messages m ON m.id = a.message_id WHERE m.channel_id = ? AND a.user_id = ?").bind(&cid).bind(&auth.id).fetch_all(&state.db).await?;
-    Ok(Json(json!({ "history": history, "here": here, "heard": heard })))
+    Ok(Json(json!({ "history": history, "here": here, "heard": heard, "me": auth.id })))
 }

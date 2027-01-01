@@ -96,6 +96,16 @@ export function closeTalk() {
   useTalk.setState({ channelId: null, urgent: false, sentId: null, away: false, phase: "idle", minimized: false });
 }
 
+/** Open the Walkie screen for a chat, as soon as the chats have loaded. */
+export function openWalkieWhenReady(channelId: string) {
+  let left = 60;
+  const go = () => {
+    if (useStore.getState().channels[channelId]) openTalk(channelId);
+    else if (left--) setTimeout(go, 500);
+  };
+  go();
+}
+
 /** The button went down: the microphone opens now, and closes when it's let go. */
 export async function press(channelId: string) {
   if (rec || useTalk.getState().phase !== "idle") return;

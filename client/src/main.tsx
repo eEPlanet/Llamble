@@ -1,3 +1,4 @@
+import { openWalkieWhenReady } from "./walkie";
 import { homeLlamble, leavePlay, listenHome, takeHomeLater } from "./playlink";
 import React from "react";
 import { applyTheme } from "./theme";
@@ -126,6 +127,8 @@ if (isAndroidApp && !isOverlay) {
       wake();
       requestOpenChannel(String(m.channel_id), m.guild_id ? String(m.guild_id) : null);
     }
+    // "Open Llamble" on the phone's Walkie screen
+    if (m.event === "open-walkie" && m.channel_id) (wake(), openWalkieWhenReady(String(m.channel_id)));
     // "Answer" on the phone's incoming-call screen (the app may only just be starting)
     if (m.event === "answer-call" && m.channel_id) (wake(), answerWhenReady(String(m.channel_id)));
     // the phone was woken by a ringing call: show it ringing (Accept / Decline), never answer

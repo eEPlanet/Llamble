@@ -209,6 +209,8 @@ public class MainActivity extends Activity {
         String tag = intent.getStringExtra("notification");
         if (tag != null) bridge.send("notification-click", "tag", tag);
         if (intent.getBooleanExtra("leave_voice", false)) bridge.send("leave-voice");
+        String walkie = intent.getStringExtra("open_walkie");
+        if (walkie != null) bridge.send("open-walkie", "channel_id", walkie);
         String ch = intent.getStringExtra("open_channel");
         if (ch != null) bridge.send("open-channel", "channel_id", ch, "guild_id", intent.getStringExtra("open_guild"));
         String ringing = intent.getStringExtra("ring_call");
