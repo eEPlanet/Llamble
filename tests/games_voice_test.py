@@ -643,6 +643,11 @@ assert rx["moved"] is False and rx["game_room"] is False
 up = until(lambda: calls("UpdateParticipant", room, XID, since=t10), "the room on again for x")
 assert up[0]["permission"]["canSubscribe"] is True, up
 assert not calls("UpdateParticipant", room, WID, since=t10)
+# wren hangs up and comes back while still in the lobby: the move ended with the call
+ew.clear(); voice_out(W); voice_in(W, room)
+assert ew.route(lambda m: m["room"] == "main", "w calls back: the room is normal")["moved"] is False
+assert call(W, {"op": "move_call"})["ok"]
+ew.route(lambda m: m["room"] == "lobby", "w moved again")
 ew.clear(); t11 = time.time()
 assert call(W, {"op": "voice_back", "on": True})["ok"]
 assert ew.route(lambda m: m["room"] == "main", "w back")["moved"] is False

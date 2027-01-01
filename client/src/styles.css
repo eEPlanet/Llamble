@@ -1459,6 +1459,9 @@ body.pop-body > .pop { height: 100vh; }
 .dial-main { position: absolute; inset: 0; }
 .dial-main .tile { width: 100%; height: 100%; border-radius: 0; }
 .dial-main .tile video { object-fit: contain; }
+.dial-hide { position: absolute; z-index: 3; right: 12px; bottom: 46vh; display: flex; align-items: center; gap: 6px; border: 0; border-radius: 999px; padding: 9px 14px; background: rgba(0, 0, 0, 0.6); color: #fff; font-size: 14px; cursor: pointer; }
+.call-screen.dial.bare .dial-hide { opacity: 0; pointer-events: none; }
+.dial-main .tile-show { bottom: auto; top: 22%; }
 .dial-pin { position: absolute; top: calc(var(--titlebar) + 14px); left: 50%; transform: translateX(-50%); background: rgba(0, 0, 0, 0.6); color: #fff; font-size: 12px; padding: 5px 10px; border-radius: 999px; pointer-events: none; }
 .dial-strip { position: absolute; top: calc(var(--titlebar) + 50px); left: 10px; display: flex; flex-direction: column; gap: 8px; z-index: 2; }
 .dial-thumb { width: 96px; height: 128px; }
@@ -2134,6 +2137,11 @@ table.standings td { padding: 3px 6px; border-top: 1px solid rgba(255,255,255,.0
 
 /* game lobby questions from someone in your call (Join / Not now), above any invite strip */
 .game-invite.game-ask { bottom: 76px; z-index: 960; }
+/* The call screen covers the whole app (z 1400). A question about a lobby, the games list and
+   the start and screen-share pickers opened from it have to be on top of it, not behind it. */
+.game-invite.game-ask { z-index: 1460; }
+:root:has(.call-screen) .game-invite.game-ask { top: calc(56px + env(safe-area-inset-top)); bottom: auto; left: 12px; right: 12px; margin: 0 auto; }
+.modal-backdrop.over-call { z-index: 1420; }
 .start-lobby .radio-col { margin: 8px 0 0 0; }
 .start-lobby h3 { margin-top: 0; }
 .game-rating { font-size: 11px; padding: 1px 6px; border-radius: 6px; background: var(--bg-3, #2a3346); color: var(--text-muted, #aab); margin-left: 6px; }

@@ -17,7 +17,8 @@ import { directFor, onDirect, onHostEvent, sendDirect, sendDirectBin } from "./g
 import { onGameAsk, onStillHere } from "./gameask";
 import { forFreshGame, hold } from "./framequeue";
 import { onLobbyVoiceOff, onVoiceRooms, onVoiceRoute, setGameVoiceWanted, useGameVoice, type VoicePeople, type VoiceRoute } from "./gamevoice";
-import { selectChannel, useStore } from "./store";
+import { selectChannel, showMobileNav, useStore } from "./store";
+import { useCalls } from "./calls";
 import { toast } from "./ui";
 import { toggleDeafen, toggleMute, useVoice } from "./voice";
 import { hotkeyLabel } from "./overlay";
@@ -1283,6 +1284,7 @@ export async function hostLobby(
 ) {
   const r = await call(packageId, { op: "host", game, ...(origin ? { origin } : {}), ...opts });
   if (r.ok) {
+    showLobbyPage();
     openGameHub(packageId);
     lobbyVoiceOnOpen();
   }
@@ -1421,6 +1423,13 @@ export async function askToJoin(packageId: string, lobby: string, host: string) 
 /** The game launcher for a DM or party (its chat's game button, and its call screen). */
 export const openLauncher = (channel: string | null) => useGames.setState({ launcher: channel });
 
+/** Show the lobby you just joined or started: the full-screen call screen steps aside (the call
+ *  keeps going, "Return to call" stays at the top) and a phone shows the page, not the list. */
+export function showLobbyPage() {
+  useCalls.setState({ view: false });
+  showMobileNav(false);
+}
+
 /** The DM or party call you're in, if any. */
 export function myCall(): string | null {
   const c = useVoice.getState().channelId;
@@ -1453,12 +1462,18 @@ export async function startFromSheet() {
   if (!st) return;
   useGames.setState({ starting: null });
   const r = await hostLobby(st.package, st.game, st.channel, { bring: st.bring, voice: st.voice });
+  if (r.ok) {
+    // started from the call screen: put it away, or it covers the lobby
+    showLobbyPage();
+    openGameHub(st.package);
+  }
   if (r.ok && (st.then === "open" || st.bring)) openGame(st.package, st.game, useGames.getState().lobby?.id);
 }
 
 export async function joinLobby(packageId: string, id: string, spectate = false) {
   const r = await call(packageId, { op: "join", id, spectate });
   if (r.ok) {
+    showLobbyPage();
     openGameHub(packageId);
     lobbyVoiceOnOpen();
   }

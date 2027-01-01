@@ -16,7 +16,7 @@ import { P, type Channel } from "../types";
 import { openModal, toast } from "../ui";
 import {
   enterSpace, loadPlaces, newLobby, playSolo, soloGame, launchGame, loadOwnGames, playOwnSlug, type OwnGame, type GameOption, type LobbyAccess, type LobbyChannel, type Places, type Reach,
-  askToJoin, call, canPlay, checkGameUpdates, closeGame, okGameRating, updateGame, gameName, hostLobby, hubPackage, joinLobby, leaveLobby, lobbiesFrom, lobbyFilters, loadGames, myCall, openGame, openGameHub, openLauncher, passesFilters, pkg, RATINGS, ratingName, setLobbyFilters, reportGameArea, setFrameWindow, setGameFullscreen,
+  askToJoin, call, canPlay, checkGameUpdates, closeGame, okGameRating, updateGame, gameName, hostLobby, hubPackage, joinLobby, leaveLobby, lobbiesFrom, lobbyFilters, loadGames, myCall, openGame, openGameHub, openLauncher, showLobbyPage, passesFilters, pkg, RATINGS, ratingName, setLobbyFilters, reportGameArea, setFrameWindow, setGameFullscreen,
   showFrame, shownHubs, startFromSheet, backToLlamble, nativeGame, retryNative, deviceState, downloadGame, uninstallGame, refreshDevice, sizeText, nativeFor, setGamePanel, gamePanelAction, useFullNote, startLobby, useGames, type GameInfo, type GamePackage, type GameStatus, type JoinRule, type Lobby, type LobbyListing, type LobbyMember, type LobbyOrigin, type Tournament,
 } from "../gamehub";
 import { answerAsk, askButtons, askText, useAsks } from "../gameask";
@@ -2922,7 +2922,7 @@ export function StartLobbySheet() {
   const others = (ch?.recipients?.length ?? 0) > 1 || ch?.kind === "party";
   const inCall = myCall() === st.channel;
   return (
-    <div className="modal-backdrop" onClick={() => useGames.setState({ starting: null })}>
+    <div className="modal-backdrop over-call" onClick={() => useGames.setState({ starting: null })}>
       <div className="modal start-lobby" onClick={(e) => e.stopPropagation()}>
         <h3>Start {gameName(st.package, st.game)}</h3>
         <label className="check-row">
@@ -3096,7 +3096,7 @@ export function GameLauncher() {
   const close = () => openLauncher(null);
   const inCall = myCall() === channel;
   return (
-    <div className="modal-backdrop" onClick={close}>
+    <div className="modal-backdrop over-call" onClick={close}>
       <div className="modal game-launcher" onClick={(e) => e.stopPropagation()}>
         <h3>
           <Icon name="gamepad" size={20} /> Games
@@ -3114,7 +3114,7 @@ export function GameLauncher() {
                     <span className="muted small"> · {l.players} of {l.slots_max ?? l.players + l.slots_free} playing</span>
                   </span>
                   {l.mine ? (
-                    <button className="btn small" onClick={() => (close(), openGameHub(pid))}>
+                    <button className="btn small" onClick={() => (close(), showLobbyPage(), openGameHub(pid))}>
                       Open
                     </button>
                   ) : (

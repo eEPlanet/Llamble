@@ -38,7 +38,7 @@ export function Modals() {
   return (
     <>
       {modals.map((m, i) => (
-        <div key={i} className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && closeModal()}>
+        <div key={i} className={"modal-backdrop" + (m.kind === "screenPicker" ? " over-call" : "")} onMouseDown={(e) => e.target === e.currentTarget && closeModal()}>
           <ModalBody m={m} />
         </div>
       ))}

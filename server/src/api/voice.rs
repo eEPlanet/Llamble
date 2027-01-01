@@ -150,6 +150,10 @@ pub async fn leave_voice(state: &Shared, user_id: &str) {
         crate::api::stage::left_room(state, &vs.channel_id, user_id).await;
         // a lobby's call: their game voice follows (and they're out of voice for its people)
         crate::games::voice::resync_user(state, user_id);
+        // "Move this call to the lobby" ends with the call, so calling back is a normal call
+        // (spawned: a lobby action can be what's ending the call)
+        let (st, u, c) = (state.clone(), user_id.to_string(), vs.channel_id.clone());
+        tokio::spawn(async move { crate::games::lobby::left_call(&st, &u, &c).await });
         // the call is over: people added to it can't come back in, and anyone who tapped
         // Answer and is still connecting is told it ended (they'd only find an empty call)
         if empty {

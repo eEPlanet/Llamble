@@ -5171,6 +5171,22 @@ pub async fn hung_up(state: &Shared, uid: &str) {
     }
 }
 
+/// Their call ended for them (hung up, or went to another one): if they had moved out of this
+/// lobby's call into its voice, that is over too. Otherwise calling back would turn the new call
+/// off again for as long as the lobby stays open.
+pub async fn left_call(state: &Shared, uid: &str, channel: &str) {
+    let mut g = G.lock().await;
+    let Some(id) = g.by_user.get(uid).cloned() else { return };
+    let Some(l) = g.lobbies.get_mut(&id) else { return };
+    if l.origin.call().map(|c| c != channel).unwrap_or(true) {
+        return;
+    }
+    let was = l.member_mut(uid).map(|x| std::mem::replace(&mut x.moved, false)).unwrap_or(false);
+    if was {
+        push_lobby(state, l).await;
+    }
+}
+
 // ---------------------------------------------------------------- blobs
 
 /// A member stores a blob with the session: limits, then the referee or the game's server says

@@ -16,7 +16,7 @@ import type { Channel } from "../types";
 import { sounds } from "../sounds";
 import { toast } from "../ui";
 import { stayAlone, useAlone } from "../alonewatch";
-import { canShareScreen, defaultShareQuality, flipCamera, leaveVoice, participants, getRoom, startScreenShare, stopScreenShare, toggleCamera, restartMic, toggleMute, useVoice } from "../voice";
+import { canShareScreen, defaultShareQuality, flipCamera, leaveVoice, participants, getRoom, startScreenShare, stopScreenShare, toggleCamera, restartMic, toggleMute, setWatching, useVoice, useWatch, watching } from "../voice";
 import { androidSend, isAndroidApp } from "../android";
 import { openModal } from "../ui";
 import { Track } from "livekit-client";
@@ -420,7 +420,11 @@ function CallStage({ tiles, onTapMain }: { tiles: TileSpec[]; onTapMain: () => v
   }, [now, talker]);
   const sources = tiles.filter(hasVideo);
   const lock = locked && sources.some((t) => t.key === locked) ? locked : null;
-  const auto = camOf(talker) ?? share ?? others.find(hasVideo) ?? others[0] ?? mine[0];
+  // something you've hidden never takes the big spot from something you're watching
+  useWatch();
+  const shows = (t: TileSpec) => t.participant.identity === me || watching(t.participant.identity, t.source === Track.Source.ScreenShare ? "screen" : "camera");
+  const talking = camOf(talker);
+  const auto = (talking && shows(talking) ? talking : undefined) ?? (share && shows(share) ? share : undefined) ?? others.find((t) => hasVideo(t) && shows(t)) ?? share ?? others.find(hasVideo) ?? others[0] ?? mine[0];
   const main = tiles.find((t) => t.key === lock) ?? auto;
   const floating = tiles.filter((t) => t !== main && (hasVideo(t) || (t.source === Track.Source.Camera && t.participant.identity !== me)));
   const name = (t: TileSpec) => (t.participant.identity === me ? "You" : useStore.getState().users[t.participant.identity]?.display_name ?? "Someone") + (t.source === Track.Source.ScreenShare ? "'s screen" : "");
@@ -429,6 +433,14 @@ function CallStage({ tiles, onTapMain }: { tiles: TileSpec[]; onTapMain: () => v
       {main && (
         <div className="dial-main">
           <Tile spec={main} guildId={null} big bare onClick={onTapMain} />
+          {main.participant.identity !== me && hasVideo(main) && shows(main) && (
+            <button
+              className="dial-hide"
+              onClick={() => setWatching(main.participant.identity, main.source === Track.Source.ScreenShare ? "screen" : "camera", false)}
+            >
+              <Icon name="x" size={16} /> {main.source === Track.Source.ScreenShare ? "Stop watching" : "Hide their video"}
+            </button>
+          )}
         </div>
       )}
       {sources.length > 1 && main && (
