@@ -19,6 +19,7 @@ import {
   askToJoin, call, canPlay, checkGameUpdates, closeGame, okGameRating, updateGame, gameName, hostLobby, hubPackage, joinLobby, leaveLobby, lobbiesFrom, lobbyFilters, loadGames, myCall, openGame, openGameHub, openLauncher, showLobbyPage, passesFilters, pkg, RATINGS, ratingName, setLobbyFilters, reportGameArea, setFrameWindow, setGameFullscreen,
   showFrame, shownHubs, startFromSheet, backToLlamble, nativeGame, retryNative, deviceState, downloadGame, uninstallGame, refreshDevice, sizeText, nativeFor, setGamePanel, gamePanelAction, useFullNote, startLobby, useGames, type GameInfo, type GamePackage, type GameStatus, type JoinRule, type Lobby, type LobbyListing, type LobbyMember, type LobbyOrigin, type Tournament,
 } from "../gamehub";
+import { useFollowing } from "../gameask";
 import { answerAsk, askButtons, askText, useAsks } from "../gameask";
 import { setGameVoiceWanted, useGameVoice } from "../gamevoice";
 import { leaveVoice, toggleDeafen, toggleMute, useVoice } from "../voice";
@@ -946,9 +947,10 @@ function LobbySpace({ lobby, p }: { lobby: Lobby; p: GamePackage }) {
   const openIt = () => (inFrame ? showFrame(true) : openGame(p.id, lobby.game, lobby.id));
   // Llamble Play: voice only, no lobby chat
   const playOnly = usePlayFor(useStore((s) => s.me));
+  const ownCall = useOwnCall(lobby);
   const show = (k: "lobby" | "people" | "chat" | "voice") => (k !== "chat" || !playOnly) && (!phone || tab === k);
   return (
-    <div className={"lobby-space" + (phone ? " phone" : "")}>
+    <div className={"lobby-space" + (phone ? " phone" : "") + (ownCall ? " own-call" : "")}>
       {seat && seat.state === "waiting" && <div className="lobby-note">All seats are in use. You're number {seat.position} in line.</div>}
       {seat && seat.state === "offered" && (
         <div className="lobby-note">
@@ -1266,7 +1268,27 @@ function LobbyVoiceBar({ lobby, pickRoom }: { lobby: Lobby; pickRoom: () => void
   const v = useVoice();
   const me = lobby.members.find((m) => m.user === lobby.you);
   const voiceOn = useFeature("lobby_voice");
+  const callName = useOwnCall(lobby);
   if (!me || !voiceOn) return null;
+  if (callName) {
+    // your call is already the voice here: its controls, not a second "Join voice"
+    const moved = !!gv.route?.moved && gv.route.lobby === lobby.id;
+    const where = moved ? lobby.channels?.find((c) => c.id === me.channel)?.name ?? lobbyChannelName(lobby) : callName;
+    return (
+      <div className="lobby-voice-bar in">
+        <button className="grow lobby-voice-where" onClick={pickRoom} title="Switch channels">
+          <div className="voice-label connected">On voice</div>
+          <div className="voice-room-name ellipsis">{where} ›</div>
+        </button>
+        <button className={"call-btn" + (v.muted ? " off" : "")} onClick={toggleMute} title={v.muted ? "Mic off: tap to talk" : "Mute your mic"} aria-label={v.muted ? "Unmute" : "Mute"}>
+          <Icon name={v.muted ? "micOff" : "mic"} size={22} />
+        </button>
+        <button className="call-btn" onClick={() => import("../calls").then((c) => c.hangUp())} title="Hang up the call" aria-label="Hang up">
+          <Icon name="phone-off" size={22} />
+        </button>
+      </div>
+    );
+  }
   const wanted = gv.wanted === lobby.id;
   const on = wanted && !!gv.joined && gv.route?.lobby === lobby.id;
   const room = lobby.channels?.find((c) => c.id === me.channel)?.name ?? "Lobby";
@@ -1742,6 +1764,10 @@ function LobbyVoiceChannels({ lobby }: { lobby: Lobby }) {
   const mine = chans.find((c) => c.id === me?.channel);
   const team = seated && lobby.voice?.in_game === "team" && lobby.settings.team_voice !== false;
   const send = (m: Record<string, any>) => call(lobby.package, m);
+  // on the lobby's DM or party call: the call is a channel here too
+  const callName = useOwnCall(lobby);
+  const moved = !!callName && !!gv.route?.moved && gv.route.lobby === lobby.id;
+  const others = !!callName && (moved || !!me?.stay_call);
   const nameOf = (u: string) => lobby.members.find((m) => m.user === u)?.name ?? "someone";
   /** talk in this room: the lobby's (null) or an extra channel; from no voice at all it joins */
   const go = async (id: string | null) => {
@@ -1749,7 +1775,13 @@ function LobbyVoiceChannels({ lobby }: { lobby: Lobby }) {
       const r = await send({ op: "voice_channel_join", id });
       if (!r.ok) return;
     }
-    if (!inLobbyVoice) setGameVoiceWanted(lobby.id);
+    if (callName) {
+      if (me?.stay_call) await send({ op: "voice_back", on: false });
+    } else if (!inLobbyVoice) setGameVoiceWanted(lobby.id);
+  };
+  const backToCall = async () => {
+    if (me?.channel) await send({ op: "voice_channel_join", id: null });
+    await send({ op: "voice_back", on: true });
   };
   const row = (key: string, name: React.ReactNode, here: boolean, onGo: (() => void) | null, extra?: React.ReactNode, attrs?: Record<string, string>) => (
     <div key={key} className={"voice-chan" + (here ? " here" : "") + (onGo && !here ? " can" : "")} {...attrs}>
@@ -1777,11 +1809,14 @@ function LobbyVoiceChannels({ lobby }: { lobby: Lobby }) {
           </button>
         )}
       </div>
-      {team
-        ? row("team", "Team voice", inLobbyVoice, inLobbyVoice ? null : () => setGameVoiceWanted(lobby.id))
-        : row("lobby", "Lobby", inLobbyVoice && !mine, seated && inLobbyVoice ? null : () => go(null), undefined, { "data-channel": "lobby" })}
+      {callName && row("call", <>🔒 {callName}</>, !moved, moved ? backToCall : null, undefined, { "data-channel": "call" })}
+      {callName
+        ? others && row("lobby", team ? "Team voice" : lobbyChannelName(lobby), moved && !mine, () => go(null), undefined, { "data-channel": "lobby" })
+        : team
+          ? row("team", "Team voice", inLobbyVoice, inLobbyVoice ? null : () => setGameVoiceWanted(lobby.id))
+          : row("lobby", lobbyChannelName(lobby), inLobbyVoice && !mine, seated && inLobbyVoice ? null : () => go(null), undefined, { "data-channel": "lobby" })}
       {chans.map((c) => {
-        const here = inLobbyVoice && c.id === me?.channel && !team;
+        const here = (inLobbyVoice || moved) && c.id === me?.channel && !team;
         return row(
           c.id,
           <>
@@ -2058,6 +2093,25 @@ function roomName(label: string, team: number | null | undefined, teamNames: (t:
   return "Lobby";
 }
 
+/** This lobby started from a DM or party call and you're on that call: its name, or null. */
+function useOwnCall(lobby: Lobby): string | null {
+  const callId = useVoice((s) => s.channelId);
+  const kind = lobby.origin?.kind;
+  const ch = useStore((s) => (callId ? s.channels[callId] : undefined));
+  const me = useStore((s) => s.me?.id);
+  if (!callId || callId !== lobby.origin?.channel || (kind !== "dm" && kind !== "party")) return null;
+  if (kind === "party") return ch?.name ? `${ch.name} call` : "Party call";
+  const other = ch?.recipients?.find((r) => r.id !== me)?.display_name;
+  return other ? `Call with ${other}` : "Your call";
+}
+
+/** What the lobby's main voice channel is right now. */
+function lobbyChannelName(lobby: Lobby): string {
+  if (lobby.state !== "playing") return "Lobby: everyone here";
+  const me = lobby.members.find((m) => m.user === lobby.you);
+  return me && (me.spectator || me.slot === null) && lobby.voice?.spectators !== "with_players" ? "Spectators only" : "Everyone in the game";
+}
+
 /** Lobby voice: the lobby's own voice room ("Join lobby voice"); with team voice, where your
  *  voice goes during a game, and which room everyone is in. */
 function GameVoice({ lobby }: { lobby: Lobby }) {
@@ -2094,9 +2148,11 @@ function GameVoice({ lobby }: { lobby: Lobby }) {
                 ? "Your call is this lobby's voice. Team voice splits the lobby's own voice; your call stays as it is."
                 : "Your call is this lobby's voice."}
           </span>
-          <button className="btn small" onClick={() => call(lobby.package, { op: "move_call" })} title="You move now; everyone else in the call is asked first">
-            Move this call to the lobby
-          </button>
+          {lobby.origin?.kind === "voice_room" && (
+            <button className="btn small" onClick={() => call(lobby.package, { op: "move_call" })} title="You move now; everyone else in the call is asked first">
+              Move this call to the lobby
+            </button>
+          )}
         </>
       )}
       {inCall && r?.moved && !r?.split && (
@@ -2932,7 +2988,7 @@ export function StartLobbySheet() {
             <div className="muted small">{others ? "Each of them is asked first." : "They're asked first."}</div>
           </span>
         </label>
-        {inCall && <div className="radio-col">
+        {inCall && ch?.kind !== "dm" && ch?.kind !== "party" && <div className="radio-col">
           <label className="check-row">
             <input type="radio" name="start-voice" checked={st.voice === "keep"} onChange={() => set({ voice: "keep" })} />
             <span>Keep our call</span>
@@ -2958,14 +3014,34 @@ export function StartLobbySheet() {
   );
 }
 
+/** On the call screen, having followed the others into the game's voice: say so, with the way back. */
+export function FollowingGame() {
+  const following = useFollowing((s) => s.following);
+  const route = useGameVoice((s) => s.route);
+  const callId = useVoice((s) => s.channelId);
+  if (!following || !route?.moved || route.lobby !== following.lobby || route.call !== callId) return null;
+  return (
+    <div className="room-lobby move-call following-game">
+      <Icon name="gamepad" size={18} />
+      <span className="grow">You're talking with the game</span>
+      <button className="btn small" onClick={() => call(following.package, { op: "voice_follow", id: following.lobby, on: false })}>
+        Back to the call
+      </button>
+    </div>
+  );
+}
+
 /** On a call screen: you're in a lobby that isn't this call's own voice yet: move the call
  *  there (you now; everyone else is asked). */
 function MoveCallToLobby({ channelId }: { channelId: string }) {
   const lobby = useGames((s) => s.lobby);
   const route = useGameVoice((s) => s.route);
   const callId = useVoice((s) => s.channelId);
-  if (!lobby || callId !== channelId) return null;
+  if (callId !== channelId) return null;
+  if (!lobby) return null;
   const own = lobby.origin?.channel === channelId;
+  // a DM or party call is its own lobby's voice: nothing to move
+  if (own && (lobby.origin?.kind === "dm" || lobby.origin?.kind === "party")) return null;
   const moved = own && !!route?.moved;
   if (moved || (own && route?.split && route.room !== "main")) return null;
   return (

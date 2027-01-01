@@ -2874,3 +2874,7 @@ button.first-opt, .first-opt-head { cursor: pointer; }
 .user-panel .icon-btn.lit, .user-panel .icon-btn.green { background: var(--lit-bg); color: var(--lit-fg) !important; border-radius: 50%; }
 /* nobody's picture in the big tile: keep their avatar above the buttons on a short window */
 .call-screen.dial.video:not(.bare) .dial-main .tile:not(:has(video)) { padding-bottom: 40vh; box-sizing: border-box; }
+
+/* a lobby whose voice is your call has its own controls: no green "in a call" strip over it */
+:root:has(.lobby-space.own-call) { --callbar: 0px !important; }
+:root:has(.lobby-space.own-call) .call-strip { display: none; }

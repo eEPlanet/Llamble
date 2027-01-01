@@ -274,6 +274,8 @@ struct Member {
     /// in the lobby's own voice instead of the call it started from (they said OK to moving,
     /// or moved themselves); nobody is moved without saying so
     moved: bool,
+    /// tapped back to their DM or party call after others joined the lobby
+    stay_call: bool,
     /// a spectator listening (only) to this team ("Spectators hear: the teams")
     listen_team: Option<usize>,
     /// the extra voice channel they're in (game lobbies: "+ New voice channel"), if any
@@ -408,6 +410,8 @@ struct Lobby {
     warm: bool,
     /// since when the lobby has kept the game warm without anyone pressing Start
     warm_since: i64,
+    /// people on the lobby's call who aren't in the lobby but followed its voice
+    followers: HashSet<String>,
     /// extra voice channels made on the fly ("+ New voice channel")
     channels: Vec<VoiceChannel>,
     /// the one-line summary of its settings (preset and changes), worked out before each push
@@ -915,7 +919,7 @@ impl Lobby {
                     "download": m.download.map(|(d, t)| json!({ "done": d, "total": t })),
                     "away": m.offline_since.is_some(), "waiting": m.waiting, "sitting_out": m.sit_out,
                     "queue": self.queue.iter().position(|u| *u == m.user).map(|i| i + 1),
-                    "moved": m.moved, "listen_team": m.listen_team, "channel": m.channel,
+                    "moved": m.moved, "stay_call": m.stay_call, "listen_team": m.listen_team, "channel": m.channel,
                 });
                 if let Some(l) = m.bot {
                     o["bot"] = json!(true);
@@ -1325,8 +1329,9 @@ fn voice_sync(state: &Shared, l: &Lobby) {
             let listen = if !player && hear == "teams" && may_listen(&m.user) { m.listen_team.filter(|t| l.teams.as_ref().map(|c| *t < c.count_max).unwrap_or(false)) } else { None };
             // an extra voice channel (never for someone holding a seat in a match)
             let channel = m.channel.clone().filter(|_| !(l.state == "playing" && player));
-            voice::Who { user: m.user.clone(), name: m.name.clone(), team: l.team_of_member(m), player, dead, moved: m.moved || channel.is_some(), listen, channel }
+            voice::Who { user: m.user.clone(), name: m.name.clone(), team: l.team_of_member(m), player, dead, moved: m.moved || channel.is_some(), stay: m.stay_call, guest: false, here: m.offline_since.is_none(), listen, channel }
         })
+        .chain(l.followers.iter().filter(|u| !l.members.iter().any(|m| &m.user == *u)).map(|u| voice::Who { user: u.clone(), name: String::new(), team: None, player: false, dead: false, moved: true, stay: false, guest: true, here: true, listen: None, channel: None }))
         .collect();
     let dead_voice = l.settings.get("dead_voice").and_then(|v| v.as_str()).filter(|d| l.voice.dead_options.iter().any(|x| x == d)).unwrap_or(&l.voice.dead).to_string();
     voice::update(
@@ -1336,6 +1341,7 @@ fn voice_sync(state: &Shared, l: &Lobby) {
             package: l.package.clone(),
             host: l.host.clone(),
             origin: l.origin.call().cloned(),
+            private_call: matches!(l.origin.kind.as_str(), "dm" | "party"),
             playing: l.state == "playing",
             team_voice,
             required,
@@ -2137,7 +2143,7 @@ async fn add_member(state: &Shared, g: &mut Games, l_id: &str, uid: &str, specta
     let slot = if in_tournament { None } else { slot };
     l.members.push(Member {
         user: uid.to_string(), name, slot, spectator, ready: false, bot: None, seat, waiting,
-        offline_since: None, joined: now_ms(), watch: json!("public"), kick_votes: HashSet::new(), sit_out: in_tournament && !spectator, moved: false, listen_team: None, channel: None, download: None,
+        offline_since: None, joined: now_ms(), watch: json!("public"), kick_votes: HashSet::new(), sit_out: in_tournament && !spectator, moved: false, stay_call: false, listen_team: None, channel: None, download: None,
     });
     g.by_user.insert(uid.to_string(), l_id.to_string());
     if waiting {
@@ -3800,7 +3806,7 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
             let hidden = hidden && seat.starts_with("personal");
             let l = Lobby {
                 id: id.clone(), package: package.to_string(), version: version.clone(), game: game.clone(), host: uid.to_string(), join, hidden, settings, options,
-                members: vec![Member { user: uid.to_string(), name: name.clone(), slot: Some(0), spectator: false, ready: true, bot: None, seat: Some(seat), waiting: false, offline_since: None, joined: now_ms(), watch: json!("public"), kick_votes: HashSet::new(), sit_out: false, moved: move_voice, listen_team: None, channel: None, download: None }],
+                members: vec![Member { user: uid.to_string(), name: name.clone(), slot: Some(0), spectator: false, ready: true, bot: None, seat: Some(seat), waiting: false, offline_since: None, joined: now_ms(), watch: json!("public"), kick_votes: HashSet::new(), sit_out: false, moved: move_voice, stay_call: false, listen_team: None, channel: None, download: None }],
                 invited: HashSet::new(), state: "open".into(), table: None, session_n: 0, v: 0, origin, room_sig: String::new(), delayed: vec![], to_act: vec![], bot_due: None,
                 status: Value::Null, queue: vec![], rotation: "hold".into(), tournament: None, round: vec![], match_due: None,
                 rt: rtc, held, speech_lobby, speech_pre: None, highlights: vec![], seated: HashSet::new(),
@@ -3808,6 +3814,7 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
                 voice: voice::conf_of(&m, &game),
                 dead: HashSet::new(),
                 listeners: HashSet::new(),
+                followers: HashSet::new(),
                 competitive: gi["competitive"].as_bool().unwrap_or(false),
                 last_active: now_ms(),
                 idle_asked: None,
@@ -3875,6 +3882,27 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
             }
             let kind = if move_voice { "bring_move" } else { "bring" };
             ask(state, &asked, kind, &id, package, &game, &game_name, uid, &name, origin_channel(&g, &id));
+            return Ok(());
+        }
+        "voice_follow" => {
+            // on the lobby's DM or party call, not in the lobby: hear it too (or stop)
+            let on = msg["on"].as_bool().unwrap_or(true);
+            let id = msg["id"].as_str().unwrap_or("").to_string();
+            let host = g.lobbies.get(&id).filter(|l| l.package == package).ok_or(err("not_found", "That lobby is gone"))?.host.clone();
+            if on && crate::api::safety::blocked_either(state, uid, &host).await {
+                return Err(err("not_found", "That lobby is gone"));
+            }
+            let l = g.lobbies.get_mut(&id).unwrap();
+            let here = state.hub.voice.get(uid).map(|v| Some(&v.channel_id) == l.origin.call()).unwrap_or(false);
+            if on && !here {
+                return Err(err("not_in_call", "You're not on that call"));
+            }
+            if on {
+                l.followers.insert(uid.to_string());
+            } else {
+                l.followers.remove(uid);
+            }
+            voice_sync(state, l);
             return Ok(());
         }
         "join" => {
@@ -4344,7 +4372,11 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
             }
             let on = msg["on"].as_bool().unwrap_or(true);
             if let Some(x) = l.member_mut(uid) {
-                x.moved = !on;
+                // back into the lobby's voice after tapping back to the call: the others joining
+                // moves them again, so it ends by itself when those leave
+                let rejoin = !on && x.stay_call;
+                x.moved = !on && !rejoin;
+                x.stay_call = on;
             }
             push_lobby(state, l).await;
         }
@@ -4541,7 +4573,7 @@ pub async fn call(state: &Shared, auth: &AuthUser, package: &str, msg: Value) ->
             let lname = names.get((lv - 1).max(0) as usize).and_then(|n| n.as_str()).unwrap_or("Computer").to_string();
             l.members.push(Member {
                 user: format!("bot{s}"), name: format!("Computer · {lname}"), slot: Some(s), spectator: false, ready: true, bot: Some(lv), seat: None,
-                waiting: false, offline_since: None, joined: now_ms(), watch: Value::Null, kick_votes: HashSet::new(), sit_out: false, moved: false, listen_team: None, channel: None, download: None,
+                waiting: false, offline_since: None, joined: now_ms(), watch: Value::Null, kick_votes: HashSet::new(), sit_out: false, moved: false, stay_call: false, listen_team: None, channel: None, download: None,
             });
             push_lobby(state, l).await;
         }
@@ -5176,12 +5208,18 @@ pub async fn hung_up(state: &Shared, uid: &str) {
 /// off again for as long as the lobby stays open.
 pub async fn left_call(state: &Shared, uid: &str, channel: &str) {
     let mut g = G.lock().await;
+    // following another lobby's voice from this call is over too
+    for l in g.lobbies.values_mut() {
+        if l.origin.call().map(|c| c == channel).unwrap_or(false) && l.followers.remove(uid) {
+            voice_sync(state, l);
+        }
+    }
     let Some(id) = g.by_user.get(uid).cloned() else { return };
     let Some(l) = g.lobbies.get_mut(&id) else { return };
     if l.origin.call().map(|c| c != channel).unwrap_or(true) {
         return;
     }
-    let was = l.member_mut(uid).map(|x| std::mem::replace(&mut x.moved, false)).unwrap_or(false);
+    let was = l.member_mut(uid).map(|x| std::mem::replace(&mut x.moved, false) | std::mem::replace(&mut x.stay_call, false)).unwrap_or(false);
     if was {
         push_lobby(state, l).await;
     }

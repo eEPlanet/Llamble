@@ -18,7 +18,9 @@ import { Room, RoomEvent, Track, type RemoteTrack } from "livekit-client";
 import { create } from "zustand";
 import { api } from "./api";
 import { holdCallAudio, releaseCallAudio } from "./callaudio";
-import { gameVoiceHooks, leaveVoice, onPushToTalk, onVolumes, pttIsOpen, restoreCallMic, useVoice, voiceVolume } from "./voice";
+import { sounds } from "./sounds";
+import { toast } from "./ui";
+import { gameVoiceHooks, hushCall, leaveVoice, onPushToTalk, onVolumes, pttIsOpen, restoreCallMic, useVoice, voiceVolume } from "./voice";
 
 export type VoiceRoomGrant = {
   /** "lobby" | "team" | "spectators" | "dead" */
@@ -41,6 +43,8 @@ export type VoiceRoute = {
   split?: boolean;
   /** moved out of the lobby's voice room (call) into the lobby's own voice */
   moved?: boolean;
+  /** moved because someone who isn't on your call joined the lobby */
+  merged?: boolean;
   /** "alive" | "dead" (out of the match, team voice) */
   state?: string;
   /** every game voice room you're in, the one you talk in first */
@@ -84,6 +88,12 @@ function inLobbyCall(r: VoiceRoute): boolean {
   return !!r.call && useVoice.getState().channelId === r.call;
 }
 
+/** The call goes quiet while you're talking in the lobby's rooms instead. */
+function hush() {
+  const r = useGameVoice.getState().route;
+  hushCall(!!r && inLobbyCall(r) && (!!r.moved || (!!r.split && r.room !== "main")));
+}
+
 /** Should this device be in game voice rooms right now. */
 function shouldJoin(r: VoiceRoute | null, wanted: string | null): boolean {
   if (!r || !r.game_room) return false;
@@ -102,7 +112,15 @@ export function onVoiceRoute(r: VoiceRoute) {
   const prev = useGameVoice.getState().route;
   useGameVoice.setState({ route: r.room ? r : null, ...(r.room ? {} : { wanted: null, people: null }) });
   // back from a split game: the call is on again
-  if ((prev?.split || prev?.moved) && !(r.split || r.moved) && r.call && useVoice.getState().channelId === r.call) restoreCallMic();
+  if ((prev?.split || prev?.moved) && !(r.split || r.moved) && prev?.call && useVoice.getState().channelId === prev.call) {
+    // (after `hush` below lifts; if the server's permission lands late, voice.ts's mic watchdog retries)
+    setTimeout(restoreCallMic, 500);
+  }
+  if (r.merged && !prev?.merged) {
+    sounds.join();
+    toast("Switching to the lobby channel: others joined");
+  }
+  hush();
   sync();
 }
 
@@ -280,5 +298,8 @@ useVoice.subscribe((v, p) => {
     box.querySelectorAll("audio").forEach((el) => ((el as HTMLAudioElement).muted = !!v.deafened));
   }
   // joined or left the lobby's call: that changes whether this device follows the split
-  if (v.channelId !== p.channelId) sync();
+  if (v.channelId !== p.channelId) {
+    hush();
+    sync();
+  }
 });

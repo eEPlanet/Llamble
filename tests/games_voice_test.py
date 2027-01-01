@@ -634,7 +634,8 @@ assert ex.route(lambda m: m["room"] == "lobby", "x moved")["moved"] is True
 assert set(ew.route(lambda m: set(m["hear"]) == {XID, ZID}, "w hears x and z")["hear"]) == {XID, ZID}
 until(lambda: {b["identity"] for b in calls("UpdateParticipant", room, since=t9)} == {WID, XID}, "the room off for the movers")
 for b in calls("UpdateParticipant", room, since=t9):
-    assert b["permission"]["canSubscribe"] is False and b["permission"]["canPublish"] is False, b
+    # their voice is off in the room; camera and what they receive stay
+    assert b["permission"]["canSubscribe"] is True and "MICROPHONE" not in b["permission"]["canPublishSources"], b
 assert jwt_room(ok(token(W, VID))["token"]) == f"game-{VID}"
 ex.clear(); t10 = time.time()
 assert call(X, {"op": "voice_back", "on": True})["ok"]
@@ -714,6 +715,42 @@ assert oe and not oe["can_join"] and oe["can_ask"] and oe["origin"] == {"kind": 
 assert call(O, {"op": "join", "id": FL["id"]})["code"] == "members_only"
 assert call(O, {"op": "host", "game": "plain", "origin": fam})["code"] == "not_in_call", "not in the party: no"
 call(W, {"op": "leave"})
+
+# ---- a party call is its lobby's voice until someone who isn't on it joins: then the people in
+# the lobby talk in the lobby's room, and the one on the call who isn't playing is asked to follow
+for t in (W, X, devin):
+    call(t, {"op": "leave"}); voice_out(t)
+for t in (W, X, devin): voice_in(t, fam)
+for e in (ew, ex, ed, ez): e.clear()
+assert call(W, {"op": "host", "game": "plain", "origin": fam, "bring": False})["ok"]
+M = lobby_of(ew)["id"]
+assert call(X, {"op": "join", "id": M})["ok"]
+assert ex.route(lambda m: m["lobby"] == M, "x's route")["room"] == "main", "only people on the call: the call is the voice"
+assert call(W, {"op": "set_join", "join": "open"})["ok"]
+ed.clear()
+assert call(Z, {"op": "join", "id": M})["ok"]
+for e, who in ((ew, "w"), (ex, "x")):
+    r = e.route(lambda m: m["lobby"] == M and m["room"] == "lobby", who + " moved to the lobby's voice")
+    assert r["moved"] is True and r["merged"] is True and r["game_room"] is True, r
+a = ed.got("GAME_ASK", lambda d: d["kind"] == "follow")
+assert a["lobby"] == M and a["channel"] == fam and "and 1 other" in a["from_name"], a
+assert call(Z, {"op": "voice_follow", "id": M, "on": True})["code"] == "not_in_call"
+assert call(devin, {"op": "voice_follow", "id": M, "on": True})["ok"]
+assert ed.route(lambda m: m["lobby"] == M and m["room"] == "lobby", "devin follows")["moved"] is True
+assert jwt_room(ok(token(devin, M))["token"]) == f"game-{M}"
+assert call(devin, {"op": "voice_follow", "id": M, "on": False})["ok"]
+ed.route(lambda m: m.get("lobby") == M and m["room"] is None, "devin back on the call only")
+ex.clear()
+assert call(X, {"op": "voice_back", "on": True})["ok"]
+assert ex.route(lambda m: m["lobby"] == M and m["room"] == "main", "x tapped back to the call")["moved"] is False
+assert call(X, {"op": "voice_back", "on": False})["ok"]
+ex.route(lambda m: m["lobby"] == M and m["room"] == "lobby", "x in the lobby's voice again")
+ew.clear(); ex.clear()
+assert call(Z, {"op": "leave"})["ok"]
+for e, who in ((ew, "w"), (ex, "x")):
+    assert e.route(lambda m: m["lobby"] == M and m["room"] == "main", who + " back on the call")["moved"] is False
+for t in (W, X, devin):
+    call(t, {"op": "leave"}); voice_out(t)
 
 # ---- ratings: the Master Admin's highest (Teen by default) and a guardian's per kid
 games_of = lambda t: [g["id"] for p in ok(requests.get(B + "/api/games", headers=H(t)))["packages"] if p["id"] == PK for g in p["games"]]

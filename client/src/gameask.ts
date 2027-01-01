@@ -13,12 +13,13 @@
 import { create } from "zustand";
 import { androidSend, isAndroidApp, onAndroid } from "./android";
 import { call, gameName, joinLobby, leaveLobby } from "./gamehub";
+import { sounds } from "./sounds";
 import { toast } from "./ui";
 import { setGameVoiceWanted } from "./gamevoice";
 import { leaveVoice } from "./voice";
 
 export type GameAsk = {
-  id: string; kind: "bring" | "bring_move" | "move" | "call_move" | "join_request" | "let_in" | "still_here"; lobby: string; package: string; game: string; game_name?: string;
+  id: string; kind: "bring" | "bring_move" | "move" | "call_move" | "join_request" | "let_in" | "still_here" | "follow"; lobby: string; package: string; game: string; game_name?: string;
   from: string; from_name: string; channel: string | null; at: number;
 };
 
@@ -26,11 +27,15 @@ export const ASK_MS = 20_000;
 
 export const useAsks = create<{ asks: GameAsk[] }>(() => ({ asks: [] }));
 
+/** Following the others into a lobby's voice without being in the lobby (to go back). */
+export const useFollowing = create<{ following: { package: string; lobby: string } | null }>(() => ({ following: null }));
+
 const timers = new Map<string, ReturnType<typeof setTimeout>>();
 
 /** The question in words (the strip, the spoken question and the notification). */
 export function askText(a: GameAsk): string {
   const game = a.game_name || gameName(a.package, a.game);
+  if (a.kind === "follow") return `${a.from_name} switched voice channels. Follow them?`;
   if (a.kind === "move") return `${a.from_name} wants to move this call to the ${game} lobby voice.`;
   if (a.kind === "join_request") return `${a.from_name} wants to join your ${game} lobby.`;
   if (a.kind === "still_here") return `Still here? The ${game} lobby closes in 2 minutes unless someone answers.`;
@@ -41,6 +46,7 @@ export function askText(a: GameAsk): string {
 export function askButtons(a: GameAsk): [string, string] {
   if (a.kind === "join_request") return ["Let in", "No"];
   if (a.kind === "still_here") return ["I'm here", "Leave"];
+  if (a.kind === "follow") return ["Follow", "Stay"];
   return a.kind === "move" ? ["OK", "Stay in the call"] : ["Join", "Not now"];
 }
 
@@ -52,6 +58,7 @@ export function onGameAsk(d: Omit<GameAsk, "at">) {
     return;
   }
   const a: GameAsk = { ...d, at: Date.now() };
+  if (a.kind === "follow") sounds.join();
   useAsks.setState((s) => ({ asks: [...s.asks.filter((x) => x.lobby !== a.lobby || x.kind !== a.kind), a].slice(-5) }));
   // no answer in time = Not now ("Still here?" waits until the lobby closes; the server decides)
   const wait = a.kind === "still_here" ? 120_000 : a.kind === "join_request" ? 60_000 : ASK_MS;
@@ -74,6 +81,11 @@ export async function answerAsk(id: string, yes: boolean) {
   if (!a || !yes) return;
   if (a.kind === "join_request") {
     await call(a.package, { op: "let_in", user: a.from });
+    return;
+  }
+  if (a.kind === "follow") {
+    const r = await call(a.package, { op: "voice_follow", id: a.lobby, on: true });
+    if (r.ok) useFollowing.setState({ following: { package: a.package, lobby: a.lobby } });
     return;
   }
   if (a.kind === "move") {

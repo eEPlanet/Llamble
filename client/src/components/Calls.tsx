@@ -21,7 +21,7 @@ import { androidSend, isAndroidApp } from "../android";
 import { openModal } from "../ui";
 import { Track } from "livekit-client";
 import { Tile, type TileSpec } from "./VoiceView";
-import { ChatGameButton } from "./GameHub";
+import { ChatGameButton, FollowingGame } from "./GameHub";
 import { VoicemailRecorder } from "./VoiceMessage";
 import type { VmTarget } from "../voicemsg";
 import { Avatar, Icon } from "./common";
@@ -222,6 +222,7 @@ function CallScreen() {
         </div>}
         <div className="call-name">{title}</div>
         <div className="muted dial-status">{status}</div>
+        <FollowingGame />
         <div className="dial-grid">
           <button className={"dial-btn" + (v.muted ? " on" : "")} onClick={toggleMute} disabled={!v.canSpeak}>
             <Icon name={v.muted ? "micOff" : "mic"} size={26} />

@@ -572,9 +572,18 @@ function syncServerState() {
   api("/api/voice/state", { method: "PATCH", body: { muted: s.muted || !s.canSpeak, deafened: s.deafened, video: s.camera, screen: s.screen, friends_only: s.friendsOnly } }).catch(() => {});
 }
 
+/** You're in a game lobby's voice instead of this call: the call's voices stop playing (video and
+ *  shared sound stay). */
+let hushed = false;
+export function hushCall(on: boolean) {
+  if (hushed === on) return;
+  hushed = on;
+  applyDeafen();
+}
+
 /** Headphones off ("silent"): nobody's voice, but shared screens and movies keep their sound. */
 function applyDeafen() {
-  const deaf = vget().deafened;
+  const deaf = vget().deafened || hushed;
   audioBox.querySelectorAll("audio").forEach((a) => ((a as HTMLAudioElement).muted = deaf && (a as HTMLAudioElement).dataset.share !== "1"));
 }
 
@@ -583,7 +592,7 @@ function attachAudio(track: RemoteTrack, p: RemoteParticipant) {
   const el = track.attach() as HTMLAudioElement;
   el.dataset.uid = p.identity;
   if (track.source === Track.Source.ScreenShareAudio) el.dataset.share = "1";
-  el.muted = vget().deafened && track.source !== Track.Source.ScreenShareAudio;
+  el.muted = (vget().deafened || hushed) && track.source !== Track.Source.ScreenShareAudio;
   const out = prefs.get("audioOutput");
   if (out && "setSinkId" in el) (el as any).setSinkId(out).catch(() => {});
   audioBox.appendChild(el);
@@ -1326,7 +1335,7 @@ async function recoverMic() {
   const s = vget();
   // only while the call itself is up: after the app was in the background (Android back
   // button, screen off) the call reconnects first, and the mic can't go out until it has
-  if (!r || s.status !== "connected" || r.state !== ConnectionState.Connected || !s.canSpeak || s.muted || s.deafened) return;
+  if (!r || s.status !== "connected" || r.state !== ConnectionState.Connected || !s.canSpeak || s.muted || s.deafened || hushed) return;
   const pub = r.localParticipant.getTrackPublication(Track.Source.Microphone);
   const live = pub?.track?.mediaStreamTrack?.readyState === "live";
   if (live) return (micFails = 0);

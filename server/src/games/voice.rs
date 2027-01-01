@@ -103,6 +103,12 @@ pub struct Who {
     pub dead: bool,
     /// moved out of the call the lobby started in, into the lobby's own voice (they said OK)
     pub moved: bool,
+    /// tapped back to their call after others joined
+    pub stay: bool,
+    /// not in the lobby: on its call, and followed the others to hear the lobby
+    pub guest: bool,
+    /// connected to Llamble right now
+    pub here: bool,
     /// a spectator listening (only) to this team's room
     pub listen: Option<usize>,
     /// in an extra voice channel of the lobby (`game-<lobby>-x<id>`); never set for a player
@@ -117,6 +123,8 @@ pub struct View {
     pub package: String,
     pub host: String,
     pub origin: Option<String>,
+    /// the call it started from is a DM or party call (not a server's voice room)
+    pub private_call: bool,
     pub playing: bool,
     pub team_voice: bool,
     /// "Team voice required" (tournaments, or the host): people in the call move to their
@@ -156,17 +164,19 @@ struct Place {
     /// a kid on their own (not everyone in the room may talk with them)
     alone: bool,
     hear: Vec<String>,
-    /// in the lobby's call, but moved to the lobby's voice (the call is off for them)
+    /// in the lobby's call, but moved to the lobby's voice (their voice is off in the call)
     moved: bool,
+    /// moved because someone outside the call is in the lobby
+    merged: bool,
 }
 
 impl Place {
     fn main(team: Option<usize>, dead: bool) -> Place {
-        Place { label: "main".into(), grants: vec![], team, dead, alone: false, hear: vec![], moved: false }
+        Place { label: "main".into(), grants: vec![], team, dead, alone: false, hear: vec![], moved: false, merged: false }
     }
     fn new(grants: Vec<Grant>, team: Option<usize>, dead: bool) -> Place {
         let label = grants.first().map(|g| g.label.clone()).unwrap_or_else(|| "main".into());
-        Place { label, grants, team, dead, alone: false, hear: vec![], moved: false }
+        Place { label, grants, team, dead, alone: false, hear: vec![], moved: false, merged: false }
     }
     fn grant(&self, room: &str) -> Option<&Grant> {
         self.grants.iter().find(|g| g.room == room)
@@ -193,6 +203,10 @@ struct Plan {
     places: HashMap<String, Place>,
     /// call members whose call is turned off for this game
     off: HashSet<String>,
+    /// call members in the lobby's voice instead: only their voice is off in the call (video stays)
+    quiet: HashSet<String>,
+    /// call members not in the lobby who were already asked to follow
+    asked: HashSet<String>,
     /// game rooms someone got a token for
     rooms: HashSet<String>,
     /// kids already noted to the host
@@ -373,28 +387,41 @@ fn split(v: &View) -> bool {
     v.playing && v.conf.in_game == "team" && v.team_voice
 }
 
+/// Someone who isn't on the DM or party call is in the lobby, so the call and the lobby's voice
+/// become one: people in the call who are in the lobby talk in the lobby's room.
+fn merged(state: &Shared, v: &View) -> bool {
+    v.private_call && v.members.iter().any(|w| !w.guest && w.here && !in_call(state, &w.user, &v.origin))
+}
+
 /// Everyone's place, before the kids' rule.
 fn places(state: &Shared, v: &View) -> HashMap<String, Place> {
     let base = format!("game-{}", v.lobby);
     let mut out = HashMap::new();
+    let merged = merged(state, v);
     for w in &v.members {
         // moved to the lobby's voice: treated like someone who isn't in the call
         let in_the_call = in_call(state, &w.user, &v.origin);
+        // a follower only counts while on the call, and never hears a team match
+        if w.guest && (!in_the_call || split(v)) {
+            continue;
+        }
         if !crate::features::now().f.lobby_voice {
             // lobby voice is off on this instance: a call it started from stays as it is, and
             // the lobby itself has only its text chat
-            let p = if in_the_call { Place::main(if w.player { w.team } else { None }, w.dead) } else { Place { label: "none".into(), grants: vec![], team: w.team, dead: w.dead, alone: false, hear: vec![], moved: false } };
+            let p = if in_the_call { Place::main(if w.player { w.team } else { None }, w.dead) } else { Place { label: "none".into(), grants: vec![], team: w.team, dead: w.dead, alone: false, hear: vec![], moved: false, merged: false } };
             out.insert(w.user.clone(), p);
             continue;
         }
-        let call = in_the_call && !w.moved;
+        let joined_others = merged && in_the_call && !w.stay && !w.guest;
+        let moved = w.moved || joined_others;
+        let call = in_the_call && !moved;
         let spec_lobby = v.dead_voice == "spectators_in_lobby" || v.spectators_hear == "lobby";
         let mut p = if let Some(c) = &w.channel {
             // an extra voice channel (people waiting or watching, or anyone between matches)
             Place::new(vec![g("extra", format!("{base}-x{c}"), true)], None, false)
         } else if v.playing && w.player && v.conf.in_game == "none" && !call {
             // no talking during the match: the lobby's own voice gives players no room
-            Place { label: "none".into(), grants: vec![], team: w.team, dead: w.dead, alone: false, hear: vec![], moved: false }
+            Place { label: "none".into(), grants: vec![], team: w.team, dead: w.dead, alone: false, hear: vec![], moved: false, merged: false }
         } else if split(v) && call && !v.required {
             // your voice stays where you are: the call isn't split unless team voice is required
             Place::main(if w.player { w.team } else { None }, w.dead)
@@ -437,7 +464,8 @@ fn places(state: &Shared, v: &View) -> HashMap<String, Place> {
         } else {
             Place::new(vec![g("lobby", base.clone(), true)], None, false)
         };
-        p.moved = in_the_call && w.moved && !p.grants.is_empty();
+        p.moved = in_the_call && moved && !p.grants.is_empty();
+        p.merged = p.moved && joined_others;
         out.insert(w.user.clone(), p);
     }
     out
@@ -537,6 +565,7 @@ async fn apply(state: &Shared, v: View) {
         tell(state, &v, u, None);
         IN_LOBBY_VOICE.remove_if(u, |_, l| *l == v.lobby);
     }
+    ask_to_follow(state, &v, &places);
     if sum_changed {
         for u in places.keys() {
             super::lobby::send(state, u, &v.package, sum.clone());
@@ -574,24 +603,53 @@ async fn apply(state: &Shared, v: View) {
             }
         }
     }
-    // the call: off for everyone in the lobby who has game rooms while the teams are split
-    // (or who was moved to the lobby's voice), back on after
-    let want_off: HashSet<String> = v
-        .members
-        .iter()
-        .filter(|w| (split(&v) || w.moved) && in_call(state, &w.user, &v.origin) && places.get(&w.user).map(|p| p.label != "main").unwrap_or(false))
-        .map(|w| w.user.clone())
-        .collect();
+    // the call: off for everyone in the lobby who has game rooms while required team voice is
+    // on. Someone who only moved to the lobby's voice keeps the call's video; their voice is off
+    // there (their app stops playing the call).
+    let in_rooms = |w: &&Who| (split(&v) || places.get(&w.user).map(|p| p.moved).unwrap_or(false)) && in_call(state, &w.user, &v.origin) && places.get(&w.user).map(|p| p.label != "main").unwrap_or(false);
+    let hard = split(&v) && v.required;
+    let (want_off, want_quiet): (HashSet<String>, HashSet<String>) = {
+        let all: HashSet<String> = v.members.iter().filter(in_rooms).map(|w| w.user.clone()).collect();
+        if hard { (all, HashSet::new()) } else { (HashSet::new(), all) }
+    };
+    let was_quiet = PLANS.get(&v.lobby).map(|p| p.quiet.clone()).unwrap_or_default();
     if let Some(o) = &v.origin {
         for u in want_off.difference(&was_off) {
             call_off(state, o, u).await;
         }
-        for u in was_off.difference(&want_off) {
+        for u in want_quiet.difference(&was_quiet) {
+            call_quiet(state, o, u).await;
+        }
+        for u in was_off.union(&was_quiet).filter(|u| !want_off.contains(*u) && !want_quiet.contains(*u)) {
             call_on(state, o, u).await;
         }
     }
     if let Some(mut e) = PLANS.get_mut(&v.lobby) {
         e.off = want_off;
+        e.quiet = want_quiet;
+    }
+}
+
+/// People on the call who aren't in the lobby hear once that the others switched, and may follow.
+fn ask_to_follow(state: &Shared, v: &View, places: &HashMap<String, Place>) {
+    let Some(o) = &v.origin else { return };
+    let mut moved: Vec<&Who> = v.members.iter().filter(|w| places.get(&w.user).map(|p| p.merged).unwrap_or(false)).collect();
+    moved.sort_by_key(|w| w.user != v.host);
+    let others: Vec<String> = state.hub.voice.iter().filter(|x| &x.channel_id == o && !v.members.iter().any(|w| w.user == x.user_id)).map(|x| x.user_id.clone()).collect();
+    let Some(mut plan) = PLANS.get_mut(&v.lobby) else { return };
+    let Some(first) = moved.first() else {
+        plan.asked.clear();
+        return;
+    };
+    let who = match moved.len() {
+        1 => first.name.clone(),
+        2 => format!("{} and 1 other", first.name),
+        n => format!("{} and {} others", first.name, n - 1),
+    };
+    for u in others {
+        if plan.asked.insert(u.clone()) {
+            state.hub.send_user(&u, "GAME_ASK", &json!({ "id": crate::error::new_id(), "kind": "follow", "lobby": v.lobby, "package": v.package, "game": "", "from": first.user, "from_name": who, "channel": o }));
+        }
     }
 }
 
@@ -602,6 +660,16 @@ async fn listen_only(state: &Shared, room: &str, user: &str) -> bool {
 
 async fn call_off(state: &Shared, room: &str, user: &str) -> bool {
     crate::api::voice::update_permission(state, room, user, json!({ "canSubscribe": false, "canPublish": false, "canPublishData": true, "canPublishSources": [] })).await
+}
+
+/// In the lobby's voice instead of the call: nothing of their voice goes into the call; camera,
+/// screen and what they receive stay.
+async fn call_quiet(state: &Shared, room: &str, user: &str) -> bool {
+    let sources: Vec<String> = crate::api::voice::JOINED.get(user).filter(|j| j.0 == room).map(|j| j.1.clone()).unwrap_or_default();
+    let s: Vec<&str> = sources.iter().map(|x| x.as_str()).filter(|x| *x != "microphone").collect();
+    let s = if s.is_empty() { vec!["camera"] } else { s };
+    crate::api::voice::set_sources(state, room, user, &s).await;
+    true
 }
 
 async fn call_on(state: &Shared, room: &str, user: &str) {
@@ -618,7 +686,7 @@ fn tell(state: &Shared, v: &View, user: &str, p: Option<&Place>) {
             // join game voice rooms (the app does on its own only for people in the lobby's call)
             "game_room": !p.grants.is_empty(), "call": v.origin, "split": split(v), "moved": p.moved,
             // out of the match or in it, and every room: where you talk and where you only listen
-            "state": p.state(), "rooms": p.rooms_json(), "alone": p.alone,
+            "state": p.state(), "rooms": p.rooms_json(), "alone": p.alone, "merged": p.merged,
         }),
         None => json!({ "op": "voice_route", "lobby": v.lobby, "room": Value::Null, "game_room": false, "rooms": [], "state": "alive" }),
     };
@@ -636,7 +704,7 @@ async fn closed_now(state: &Shared, lobby: &str) {
         return;
     }
     if let Some(o) = &v.origin {
-        for u in &plan.off {
+        for u in plan.off.union(&plan.quiet) {
             call_on(state, o, u).await;
         }
     }

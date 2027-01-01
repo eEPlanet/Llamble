@@ -138,6 +138,8 @@ export type LobbyMember = {
   queue?: number | null;
   /** in the lobby's own voice instead of its call */
   moved?: boolean;
+  /** tapped back to their call after others joined */
+  stay_call?: boolean;
   /** a spectator listening to this team */
   listen_team?: number | null;
   /** in one of the lobby's extra voice channels */
