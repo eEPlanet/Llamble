@@ -307,7 +307,7 @@ export function QuickDial() {
         <div className="qd-empty">
           <p className="muted small">Nobody on quick dial yet. The people you put here are one tap away.</p>
           {mayAdd && (
-            <button className="btn primary" onClick={addSheet}>
+            <button className="btn" onClick={addSheet}>
               + Add person or party
             </button>
           )}

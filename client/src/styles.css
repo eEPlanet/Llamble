@@ -2879,7 +2879,7 @@ button.first-opt, .first-opt-head { cursor: pointer; }
 :root:has(.lobby-space.own-call) { --callbar: 0px !important; }
 :root:has(.lobby-space.own-call) .call-strip { display: none; }
 /* Talk: quick dial and the Inbox */
-.talk-add { flex: none; min-height: 30px; padding: 0 10px; border: 0; border-radius: 15px; background: var(--brand); color: var(--on-brand); font-size: 12px; font-weight: 700; cursor: pointer; white-space: nowrap; }
+.talk-add { flex: none; min-height: 30px; padding: 0 10px; border: 0; border-radius: 6px; background: var(--btn); color: var(--text-strong); font-size: 12px; font-weight: 700; cursor: pointer; white-space: nowrap; }
 .sidebar-header .talk-add { margin-left: auto; }
 .qd-row { min-height: 52px; gap: 8px; -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; }
 .qd-row.dragging { background: var(--bg-active); color: #fff; box-shadow: 0 4px 14px rgba(0,0,0,0.35); }
