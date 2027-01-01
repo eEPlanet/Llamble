@@ -42,8 +42,8 @@ export function talkTabs(s: State = useStore.getState()): MsgTab[] {
   const tabs: MsgTab[] = [];
   if (canMessage(null, s)) tabs.push("@me");
   if (featureOn("parties", s)) tabs.push("@parties");
-  // (missed Walkie messages wait in Voicemail too)
-  if ((featureOn("calls", s) || s.config.walkie?.on) && (featureOn("dms", s) || featureOn("parties", s))) tabs.push("@voicemail");
+  // the Inbox: whatever there is to message in, and what was left there
+  if (tabs.length) tabs.push("@voicemail");
   return tabs;
 }
 

@@ -26,6 +26,7 @@ export type ModalSpec =
   | { kind: "share"; msg: import("./types").Message }
   | { kind: "party"; partyId?: string; with?: string[] }
   | { kind: "newDm" }
+  | { kind: "talkAdd" }
   | { kind: "llambleInvite" }
   | { kind: "restrict"; user: import("./types").User; info: import("./components/Restricted").RestrictedInfo | null; done: () => void }
   | { kind: "discover"; guildId?: string }

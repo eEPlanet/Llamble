@@ -67,6 +67,8 @@ export interface State {
   typing: Record<string, Record<string, number>>;
   /** guild id, "@me" (direct messages), "@friends", "@parties" or "@home" */
   selectedGuild: string;
+  /** which of Talk's lists is showing */
+  talkList: "dial" | "inbox";
   /** a server's Notes board or Highlights is open instead of a channel */
   /** "board" while a server's board is open in the main area instead of a channel */
   guildView: Record<string, "board" | undefined>;
@@ -134,6 +136,7 @@ export const useStore = create<State>(() => ({
   llambleNews: null,
   boardPrefs: { guilds: {}, llamble_news: true },
   lastChannel: JSON.parse(localStorage.getItem("llamble.lastChannel") || "{}"),
+  talkList: localStorage.getItem("llamble.talkList") === "inbox" ? "inbox" : "dial",
   // remembered: if you hide the member list, it stays hidden
   memberListOpen: localStorage.getItem("llamble.memberList") !== "0",
 }));
@@ -167,12 +170,13 @@ export function openMyProfile() {
   set({ selectedGuild: "@home", homePage: "profile" });
 }
 
-/** Messages' Voicemail tab (shown full screen on a phone). */
+/** Talk's Inbox (shown full screen on a phone). */
 export function openVoicemail() {
+  localStorage.setItem("llamble.talkList", "inbox");
   localStorage.setItem("llamble.lastGuild", "@voicemail");
   localStorage.setItem("llamble.msgTab", "@voicemail");
   // phones stay on the list (the voicemails play right in it)
-  set({ selectedGuild: "@voicemail", mobileMain: false });
+  set({ selectedGuild: "@voicemail", talkList: "inbox", mobileMain: false });
 }
 
 /** The Messages button: back to the tab you were last on (Direct, Parties or Voicemail). */
@@ -186,6 +190,8 @@ export function openMessages(tab?: MsgTab) {
   if (!t) return openHome();
   if (t === "@voicemail") return openVoicemail();
   localStorage.setItem("llamble.msgTab", t);
+  localStorage.setItem("llamble.talkList", "dial");
+  set({ talkList: "dial" });
   selectChannel(t, null);
 }
 
@@ -648,6 +654,9 @@ export function handleEvent(t: string, d: any) {
       break;
     case "WHATS_NEW":
       import("./whatsnew").then((q) => q.absorbWhatsNew(d));
+      break;
+    case "TALK_UPDATE":
+      import("./talk").then((t) => t.absorbDial(d));
       break;
     case "WALKIE":
       import("./walkie").then((w) => w.onWalkie(d));

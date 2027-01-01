@@ -358,7 +358,7 @@ pub fn gate(uid: &str, method: &Method, path: &str) -> Option<&'static str> {
         ("users", _, "greeting") if last == "preview" => when(l.picture, OFF),
         ("walkie", ..) => when(read || l.walkie != "off", "Walkie is turned off for your account."),
         // their own account, and things that only concern them
-        ("users" | "me" | "auth" | "notifications" | "voicemail" | "voice" | "silence" | "whats-new" | "alarms" | "schedule" | "board-prefs" | "blocks" | "reports" | "bugs" | "tickets" | "support" | "reset-requests" | "town", ..) => None,
+        ("users" | "me" | "auth" | "notifications" | "voicemail" | "voice" | "silence" | "talk" | "whats-new" | "alarms" | "schedule" | "board-prefs" | "blocks" | "reports" | "bugs" | "tickets" | "support" | "reset-requests" | "town", ..) => None,
         // anything else: they may look, not change
         _ => when(read, OFF),
     }

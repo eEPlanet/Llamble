@@ -1,6 +1,6 @@
 import { canOpenServerSettings } from "../duties";
 import { useAllowed } from "../limits";
-import { canMessage, familyOnly, featureOn, talkTabs, useFeature } from "../features";
+import { canMessage, featureOn, talkTabs, useFeature } from "../features";
 import { isAppView } from "../apps";
 import { isDeviceAppView } from "../deviceapps";
 import { LobbySidebar, ServerLobbies } from "./Apps";
@@ -11,17 +11,18 @@ import { listeningIn, useListen } from "../listen";
 import { useShows } from "../show";
 import { api } from "../api";
 import { sendGateway } from "../gateway";
-import { refreshVoicemailCount, useVoicemailCount, VoicemailInbox } from "./VoiceMessage";
+import { refreshVoicemailCount, useVoicemailCount } from "./VoiceMessage";
 import { useCalls } from "../calls";
 import { useUnreadNotices } from "../notifications";
-import { can, canInvite, channelSort, currentChannelId, homeOf, isMessages, isUnread, memberName, notesForMe, openAppsPage, openGamesPage, openGuildView, openHome, openLibrary, openMessages, openMyProfile, selectChannel, useStore, type MsgTab } from "../store";
+import { can, canInvite, channelSort, currentChannelId, homeOf, isMessages, isUnread, memberName, notesForMe, openAppsPage, openGamesPage, openGuildView, openHome, openLibrary, openMessages, openMyProfile, openVoicemail, selectChannel, useStore } from "../store";
 import { P, type Channel } from "../types";
 import { copy, openMenu, openModal, toggleCollapsed, toast, useUI } from "../ui";
+import { addSheet, Inbox, QuickDial, useMayAdd } from "./Talk";
 import { canShareScreen, joinVoice, leaveVoice, stopScreenShare, toggleCamera, toggleDeafen, toggleMute, setUserMuted, setUserVolume, userMuted, useVoice } from "../voice";
 import { FriendsButton } from "./FriendsButton";
 import { Avatar, BotTag, Icon } from "./common";
 import { markGuildRead } from "./Shell";
-import { FriendsSidebar, PartiesSidebar } from "./Friends";
+import { FriendsSidebar } from "./Friends";
 import { useShallow } from "zustand/react/shallow";
 import { BOARD_NAME } from "../names";
 import { logout } from "../App";
@@ -33,14 +34,13 @@ import { hotkeyLabel } from "../overlay";
 import { openBugReport } from "./BugReport";
 import { useNow } from "../silence";
 import { SilenceBar, SilenceBell, silencedLine } from "./Silence";
-import { WalkieButton } from "./Walkie";
 import { WhatsNewDot } from "./WhatsNew";
 
 export function Sidebar() {
   const gid = useStore((s) => s.selectedGuild);
   return (
     <aside className="sidebar">
-      {gid === "@home" ? <HomeSidebar /> : isMessages(gid) ? <MessagesSidebar tab={gid as MsgTab} /> : gid === "@friends" ? <FriendsSidebar /> : isGameHub(gid) ? <GameHubSidebar scope={gid} /> : isAppView(gid) || isDeviceAppView(gid) ? <HomeSidebar /> : gid === "@lobby" ? <LobbySidebar /> : <ChannelList guildId={gid} />}
+      {gid === "@home" ? <HomeSidebar /> : isMessages(gid) ? <MessagesSidebar /> : gid === "@friends" ? <FriendsSidebar /> : isGameHub(gid) ? <GameHubSidebar scope={gid} /> : isAppView(gid) || isDeviceAppView(gid) ? <HomeSidebar /> : gid === "@lobby" ? <LobbySidebar /> : <ChannelList guildId={gid} />}
       <VoicePanel />
       <SilenceBar />
       <UserPanel />
@@ -690,110 +690,41 @@ function GameHubSidebar({ scope }: { scope: string }) {
   );
 }
 
-/** Talk: Direct | Parties | Voicemail, one list at a time. Every row has its call button. */
-function MessagesSidebar({ tab }: { tab: MsgTab }) {
-  const dms = useStore((s) => Object.values(s.channels).filter((c) => c.kind === "dm" && isUnread(c, s)).length);
-  const parties = useStore((s) => Object.values(s.channels).filter((c) => c.kind === "party" && isUnread(c, s)).length);
+/** Talk: Quick dial, yours to arrange, and the Inbox, what's there to answer. */
+function MessagesSidebar() {
+  const list = useStore((s) => s.talkList);
+  const unread = useStore((s) => Object.values(s.channels).filter((c) => (c.kind === "dm" || c.kind === "party") && isUnread(c, s)).length);
   const vm = useVoicemailCount((s) => s.n);
-  const dmsOn = useFeature("dms");
-  const mayDm = useStore((s) => !s.limits || s.limits.dms !== "none") && dmsOn;
-  const mayStart = useAllowed("make_parties");
-  const here = useStore((s) => talkTabs(s).join());
-  const all: [MsgTab, string, number][] = [
-    ["@me", "Direct", dms],
-    ["@parties", "Parties", parties],
-    ["@voicemail", "Voicemail", vm],
-  ];
-  const tabs = all.filter(([t]) => here.split(",").includes(t));
+  const mayAdd = useMayAdd();
+  const tabs = useStore((s) => talkTabs(s).join());
+  const dial = tabs.split(",").some((t) => t === "@me" || t === "@parties");
+  const shown = !dial ? "inbox" : list;
   return (
     <>
       <div className="sidebar-header static">
         <span className="grow">Talk</span>
-        {tab === "@me" && mayDm && (
-          <button className="icon-btn small" title="New message" aria-label="New message" onClick={() => openModal({ kind: "newDm" })}>
-            <Icon name="plus" size={16} />
-          </button>
-        )}
-        {tab === "@parties" && mayStart && (
-          <button className="icon-btn small" title="New party" aria-label="New party" onClick={() => openModal({ kind: "party" })}>
-            <Icon name="plus" size={16} />
+        {mayAdd && (
+          <button className="talk-add" onClick={addSheet}>
+            + Add person or party
           </button>
         )}
       </div>
-      {tabs.length > 1 && (
+      {dial && (
         <div className="msg-tabs" role="tablist">
-          {tabs.map(([t, label, n]) => (
-            <button key={t} role="tab" aria-selected={tab === t} className={"msg-tab" + (tab === t ? " on" : "")} onClick={() => openMessages(t)}>
-              {label}
-              {n > 0 && <span className="badge inline">{n}</span>}
-            </button>
-          ))}
+          <button role="tab" aria-selected={shown === "dial"} className={"msg-tab" + (shown === "dial" ? " on" : "")} onClick={() => openMessages(tabs.startsWith("@me") ? "@me" : "@parties")}>
+            Quick dial
+          </button>
+          <button role="tab" aria-selected={shown === "inbox"} className={"msg-tab" + (shown === "inbox" ? " on" : "")} onClick={() => openVoicemail()}>
+            Inbox
+            {unread + vm > 0 && <span className="badge inline">{unread + vm}</span>}
+          </button>
         </div>
       )}
-      {tab === "@me" ? <DmList /> : tab === "@parties" ? <PartiesSidebar bare /> : <VoicemailInbox />}
+      {shown === "dial" ? <QuickDial /> : <Inbox />}
     </>
   );
 }
 
-
-function DmList() {
-  const channels = useStore((s) => s.channels);
-  const me = useStore((s) => s.me);
-  const dmsOn = useFeature("dms");
-  const bot = useStore((s) => (dmsOn ? s.config.bot : undefined));
-  const selected = useStore((s) => currentChannelId(s));
-  // DMs turned off here, but not between kids and their parents: everyone in the family is
-  // listed, also before the first message
-  const family = useStore((s) => (familyOnly(s) ? s.family : null));
-  const openWith = async (id: string) => {
-    try {
-      selectChannel("@me", (await api("/api/users/@me/channels", { body: { recipient_id: id } })).id);
-    } catch (e: any) {
-      toast(e.message, "error");
-    }
-  };
-  const dms = Object.values(channels)
-    .filter((c) => c.kind === "dm")
-    .sort((a, b) => (b.last_message_id || b.id).localeCompare(a.last_message_id || a.id));
-  const hasBotDm = dms.some((d) => d.recipients?.some((r) => r.is_bot));
-  return (
-    <>
-      <div className="channel-scroll">
-        {bot && !hasBotDm && (
-          <div
-            className="dm-row"
-            onClick={async () => {
-              const dm = await api("/api/bot/dm", { method: "POST" });
-              selectChannel("@me", dm.id);
-            }}
-          >
-            <div className="avatar-fallback round bot-av">
-              <Icon name="bot" size={18} />
-            </div>
-            <span>Chat with {bot.name}</span>
-          </div>
-        )}
-        {dms.map((dm) => {
-          const other = dm.recipients?.find((r) => r.id !== me?.id) || dm.recipients?.[0];
-          return <DmRow key={dm.id} ch={dm} active={selected === dm.id} other={other} />;
-        })}
-        {family
-          ?.filter((u) => !dms.some((d) => d.recipients?.some((r) => r.id === u.id)))
-          .map((u) => (
-            <div key={u.id} className="dm-row" onClick={() => openWith(u.id)}>
-              <Avatar user={u} size={32} status />
-              <span className="ellipsis">{u.display_name}</span>
-            </div>
-          ))}
-        {family ? (
-          <p className="muted small pad">{me?.is_kid ? "Only parents. Nobody else can message you here, and you can't message anyone else." : "Only your kids: DMs are turned off on this instance."}</p>
-        ) : (
-          dms.length === 0 && <p className="muted small pad">No conversations yet. Press + to message someone.</p>
-        )}
-      </div>
-    </>
-  );
-}
 
 /** Can this DM or party be called? (Calls on for the whole instance; a family chat that stayed
  *  while DMs are off is for messages only.) */
@@ -821,22 +752,6 @@ export function RowCall({ channelId, name }: { channelId: string; name: string }
     >
       <Icon name="phone" size={16} />
     </button>
-  );
-}
-
-function DmRow({ ch, active, other }: { ch: Channel; active: boolean; other: any }) {
-  const unread = useStore((s) => isUnread(ch, s));
-  const mentions = useStore((s) => s.mentions[ch.id] || 0);
-  const user = useStore((s) => (other ? s.users[other.id] || other : undefined));
-  return (
-    <div className={"dm-row" + (active ? " active" : "") + (unread ? " unread" : "")} data-cid={ch.id} onClick={() => selectChannel("@me", ch.id)} onContextMenu={(e) => user && userMenu(e, user.id, null)}>
-      <Avatar user={user} size={32} status />
-      <span className="ellipsis">{user?.display_name ?? "Unknown"}</span>
-      {user?.is_bot && <BotTag />}
-      {mentions > 0 && <span className="badge inline">{mentions}</span>}
-      {!user?.is_bot && <WalkieButton channelId={ch.id} name={user?.display_name ?? "them"} />}
-      {!user?.is_bot && <RowCall channelId={ch.id} name={user?.display_name ?? "them"} />}
-    </div>
   );
 }
 

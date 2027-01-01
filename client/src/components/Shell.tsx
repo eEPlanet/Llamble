@@ -10,7 +10,7 @@ import { RecordingBar } from "./RecordingBar";
 import { StageView } from "./StageView";
 import { ForumView } from "./ForumView";
 import { useTalk } from "../walkie";
-import { WalkieIncoming, WalkieTalk } from "./Walkie";
+import { WalkieIncoming, WalkieTalk, WalkieStrip } from "./Walkie";
 import { refreshVoicemailCount, UrgentAlert, useVoicemailCount, VoicemailPage } from "./VoiceMessage";
 import { CallScreens, CallStrip } from "./Calls";
 import { useEffect, useState } from "react";
@@ -150,13 +150,14 @@ export function Shell() {
         )}
       </div>
       <CallStrip />
+      <WalkieStrip />
       <div className="layout">
         {/* phones: picking something in the list opens it full screen */}
         <div
           className="nav-pane"
           onClickCapture={(e) => {
             const row = (e.target as Element).closest(".channel, .dm-row");
-            if (mobile && row && !row.querySelector(".soon-tag") && !(e.target as Element).closest(".row-walkie")) setTimeout(() => showMobileNav(false), 0);
+            if (mobile && row && !row.querySelector(".soon-tag") && !(e.target as Element).closest(".row-walkie, .qd-row")) setTimeout(() => showMobileNav(false), 0);
           }}
         >
           <GuildBar />

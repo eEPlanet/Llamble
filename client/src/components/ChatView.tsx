@@ -7,6 +7,7 @@ import { openMenu, openModal, toast, useUI } from "../ui";
 import { Composer, type ComposerHandle } from "./Composer";
 import { Avatar, BotTag, Icon, formatDay } from "./common";
 import { MessageItem } from "./MessageItem";
+import { openTalk, playRow, stopWalkie, useWalkieRow } from "../walkie";
 import { useCallsIn, userMenu } from "./Sidebar";
 import { joinVoice, useVoice } from "../voice";
 import { WalkieButton } from "./Walkie";
@@ -369,6 +370,15 @@ function MessageList({ channel }: { channel: Channel }) {
           lastDay = day;
           const showUnread = !unreadShown && firstUnread && !m.pending && m.id > firstUnread && m.author.id !== useStore.getState().me?.id;
           if (showUnread) unreadShown = true;
+          // Walkies don't fill the chat: a run of them is one line, with what you missed
+          const walkie = !!m.voice?.walkie && !m.pending;
+          if (walkie && msgs[i - 1]?.voice?.walkie && !showDay && !showUnread) return null;
+          let run: typeof msgs = [];
+          if (walkie) {
+            let j = i + 1;
+            while (j < msgs.length && msgs[j].voice?.walkie && !msgs[j].pending && new Date(msgs[j].created_at).toDateString() === day && msgs[j - 1].id !== firstUnread) j++;
+            run = msgs.slice(i, j);
+          }
           return (
             <div key={m.nonce && m.pending ? "p" + m.nonce : m.id}>
               {showDay && (
@@ -381,12 +391,50 @@ function MessageList({ channel }: { channel: Channel }) {
                   <span>NEW</span>
                 </div>
               )}
-              <MessageItem msg={m} guildId={channel.guild_id} compact={!showDay && !showUnread && shouldGroup(msgs[i - 1], m)} />
+              {walkie ? <WalkieLine channelId={channel.id} run={run} /> : <MessageItem msg={m} guildId={channel.guild_id} compact={!showDay && !showUnread && !msgs[i - 1]?.voice?.walkie && shouldGroup(msgs[i - 1], m)} />}
             </div>
           );
         })}
         {!canSend && <div className="muted small pad">You can read this space but can't send messages here.</div>}
       </div>
+    </div>
+  );
+}
+
+/** "3 Walkie messages · 2 new ▶ Play · Open": the quick way back to what was said. */
+function WalkieLine({ channelId, run }: { channelId: string; run: Message[] }) {
+  const me = useStore((s) => s.me?.id);
+  const [heard, setHeard] = useState<string[]>([]);
+  const playing = useWalkieRow((w) => !!w.playing && run.some((m) => m.id === w.playing));
+  useEffect(() => {
+    const on = (e: Event) => setHeard((h) => [...h, (e as CustomEvent).detail as string]);
+    window.addEventListener("llamble-voicemail-heard", on);
+    return () => window.removeEventListener("llamble-voicemail-heard", on);
+  }, []);
+  const theirs = run.filter((m) => m.author.id !== me);
+  const missed = theirs.filter((m) => !m.voice!.acks.includes(me ?? "") && !heard.includes(m.id));
+  const names = [...new Set(run.map((m) => (m.author.id === me ? "You" : m.author.display_name)))].join(", ");
+  const list = (missed.length ? missed : theirs).flatMap((m) => (m.attachments[0] ? [{ id: m.id, file: m.attachments[0].id, urgent: !!m.voice?.urgent }] : []));
+  return (
+    <div className={"wk-chatline" + (missed.length ? " new" : "")}>
+      <Icon name="walkie" size={16} />
+      <span className="grow ellipsis">
+        <b>
+          {run.length} Walkie message{run.length > 1 ? "s" : ""}
+        </b>{" "}
+        <span className="muted small">
+          {names}
+          {missed.length ? ` · ${missed.length} new` : ""}
+        </span>
+      </span>
+      {list.length > 0 && (
+        <button type="button" className="btn small" onClick={() => (playing ? stopWalkie() : playRow(list))}>
+          <Icon name={playing ? "pause" : "play"} size={13} /> {playing ? "Stop" : "Play"}
+        </button>
+      )}
+      <button type="button" className="btn small link" onClick={() => openTalk(channelId)}>
+        Open
+      </button>
     </div>
   );
 }

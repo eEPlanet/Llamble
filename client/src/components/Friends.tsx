@@ -27,6 +27,10 @@ import { startCall } from "../calls";
 import { ChatView } from "./ChatView";
 import { Avatar, Icon } from "./common";
 import { ProfileCard, useProfile } from "./Profile";
+import { RowActions } from "./Talk";
+import { addPerson, dmWith, openDm, setDial, useTalkLists, loadDial } from "../talk";
+import { openTalk } from "../walkie";
+import { useReach } from "./Walkie";
 import { SafetyLinks } from "./Safety";
 import { block, report, unblock } from "../safety";
 
@@ -54,6 +58,9 @@ export function FriendsSidebar() {
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const peopleName = usePeopleName();
+  useEffect(() => {
+    loadDial();
+  }, []);
   const groups = useMemo(() => {
     const all = Object.values(friends).map((f) => ({
       ...f,
@@ -176,38 +183,36 @@ export function InviteToLlamble() {
   );
 }
 
-/** A favorite: pinned at the top, with Call and Message one tap away. */
+/** A favorite: pinned at the top, with Message, Walkie and Call one tap away. The star puts
+ *  them on Talk's quick dial too. */
 function FavoriteRow({ f, active, status }: { f: Friend; active: boolean; status: string }) {
-  const mayMessage = useCanMessage(f.user.id);
-  const mayCall = useCanCall();
+  const channel = useStore((s) => dmWith(f.user.id, s.channels));
+  const onDial = useTalkLists((t) => !!t.dial?.[f.user.id]?.on);
+  const dmsOn = useFeature("dms");
   return (
-    <div className={"dm-row fav-row" + (active ? " active" : "")} onClick={() => openFriend(f.user.id)} onContextMenu={(e) => openMenu(e, friendMenu(f))}>
+    <div className={"dm-row qd-row fav-row" + (active ? " active" : "")} onClick={() => openFriend(f.user.id)} onContextMenu={(e) => openMenu(e, friendMenu(f))}>
       <Avatar user={f.user} size={36} status />
-      <div className="grow" style={{ minWidth: 0 }}>
+      <div className="grow qd-name">
         <div className="ellipsis">{f.user.display_name}</div>
         <div className="muted small ellipsis">{status === "offline" ? "Offline" : status === "dnd" ? "Do not disturb" : status === "idle" ? "Away" : "Online"}</div>
       </div>
-      <span className="row gap-s" onClick={(e) => e.stopPropagation()}>
-        {mayMessage && (
-          <button className="icon-btn fav-act" title={`Message ${f.user.display_name}`} aria-label={`Message ${f.user.display_name}`} onClick={() => message(f.user.id)}>
-            <Icon name="chat" size={17} />
-          </button>
-        )}
-        {mayCall && (
+      {dmsOn && (
         <button
-          className="icon-btn fav-act call"
-          title={`Call ${f.user.display_name} (press and hold for an urgent call)`}
-          aria-label={`Call ${f.user.display_name}`}
-          onClick={() => call(f.user.id)}
-          onContextMenu={(e) => {
-            e.preventDefault();
-            urgentCall({ userId: f.user.id, name: f.user.display_name });
+          type="button"
+          className={"qd-star" + (onDial ? " on" : "")}
+          aria-pressed={onDial}
+          title={onDial ? "On your quick dial. Tap to take them off" : "Put on your quick dial"}
+          aria-label={onDial ? `Take ${f.user.display_name} off quick dial` : `Put ${f.user.display_name} on quick dial`}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (onDial) void setDial(f.user.id, { on: false });
+            else void addPerson(f.user.id).then(() => toast(`${f.user.display_name} is on your quick dial`));
           }}
         >
-          <Icon name="phone" size={17} />
+          {onDial ? "★" : "☆"}
         </button>
-        )}
-      </span>
+      )}
+      {dmsOn && <RowActions userId={f.user.id} channel={channel} name={f.user.display_name} dialId={f.user.id} />}
     </div>
   );
 }
@@ -228,6 +233,8 @@ function FriendRow({
   status: string;
   game?: string;
 }) {
+  const channel = useStore((s) => dmWith(f.user.id, s.channels));
+  const dmsOn = useFeature("dms");
   const sub =
     f.state === "incoming"
       ? "Wants to be friends"
@@ -244,7 +251,7 @@ function FriendRow({
                 : "Online";
   return (
     <div
-      className={"dm-row" + (active ? " active" : "")}
+      className={"dm-row qd-row" + (active ? " active" : "")}
       data-uid={f.user.id}
       onClick={() => openFriend(f.user.id)}
       onContextMenu={(e) => openMenu(e, friendMenu(f))}
@@ -263,6 +270,7 @@ function FriendRow({
           {sub}
         </div>
       </div>
+      {f.state === "friend" && dmsOn && <RowActions userId={f.user.id} channel={channel} name={f.user.display_name} dialId={f.user.id} />}
       {f.state === "incoming" && (
         <span className="row gap-s" onClick={(e) => e.stopPropagation()}>
           <button
@@ -390,6 +398,9 @@ export function FriendProfile() {
     voiceCh?.guild_id ? s.guilds[voiceCh.guild_id] : undefined,
   );
   const channels = useStore((s) => s.channels);
+  const dmId = useStore((s) => (id ? dmWith(id, s.channels)?.id : undefined));
+  const reach = useReach(dmId ?? "");
+  const walkieOn = useStore((s) => !!s.config.walkie?.on);
   const guilds = useStore((s) => s.guilds);
   const inMyCall = useVoice((v) => !!voiceCh && v.channelId === voiceCh.id);
   const [mutual, setMutual] = useState<string[]>([]);
@@ -493,6 +504,17 @@ export function FriendProfile() {
             {mayMessage && (
               <button className="btn primary" onClick={() => message(user.id)}>
                 <Icon name="chat" size={16} /> Message
+              </button>
+            )}
+            {walkieOn && mayMessage && (!dmId || reach) && (
+              <button
+                className="btn"
+                onClick={async () => {
+                  const d = await openDm(user.id);
+                  if (d) openTalk(d);
+                }}
+              >
+                <Icon name="walkie" size={16} /> Walkie
               </button>
             )}
             {mayCall && (

@@ -372,7 +372,8 @@ export function VoicemailInbox() {
   const [open, setOpen] = useState<string | null>(null);
   const me = useStore((s) => s.me?.id);
   const channels = useStore((s) => s.channels);
-  const load = () => api("/api/voicemail").then(setList).catch(() => setList([]));
+  // (missed Walkies are listed under Walkie, not here)
+  const load = () => api("/api/voicemail").then((l: Message[]) => setList(l.filter((m) => !m.voice?.walkie))).catch(() => setList([]));
   useEffect(() => {
     load();
     const on = () => load();
@@ -393,13 +394,13 @@ export function VoicemailInbox() {
       .then(() => {
         setList((l) => l?.filter((x) => x.id !== m.id) ?? l);
         refreshVoicemailCount();
-        toast((m.voice?.walkie ? "Taken out of Voicemail." : "Voicemail deleted.") + " It's still in your chat with " + m.author.display_name + ".");
+        toast("Voicemail deleted. It's still in your chat with " + m.author.display_name + ".");
       })
       .catch((e) => toast(e.message, "error"));
   return (
     <div className="channel-scroll vm-list">
       {list === null && <p className="muted small pad">Loading…</p>}
-      {list?.length === 0 && <p className="muted small pad">No voicemail. When someone calls and you don't answer, the message they leave shows up here. So do Walkie messages you missed.</p>}
+      {list?.length === 0 && <p className="muted small pad">No voicemail. When someone calls and you don't answer, the message they leave shows up here.</p>}
       {list?.map((m) => {
         const ch = channels[m.channel_id];
         const heard = !!me && m.voice!.acks.includes(me);
@@ -414,7 +415,6 @@ export function VoicemailInbox() {
                   {m.author.display_name} {!heard && <span className="vmail-new">NEW</span>}
                 </span>
                 <span className="muted small ellipsis">
-                  {m.voice?.walkie ? "Walkie · " : ""}
                   {fmtWhen(m.created_at)} · {fmtMs(m.voice!.duration_ms)}
                   {where ? ` · ${where}` : ""}
                 </span>
@@ -452,9 +452,9 @@ export function VoicemailInbox() {
 export function VoicemailPage() {
   return (
     <div className="empty-main">
-      <div className="empty-art">📞</div>
-      <h2>Voicemail</h2>
-      <p className="muted">Messages people left when you didn't answer. Pick one on the left to play it, save it as an MP3 or delete it.</p>
+      <div className="empty-art">📥</div>
+      <h2>Inbox</h2>
+      <p className="muted">Your conversations, with what's waiting for you first. Pick one on the left.</p>
     </div>
   );
 }

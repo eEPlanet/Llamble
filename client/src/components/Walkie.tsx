@@ -2,11 +2,12 @@
 // coming in, and Settings → Walkie. The rest is walkie.ts.
 import { useEffect, useRef, useState } from "react";
 import { androidSend, isAndroidApp, onAndroid } from "../android";
+import { api } from "../api";
 import { fmtMs } from "../voicemsg";
-import { closeTalk, hear, later, letGo, loadWalkie, openTalk, press, saveWalkie, stopWalkie, talkLevel, talkMs, useTalk, useWalkie, useWalkieIn, type KidWalkie, type WalkieChoice, type WalkiePrefs } from "../walkie";
+import { closeTalk, hear, later, letGo, loadWalkie, openTalk, playRow, press, saveWalkie, stopWalkie, talkLevel, talkMs, useTalk, useWalkie, useWalkieIn, useWalkieRow, type KidWalkie, type WalkieChoice, type WalkiePrefs } from "../walkie";
 import { useNow, when, type Now } from "../silence";
 import { useStore } from "../store";
-import { closeModal, openModal } from "../ui";
+import { closeModal, openModal, toast } from "../ui";
 import type { Channel, Message } from "../types";
 import { Avatar, Icon, Toggle } from "./common";
 
@@ -109,8 +110,95 @@ export function WalkieReceipts({ msg, big }: { msg: Message; big?: boolean }) {
   );
 }
 
-/** The screen while you hold the button, or after a tap on it: a face, a big button, and what
- *  became of the last one. */
+/** What was said here, and who else has this screen open. Asked again every few seconds. */
+function useScreen(channelId: string | null, visible: boolean) {
+  const [d, setD] = useState<{ cid: string; history: Message[]; here: string[]; heard: string[] } | null>(null);
+  const last = useStore((s) => (channelId ? s.channels[channelId]?.last_message_id : undefined));
+  const again = useRef<() => void>(() => {});
+  useEffect(() => {
+    if (!channelId) return;
+    let gone = false;
+    again.current = () =>
+      void api(`/api/talk/walkie/${channelId}?open=${visible && document.visibilityState === "visible"}`)
+        .then((x) => !gone && setD({ cid: channelId, ...x }))
+        .catch(() => {});
+    again.current();
+    const t = setInterval(() => again.current(), 8000);
+    const heard = () => again.current();
+    window.addEventListener("llamble-voicemail-heard", heard);
+    return () => {
+      gone = true;
+      clearInterval(t);
+      window.removeEventListener("llamble-voicemail-heard", heard);
+    };
+  }, [channelId, visible, last]);
+  return d && d.cid === channelId ? d : null;
+}
+
+function History({ list, heard }: { list: Message[]; heard: string[] }) {
+  const me = useStore((s) => s.me?.id);
+  const playing = useWalkieRow((w) => w.playing);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (box.current) box.current.scrollTop = box.current.scrollHeight;
+  }, [list.length]);
+  if (!list.length) return null;
+  return (
+    <div className="wk-history" ref={box}>
+      {list.map((m) => {
+        const file = m.attachments[0];
+        const mine = m.author.id === me;
+        const fresh = !mine && !heard.includes(m.id);
+        return (
+          <div key={m.id} className={"wk-h" + (fresh ? " new" : "")}>
+            <button
+              type="button"
+              className="wk-h-play"
+              disabled={!file}
+              aria-label={`Play ${mine ? "yours" : m.author.display_name} from ${new Date(m.created_at).toLocaleTimeString()}`}
+              onClick={() => (playing === m.id ? stopWalkie() : file && playRow([{ id: m.id, file: file.id, urgent: !!m.voice?.urgent }]))}
+            >
+              <Icon name={playing === m.id ? "pause" : "play"} size={16} />
+            </button>
+            <span className="grow ellipsis">
+              <b>{mine ? "You" : m.author.display_name}</b>{" "}
+              <span className="muted small">
+                {new Date(m.created_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} · {fmtMs(m.voice?.duration_ms ?? 0)}
+              </span>
+              {m.voice?.transcript && <span className="muted small wk-h-text">{m.voice.transcript}</span>}
+            </span>
+            {fresh && <span className="vmail-new">NEW</span>}
+            <button type="button" className="btn small link" title="Keep it from deleting itself" onClick={() => api(`/api/walkie/${m.id}/keep`, { body: { on: !m.voice?.walkie?.kept } }).catch((e) => toast(e.message, "error"))}>
+              {m.voice?.walkie?.kept ? "Kept" : "Keep"}
+            </button>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** "Walkie with Papa · Open": the screen, put aside. */
+export function WalkieStrip() {
+  const cid = useTalk((t) => t.channelId);
+  const min = useTalk((t) => t.minimized);
+  const ch = useStore((s) => (cid ? s.channels[cid] : undefined));
+  const me = useStore((s) => s.me?.id);
+  if (!cid || !min || !ch) return null;
+  return (
+    <div className="wk-strip" role="status">
+      <button type="button" className="wk-strip-main" onClick={() => openTalk(cid)}>
+        <Icon name="walkie" size={16} /> Walkie with {nameOf(ch, me)}
+        <span className="wk-strip-open">Open</span>
+      </button>
+      <button type="button" className="icon-btn" aria-label="Close Walkie" onClick={closeTalk}>
+        <Icon name="x" size={16} />
+      </button>
+    </div>
+  );
+}
+
+/** The one Walkie screen: who, whether they're there, what was said, and the big button. */
 export function WalkieTalk() {
   const { channelId, phase, away, urgent, sentId } = useTalk();
   const ch = useStore((s) => (channelId ? s.channels[channelId] : undefined));
@@ -120,6 +208,9 @@ export function WalkieTalk() {
   const ok = useReach(channelId ?? "");
   const secs = useWalkie((w) => w.reach[channelId ?? ""] ?? 30);
   const hold = useHold(channelId ?? "");
+  const minimized = useTalk((t) => t.minimized);
+  const screen = useScreen(channelId, !minimized);
+  const presence = useStore((s) => (user ? s.presences[user.id] : undefined));
   const [ms, setMs] = useState(0);
   const [bars, setBars] = useState<number[]>(() => Array(21).fill(0));
   useEffect(() => {
@@ -132,7 +223,7 @@ export function WalkieTalk() {
   }, [phase]);
   useEffect(() => {
     if (!channelId) return;
-    const key = (e: KeyboardEvent) => e.key === "Escape" && closeTalk();
+    const key = (e: KeyboardEvent) => e.key === "Escape" && useTalk.setState({ minimized: true });
     const hide = () => document.visibilityState === "hidden" && letGo(true); // never record unseen
     window.addEventListener("keydown", key);
     document.addEventListener("visibilitychange", hide);
@@ -143,18 +234,28 @@ export function WalkieTalk() {
       document.removeEventListener("visibilitychange", hide);
     };
   }, [channelId]);
-  if (!channelId || !ch) return null;
+  if (!channelId || !ch || minimized) return null;
   const name = nameOf(ch, me);
+  // what they're up to, and never anything about who silenced whom
+  const here = screen?.here.length ?? 0;
+  const there = here ? (ch.kind === "party" ? `${here} ha${here > 1 ? "ve" : "s"} Walkie open` : "Has Walkie open · can answer now") : ch.kind === "party" ? "" : !presence || presence === "offline" ? "Offline" : presence === "idle" ? "Away" : "Online";
   const talking = phase === "talking";
   const line = talking ? (away ? "Let go to throw it away" : "Talk now") : phase === "opening" ? "Opening the microphone…" : phase === "sending" ? "Sending…" : sent ? null : ok ? (ch.kind === "party" ? "Everyone here who has Walkie on hears it" : "Hold the button and talk") : "Walkie is off for them right now";
   return (
     <div className="call-screen wk-screen" role="dialog" aria-label={`Walkie ${name}`}>
-      <button className="icon-btn wk-close" aria-label="Close" onClick={closeTalk}>
-        <Icon name="x" size={22} />
-      </button>
+      <span className="wk-close">
+        <button type="button" className="btn small" onClick={() => useTalk.setState({ minimized: true })}>
+          Minimize
+        </button>
+        <button className="icon-btn" aria-label="Close" onClick={closeTalk}>
+          <Icon name="x" size={22} />
+        </button>
+      </span>
       <div className="call-card">
         {user ? <Avatar user={user} size={96} /> : <div className="avatar-fallback round party-av wk-party">{name.slice(0, 2).toUpperCase()}</div>}
         <div className="call-name">{name}</div>
+        {there && <div className={"wk-there" + (here ? " here" : "")}>{there}</div>}
+        {screen && <History list={screen.history} heard={screen.heard} />}
         <div className={"wk-line" + (talking ? (away ? " bad" : " ok") : "")} aria-live="polite">
           {line ?? (sent && <WalkieReceipts msg={sent} big />)}
         </div>

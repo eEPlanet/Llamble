@@ -8,6 +8,10 @@ import { useShallow } from "zustand/react/shallow";
 import { KidChats } from "./Family";
 import { RecoveryCodeNotice } from "./Recovery";
 import { PartyModal, NewDmModal } from "./Friends";
+import { TalkAddModal } from "./Talk";
+import { openTalk } from "../walkie";
+import { useReach } from "./Walkie";
+import { dmWith, openDm } from "../talk";
 import { ShareModal } from "./Share";
 import { useEffect, useState, useMemo } from "react";
 import { api, media, session } from "../api";
@@ -94,6 +98,8 @@ function ModalBody({ m }: { m: ModalSpec }) {
       return <ShareModal msg={m.msg} />;
     case "party":
       return <PartyModal partyId={m.partyId} with={m.with} />;
+    case "talkAdd":
+      return <TalkAddModal />;
     case "newDm":
       return <NewDmModal />;
     case "addAppSpace":
@@ -734,6 +740,9 @@ function Profile({ userId, guildId }: { userId: string; guildId: string | null }
   const prof = useProfile(user && !user.is_bot ? userId : null);
   const mayMessage = useCanMessage(userId);
   const mayCall = useCanCall();
+  const dmId = useStore((s) => dmWith(userId, s.channels)?.id);
+  const reach = useReach(dmId ?? "");
+  const walkieOn = useStore((s) => !!s.config.walkie?.on);
   if (!user) return null;
   const toggleRole = (rid: string, has: boolean) =>
     api(`/api/guilds/${guildId}/members/${userId}/roles/${rid}`, { method: has ? "DELETE" : "PUT" }).catch((e) => toast(e.message, "error"));
@@ -803,6 +812,17 @@ function Profile({ userId, guildId }: { userId: string; guildId: string | null }
             <button className="btn primary wide" onClick={message}>
               <Icon name="chat" size={18} /> Message
             </button>
+            )}
+            {!user.is_bot && walkieOn && mayMessage && (!dmId || reach) && (
+              <button
+                className="btn wide"
+                onClick={async () => {
+                  const id = await openDm(userId);
+                  if (id) (closeModal(), openTalk(id));
+                }}
+              >
+                <Icon name="walkie" size={18} /> Walkie
+              </button>
             )}
             {!user.is_bot && mayCall && (
               <button className="btn green wide" onClick={call}>

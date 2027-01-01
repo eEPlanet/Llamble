@@ -75,8 +75,10 @@ interface TalkState {
   urgent: boolean;
   /** the last one sent from this screen */
   sentId: string | null;
+  /** put aside: a bar at the top takes you back */
+  minimized: boolean;
 }
-export const useTalk = create<TalkState>(() => ({ channelId: null, phase: "idle", away: false, urgent: false, sentId: null }));
+export const useTalk = create<TalkState>(() => ({ channelId: null, phase: "idle", away: false, urgent: false, sentId: null, minimized: false }));
 
 let rec: Recording | null = null;
 // each hold has a number: letting go before the microphone opened ends that hold, not the next
@@ -87,10 +89,11 @@ let limit = 0;
 
 export function openTalk(channelId: string) {
   if (useTalk.getState().channelId !== channelId) useTalk.setState({ channelId, urgent: false, sentId: null, away: false });
+  useTalk.setState({ minimized: false });
 }
 export function closeTalk() {
   letGo(true);
-  useTalk.setState({ channelId: null, urgent: false, sentId: null, away: false, phase: "idle" });
+  useTalk.setState({ channelId: null, urgent: false, sentId: null, away: false, phase: "idle", minimized: false });
 }
 
 /** The button went down: the microphone opens now, and closes when it's let go. */
@@ -285,6 +288,42 @@ export function hear(n: WalkieIn) {
   useWalkieIn.setState((s) => ({ waiting: s.waiting.filter((w) => w.message_id !== n.message_id), playing: n }));
   play(n, false);
 }
+
+/** Play these one after another (the ones you missed), marking each heard. Stops at Stop. */
+export function playRow(list: { id: string; file: string; urgent: boolean }[]) {
+  stopWalkie();
+  const run = ++row;
+  const step = (i: number) => {
+    const n = list[i];
+    if (!n || run !== row) return void useWalkieRow.setState({ playing: null });
+    const a = new Audio(media(`/api/files/${n.file}`));
+    player = a;
+    useWalkieRow.setState({ playing: n.id });
+    let heard = false;
+    const next = () => {
+      if (player === a) player = null;
+      step(i + 1);
+    };
+    a.onplaying = () => {
+      if (heard) return;
+      heard = true;
+      became(n.id, "heard");
+      window.dispatchEvent(new CustomEvent("llamble-voicemail-heard", { detail: n.id }));
+    };
+    a.onended = next;
+    a.onerror = next;
+    a.onpause = () => {
+      if (a.ended) return;
+      row++;
+      if (player === a) player = null;
+      useWalkieRow.setState({ playing: null });
+    };
+    a.play().catch(next);
+  };
+  step(0);
+}
+let row = 0;
+export const useWalkieRow = create<{ playing: string | null }>(() => ({ playing: null }));
 
 /** Stop what's playing (the rest of the line is dropped too: it's all in the chat). */
 export function stopWalkie() {

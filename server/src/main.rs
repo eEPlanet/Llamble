@@ -29,6 +29,7 @@ mod restrict;
 mod settings;
 mod shows;
 mod spaces;
+mod talk;
 mod town;
 mod soundboard;
 mod state;
@@ -180,6 +181,7 @@ async fn run() -> anyhow::Result<()> {
     voicebot::migrate(&state.db).await?;
     tts::migrate(&state.db).await?;
     walkie::migrate(&state.db).await?;
+    talk::migrate(&state.db).await?;
     silence::migrate(&state.db).await?;
     whatsnew::migrate(&state.db).await?;
     settings::load_into_cache(&state).await;
