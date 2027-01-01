@@ -118,6 +118,10 @@ pub struct ServerSettings {
     /// Walkie recordings nobody chose to keep delete themselves after this many hours
     #[serde(default = "default_walkie_keep_hours")]
     pub walkie_keep_hours: u32,
+    /// when Calls were last switched off (ms; 0: they're on, or were off before this was
+    /// noted). Voicemail goes VOICEMAIL_DAYS after that unless they come back on.
+    #[serde(default)]
+    pub calls_off_at: i64,
     /// legal hold: anything deleted (messages and their uploads, by anyone, for any reason)
     /// is hidden from everyone but kept for hold_days, readable only by the Master Admin.
     /// Off by default: deleted means gone.
@@ -222,6 +226,7 @@ impl ServerSettings {
             games_warm_minutes: default_warm_minutes(),
             games_lobby_idle_minutes: default_lobby_idle_minutes(),
             walkie_keep_hours: default_walkie_keep_hours(),
+            calls_off_at: 0,
             hold_deleted: false,
             hold_days: default_hold_days(),
             play_signups_open: false,

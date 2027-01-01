@@ -12,6 +12,7 @@ export interface Page {
   games_linked: boolean;
   kids: boolean;
   in_use: Record<string, number>;
+  recordings?: Recordings;
 }
 
 const people = (n: number) => (n === 1 ? "1 person is" : `${n} people are`);
@@ -30,7 +31,7 @@ export const OFF: Partial<Record<Key, { name: string; points: string[]; now: (n:
   },
   calls: {
     name: "calls",
-    points: ["The call buttons disappear for everyone, you included. Voicemail stays only if Walkie is on, for missed Walkie messages.", "Nobody can call, even from an older app.", "Voicemails are kept, and come back if you turn calls on again."],
+    points: ["The call buttons disappear for everyone, you included. Voicemail stays only if Walkie is on, for missed Walkie messages.", "Nobody can call, even from an older app.", "Voicemail is hidden, and deleted after 30 days unless calls come back on."],
     now: (n) => `${people(n)} in a call now. It ends.`,
   },
   walkie: {
@@ -73,14 +74,30 @@ export const OFF: Partial<Record<Key, { name: string; points: string[]; now: (n:
 };
 
 /** "Turn off DMs?" with what happens, and who is in it right now. */
-export function askOff(going: Key[], use: Record<string, number>, onConfirm: () => Promise<void>) {
+export interface Recordings {
+  walkie: number;
+  voicemail: number;
+  walkie_hours: number;
+  voicemail_days: number;
+}
+
+/** What happens to what was already recorded. */
+const kept = (k: Key, r?: Recordings) => {
+  if (k === "walkie" && r?.walkie)
+    return [`There ${r.walkie === 1 ? "is 1 Walkie recording" : `are ${r.walkie} Walkie recordings`}. They're hidden now, and still delete themselves ${r.walkie_hours % 24 ? `${r.walkie_hours} hours` : `${r.walkie_hours / 24} days`} after they were sent, unless someone kept them. Turn Walkie back on to see what's left.`];
+  if (k === "calls" && r?.voicemail)
+    return [`There ${r.voicemail === 1 ? "is 1 voicemail" : `are ${r.voicemail} voicemails`}. ${r.voicemail === 1 ? "It's" : "They're"} hidden now, and DELETED after ${r.voicemail_days} days unless you turn calls back on before then.`];
+  return [];
+};
+
+export function askOff(going: Key[], use: Record<string, number>, onConfirm: () => Promise<void>, recordings?: Recordings) {
   const words = going.map((k) => OFF[k]!.name);
   const what = words.length === 1 ? words[0] : words.length === 2 ? words.join(" and ") : `${words.length} features`;
   openModal({
     kind: "confirm",
     title: `Turn off ${what}?`,
     body: words.length > 2 ? `${words.join(", ").replace(/, ([^,]*)$/, " and $1").replace(/^./, (c) => c.toUpperCase())}.` : "",
-    points: going.flatMap((k) => [...OFF[k]!.points, ...(use[k] ? [OFF[k]!.now(use[k])] : [])]),
+    points: going.flatMap((k) => [...OFF[k]!.points, ...kept(k, recordings), ...(use[k] ? [OFF[k]!.now(use[k])] : [])]),
     danger: true,
     confirmLabel: `Turn off ${what}`,
     onConfirm,
@@ -135,12 +152,13 @@ export function FeaturesPage() {
   const save = async () => {
     setBusy(true);
     let use = p.in_use;
+    let recordings = p.recordings;
     // (who is in what right now, not when the page was opened)
-    await api("/api/admin/features").then((r: Page) => (use = r.in_use)).catch(() => {});
+    await api("/api/admin/features").then((r: Page) => ((use = r.in_use), (recordings = r.recordings))).catch(() => {});
     setBusy(false);
     const going = changed.filter((k) => !on[k] && OFF[k]);
     if (!going.length) return put().catch((e) => toast(e.message, "error"));
-    askOff(going, use, put);
+    askOff(going, use, put, recordings);
   };
 
   const talking = on.dms || on.parties;

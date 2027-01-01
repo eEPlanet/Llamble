@@ -1,3 +1,4 @@
+import { featureOn } from "../features";
 import { partyMenuItems } from "./Friends";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../api";
@@ -371,6 +372,8 @@ function MessageList({ channel }: { channel: Channel }) {
           const showUnread = !unreadShown && firstUnread && !m.pending && m.id > firstUnread && m.author.id !== useStore.getState().me?.id;
           if (showUnread) unreadShown = true;
           // Walkies don't fill the chat: a run of them is one line, with what you missed
+          // (what's turned off for this instance isn't shown; it isn't deleted by hiding it)
+          if ((m.voice?.walkie && !useStore.getState().config.walkie?.on) || (m.voice?.voicemail && !featureOn("calls"))) return null;
           const walkie = !!m.voice?.walkie && !m.pending;
           if (walkie && msgs[i - 1]?.voice?.walkie && !showDay && !showUnread) return null;
           let run: typeof msgs = [];

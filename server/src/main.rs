@@ -416,6 +416,10 @@ async fn janitor(state: Shared) {
         }
         stafflog::purge(&state).await;
         duties::purge(&state).await;
+        let vm = features::clean_up_voicemail(&state).await;
+        if vm > 0 {
+            tracing::info!("Calls are off: removed {vm} voicemails");
+        }
         let walkies = walkie::clean_up(&state).await;
         if walkies > 0 {
             tracing::info!("Walkie: removed {walkies} old recordings");

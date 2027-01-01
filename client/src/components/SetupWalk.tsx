@@ -261,8 +261,8 @@ function What(nav: Nav) {
       await nav.next("3");
     };
     // someone is in it right now (the walkthrough can be run again later): say what happens
-    const going = changed.filter((k) => !on[k] && p.in_use[k]);
-    if (going.length) askOff(going, p.in_use, put);
+    const going = changed.filter((k) => !on[k] && (p.in_use[k] || (k === "walkie" && p.recordings?.walkie) || (k === "calls" && p.recordings?.voicemail)));
+    if (going.length) askOff(going, p.in_use, put, p.recordings);
     else await put();
   };
   const talking = on.dms || on.parties;

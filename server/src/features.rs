@@ -287,6 +287,31 @@ async fn in_use(state: &Shared) -> Value {
     })
 }
 
+/// Voicemail stays this long after Calls are switched off, then deletes itself.
+pub const VOICEMAIL_DAYS: i64 = 30;
+
+/// What there is to lose, said before Walkie or Calls are switched off.
+async fn recordings(state: &Shared) -> Value {
+    let count = |col: &'static str| async move {
+        let sql = format!("SELECT COUNT(*) FROM voice_notes WHERE {col} = 1");
+        sqlx::query_scalar::<_, i64>(&sql).fetch_one(&state.db).await.unwrap_or(0)
+    };
+    json!({ "walkie": count("walkie").await, "voicemail": count("voicemail").await, "walkie_hours": state.s().walkie_keep_hours, "voicemail_days": VOICEMAIL_DAYS })
+}
+
+/// Delete the voicemail of an instance whose Calls have been off for VOICEMAIL_DAYS.
+pub async fn clean_up_voicemail(state: &Shared) -> usize {
+    let s = state.s();
+    if s.features.calls || s.calls_off_at == 0 || crate::error::now_ms() - s.calls_off_at < VOICEMAIL_DAYS * 86_400_000 {
+        return 0;
+    }
+    let ids: Vec<String> = sqlx::query_scalar("SELECT message_id FROM voice_notes WHERE voicemail = 1 LIMIT 5000").fetch_all(&state.db).await.unwrap_or_default();
+    for id in &ids {
+        crate::api::messages::remove_message(state, id).await;
+    }
+    ids.len()
+}
+
 async fn page(state: &Shared) -> ApiResult<Value> {
     let s = state.s();
     let kids: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE is_kid = 1").fetch_one(&state.db).await?;
@@ -299,6 +324,7 @@ async fn page(state: &Shared) -> ApiResult<Value> {
         "games_linked": crate::games::store::linked(state).await.is_some(),
         "kids": kids > 0,
         "in_use": in_use(state).await,
+        "recordings": recordings(state).await,
     }))
 }
 
@@ -334,6 +360,7 @@ pub async fn put(State(state): State<Shared>, auth: AuthUser, Json(r): Json<Chan
     }
     let mut s = state.s();
     let before = json!(s);
+    let had_calls = s.features.calls;
     let f = &mut s.features;
     for (to, v) in [
         (&mut f.dms, r.dms),
@@ -353,6 +380,11 @@ pub async fn put(State(state): State<Shared>, auth: AuthUser, Json(r): Json<Chan
         if let Some(v) = v {
             *to = v;
         }
+    }
+    if s.features.calls {
+        s.calls_off_at = 0;
+    } else if had_calls {
+        s.calls_off_at = crate::error::now_ms();
     }
     crate::settings::save(&state, &s).await?;
     crate::stafflog::settings_changed(&state, &auth.id, &before, &json!(s)).await;
