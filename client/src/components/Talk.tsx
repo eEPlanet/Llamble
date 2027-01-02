@@ -10,6 +10,7 @@ import { closeModal, openMenu, openModal, toast } from "../ui";
 import { useVoice } from "../voice";
 import { fmtMs } from "../voicemsg";
 import { openTalk } from "../walkie";
+import { Arranged, ListSearch, MoreButton, type RowTools } from "./Arrange";
 import { Avatar, Icon, PartyAvatar } from "./common";
 import { useMayInvite } from "./Friends";
 import { VoicemailInbox } from "./VoiceMessage";
@@ -131,106 +132,30 @@ export function RowActions({ userId, channel, name, dialId }: { userId?: string;
 
 const showProfile = (e: { kind: Kind; id: string }) => openPage(e.kind, e.id);
 
-function menuFor(e: Entry, pins: string[]) {
-  const at = pins.indexOf(e.id);
-  const move = (by: number) => {
-    const next = [...pins];
-    next.splice(at, 1);
-    next.splice(at + by, 0, e.id);
-    orderPins(next);
-  };
-  return [
-    { label: e.pinned != null ? "Unpin" : "Pin to the top", onClick: () => void setDial(e.id, { pinned: e.pinned == null }) },
-    ...(at > 0 ? [{ label: "Move up", onClick: () => move(-1) }] : []),
-    ...(at >= 0 && at < pins.length - 1 ? [{ label: "Move down", onClick: () => move(1) }] : []),
-    { label: e.kind === "party" ? "Party page" : "Profile", onClick: () => showProfile(e) },
-    { label: "Take off quick dial", danger: true, onClick: () => void setDial(e.id, { on: false }) },
-  ];
-}
-
-/** Press and hold a row: the menu; hold a pinned row and move: drag it where you want it. */
-function useHoldRow(e: Entry, pins: string[], drag: { start: (id: string) => void; over: (x: number, y: number) => void; end: (moved: boolean) => void }) {
-  const ref = useRef<HTMLDivElement>(null);
-  const st = useRef<{ x: number; y: number; timer: number; held: boolean; moved: boolean; touch: boolean } | null>(null);
-  const swallow = useRef(false);
-  useEffect(() => {
-    // a finger that has picked a row up drags the row, not the list
-    const el = ref.current;
-    const stop = (ev: TouchEvent) => st.current?.held && ev.preventDefault();
-    el?.addEventListener("touchmove", stop, { passive: false });
-    return () => el?.removeEventListener("touchmove", stop);
-  }, []);
-  const done = (ev: React.PointerEvent | null) => {
-    const s = st.current;
-    st.current = null;
-    if (!s) return;
-    clearTimeout(s.timer);
-    if (!s.held) return;
-    swallow.current = true;
-    setTimeout(() => (swallow.current = false), 400);
-    drag.end(s.moved);
-    if (!s.moved && s.touch && ev) openMenu(ev, menuFor(e, pins));
-  };
-  return {
-    ref,
-    onPointerDown: (ev: React.PointerEvent) => {
-      if (ev.button !== 0 || (ev.target as Element).closest(".qd-acts")) return;
-      const el = ev.currentTarget as HTMLElement;
-      const id = ev.pointerId;
-      const touch = ev.pointerType !== "mouse";
-      const s = { x: ev.clientX, y: ev.clientY, timer: 0, held: false, moved: false, touch };
-      if (touch)
-        s.timer = window.setTimeout(() => {
-          s.held = true;
-          el.setPointerCapture?.(id);
-          navigator.vibrate?.(30);
-          if (e.pinned != null) drag.start(e.id);
-        }, 420);
-      st.current = s;
-    },
-    onPointerMove: (ev: React.PointerEvent) => {
-      const s = st.current;
-      if (!s) return;
-      const far = Math.hypot(ev.clientX - s.x, ev.clientY - s.y) > 8;
-      if (!s.held) {
-        if (!far) return;
-        if (s.touch || e.pinned == null) return done(null); // scrolling
-        s.held = true;
-        (ev.currentTarget as HTMLElement).setPointerCapture?.(ev.pointerId);
-        drag.start(e.id);
-      }
-      if (far) s.moved = true;
-      if (e.pinned != null && s.moved) drag.over(ev.clientX, ev.clientY);
-    },
-    onPointerUp: done,
-    onPointerCancel: () => done(null),
-    onClickCapture: (ev: React.MouseEvent) => {
-      if (swallow.current) (ev.preventDefault(), ev.stopPropagation());
-    },
-    onContextMenu: (ev: React.MouseEvent) => {
-      ev.preventDefault();
-      if (!st.current?.touch) openMenu(ev, menuFor(e, pins));
-    },
-  };
-}
-
-function DialRow({ e, pins, drag, dragging }: { e: Entry; pins: string[]; drag: Parameters<typeof useHoldRow>[2]; dragging: boolean }) {
+function DialRow({ e, tools }: { e: Entry; tools: RowTools }) {
   const presence = useStore((s) => (e.kind === "person" ? s.presences[e.id] : undefined));
   const live = useStore((s) => (e.user ? s.users[e.id] ?? e.user : undefined));
-  const hold = useHoldRow(e, pins, drag);
   const sub = e.kind === "party" ? peopleCount(e.channel) : statusWord(presence);
+  const pin = e.pinned != null;
+  const menu = (ev: React.MouseEvent) =>
+    tools.menu(
+      ev,
+      [{ label: pin ? "Unpin" : "Pin to the top", onClick: () => void setDial(e.id, { pinned: !pin }) }],
+      [
+        { label: e.kind === "party" ? "Party page" : "Profile", onClick: () => showProfile(e) },
+        { label: "Take off quick dial", danger: true, onClick: () => void setDial(e.id, { on: false }) },
+      ],
+    );
   return (
-    <div className={"dm-row qd-row" + (dragging ? " dragging" : "")} data-qd={e.id} data-cid={e.channel?.id} onClick={() => showProfile(e)} {...hold}>
-      {e.kind === "person" ? (
-        <Avatar user={live} size={36} status />
-      ) : (
-        <PartyAvatar iconId={e.channel?.icon_file_id} />
-      )}
+    <div className={"dm-row qd-row li-row" + (tools.dragging ? " dragging" : "")} data-qd={e.id} data-cid={e.channel?.id} onClick={() => showProfile(e)} onContextMenu={menu}>
+      {tools.handle}
+      {e.kind === "person" ? <Avatar user={live} size={36} status /> : <PartyAvatar iconId={e.channel?.icon_file_id} />}
       <div className="grow qd-name">
         <div className="ellipsis">{e.kind === "person" ? live?.display_name : e.name}</div>
         <div className="muted small ellipsis">{sub}</div>
       </div>
       <RowActions userId={e.kind === "person" ? e.id : undefined} channel={e.channel} name={e.name} dialId={e.id} />
+      <MoreButton name={e.name} onClick={menu} />
     </div>
   );
 }
@@ -248,49 +173,35 @@ export function QuickDial() {
   const mayAdd = useMayAdd();
   const [filter, setFilter] = useState<Filter>((localStorage.getItem("llamble.dialFilter") as Filter) || "all");
   const pick = (f: Filter) => (localStorage.setItem("llamble.dialFilter", f), setFilter(f));
-  const pinnedAll = entries.filter((e) => e.pinned != null).sort((a, b) => a.pinned! - b.pinned!);
-  // while one is being dragged, this is the order on screen
-  const [order, setOrder] = useState<{ id: string; ids: string[] } | null>(null);
-  const orderRef = useRef(order);
-  orderRef.current = order;
-  const drag = {
-    start: (id: string) => setOrder({ id, ids: pinnedAll.map((e) => e.id) }),
-    over: (x: number, y: number) => {
-      const to = document.elementFromPoint(x, y)?.closest("[data-qd]")?.getAttribute("data-qd");
-      setOrder((o) => {
-        if (!o || !to || to === o.id || !o.ids.includes(to)) return o;
-        const ids = o.ids.filter((i) => i !== o.id);
-        ids.splice(o.ids.indexOf(to), 0, o.id);
-        return { ...o, ids };
-      });
-    },
-    end: (moved: boolean) => {
-      const o = orderRef.current;
-      setOrder(null);
-      if (o && moved) orderPins(o.ids);
-    },
-  };
-  const shown = (list: Entry[]) => list.filter((e) => filter === "all" || !partiesOn || e.kind === filter);
-  const pinned = order ? (order.ids.map((id) => pinnedAll.find((e) => e.id === id)).filter(Boolean) as Entry[]) : shown(pinnedAll);
-  const others = shown(entries.filter((e) => e.pinned == null)).sort((a, b) => b.uses - a.uses || a.name.localeCompare(b.name));
-  const pins = pinnedAll.map((e) => e.id);
-  const row = (e: Entry) => <DialRow key={e.id} e={e} pins={pins} drag={drag} dragging={order?.id === e.id} />;
+  const [query, setQuery] = useState("");
+  const presences = useStore((s) => s.presences);
+  const me = useStore((s) => s.me?.id);
+  const pinOrder = entries.filter((e) => e.pinned != null).sort((a, b) => a.pinned! - b.pinned!).map((e) => e.id);
+  const online = (id?: string) => !!id && id !== me && (presences[id] || "offline") !== "offline";
+  const items = entries.map((e) => ({ ...e, online: e.kind === "person" ? online(e.id) : !!e.channel?.recipients?.some((r) => online(r.id)) }));
   const parties = entries.some((e) => e.kind === "party");
   return (
     <div className="channel-scroll qd-list">
-      {partiesOn && (dmsOn || family) && (
-        <div className="qd-top">
+      <div className="qd-top">
+        <ListSearch value={query} onChange={setQuery} label="Search quick dial" />
+        {partiesOn && (dmsOn || family) && (
           <select className="qd-filter" aria-label="Show" value={filter} onChange={(e) => pick(e.target.value as Filter)}>
             <option value="all">All</option>
             <option value="person">People</option>
             <option value="party">Parties</option>
           </select>
-        </div>
-      )}
-      {pinned.length > 0 && <div className="dm-section">📌 Pinned</div>}
-      {pinned.map(row)}
-      {pinned.length > 0 && others.length > 0 && <div className="dm-section">Others · most used first</div>}
-      {others.map(row)}
+        )}
+      </div>
+      <Arranged
+        list="dial"
+        items={items}
+        pinned={(e) => e.pinned != null}
+        pinOrder={pinOrder}
+        savePinOrder={orderPins}
+        query={query}
+        show={(e) => filter === "all" || !partiesOn || e.kind === filter}
+        row={(e, tools) => <DialRow e={e} tools={tools} />}
+      />
       {bot && filter !== "party" && (
         <div
           className="dm-row qd-row"

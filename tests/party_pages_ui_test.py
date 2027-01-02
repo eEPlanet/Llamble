@@ -61,9 +61,13 @@ def back(pg, size):
     if size == "phone": pg.click(".m-menu")
 
 
+fits_rows = lambda pg: pg.evaluate("(() => [...document.querySelectorAll('.li-row')].every(r => { const m = r.querySelector('.li-more').getBoundingClientRect(), s = r.closest('.channel-scroll').getBoundingClientRect(); return m.right <= Math.min(s.right, innerWidth) + 1 && r.querySelector('.qd-name > div').clientWidth > 40 }))()")
+
+
 fits = lambda pg: pg.evaluate("(() => { const m = document.querySelector('.modal'); return m.scrollWidth <= m.clientWidth && m.getBoundingClientRect().right <= innerWidth })()")
 
 ok(requests.post(B + "/api/friends", headers=H(T), json={"username": "sam"})); ok(requests.put(f"{B}/api/friends/{uid(T)}", headers=H(SAM)))
+ok(requests.post(B + "/api/friends", headers=H(T), json={"username": "jo"})); ok(requests.put(f"{B}/api/friends/{uid(T)}", headers=H(JO)))
 with sync_playwright() as p:
     b = p.chromium.launch(executable_path=os.environ.get("CHROMIUM") or None)
     for size, kw in (("phone", dict(viewport={"width": 390, "height": 844}, device_scale_factor=2, has_touch=True, is_mobile=True)), ("computer", dict(viewport={"width": 1280, "height": 860}))):
@@ -114,6 +118,34 @@ with sync_playwright() as p:
         pg.locator(".party-row", has_text=f"Neighbors {size}").locator(".qd-name").click()
         expect(pg.locator(".link-card")).to_contain_text("Works for 3 more people"); shot(pg, f"{size}-6-party-link")
         pg.click(".link-card button:has-text('Cancel link')"); expect(pg.locator(".link-card")).to_have_count(0)
+        assert not pg.errors, pg.errors
+    # arranging: search, pin, drag by the grip, sort; each list keeps its own
+    for size, kw in (("phone", dict(viewport={"width": 390, "height": 844}, device_scale_factor=2, has_touch=True, is_mobile=True)), ("computer", dict(viewport={"width": 1280, "height": 860}))):
+        for who in (sam, uid(JO)):
+            ok(requests.put(f"{B}/api/friends/{who}/favorite", headers=H(T), json={"favorite": False}))
+        ok(requests.put(f"{B}/api/lists/friends", headers=H(T), json={"pins": [], "order": [], "sort_rest": "name"}))
+        pg = page(b, T, **kw); rail(pg, "friends"); pg.get_by_role("tab", name="People").click()
+        names = lambda: [n.strip() for n in pg.locator(".li-row[data-uid] .qd-name > div:first-child").all_inner_texts()]
+        expect(pg.locator(".li-row[data-uid]")).to_have_count(2); assert names() == ["Jo", "Sam"], names()
+        grip = pg.get_by_role("button", name="Move Sam"); a = grip.bounding_box(); t = pg.locator(".li-row[data-uid]").first.bounding_box()
+        pg.mouse.move(a["x"] + a["width"] / 2, a["y"] + a["height"] / 2); pg.mouse.down(); pg.mouse.move(a["x"] + 8, t["y"] + 10, steps=8); pg.mouse.up()
+        pg.wait_for_timeout(700); assert names() == ["Sam", "Jo"], names()
+        expect(pg.get_by_label("Sort All")).to_have_value("custom")
+        pg.reload(); pg.wait_for_selector(".guild-logo", state="attached"); rail(pg, "friends"); expect(pg.locator(".li-row[data-uid]")).to_have_count(2)
+        pg.wait_for_timeout(500); assert names() == ["Sam", "Jo"], names()  # saved on the account
+        pg.get_by_role("button", name="More for Jo").click(); pg.get_by_text("Pin to the top", exact=True).click()
+        expect(pg.get_by_label("Sort Pinned")).to_have_value("custom"); assert names() == ["Jo", "Sam"], names()
+        expect(pg.get_by_label("Sort Everyone else")).to_have_count(1)
+        pg.get_by_role("button", name="More for Sam").click(); pg.get_by_text("Add to quick dial").or_(pg.get_by_text("Take off quick dial")).first.click()
+        pg.fill("[aria-label='Search friends']", "sa"); expect(pg.locator(".li-row[data-uid]")).to_have_count(1); expect(pg.locator(".li-grip")).to_have_count(0)
+        pg.fill("[aria-label='Search friends']", "")
+        shot(pg, f"{size}-8-friends-arranged")
+        assert fits_rows(pg), "a row's buttons don't fit"
+        pg.get_by_role("tab", name="Parties").click()
+        pg.get_by_role("button", name="More for Cousins").click(); item = pg.get_by_text("Pin to the top", exact=True).or_(pg.get_by_text("Unpin", exact=True)).first; item.click()
+        shot(pg, f"{size}-9-parties-arranged"); assert fits_rows(pg)
+        talk(pg); shot(pg, f"{size}-10-quick-dial"); assert fits_rows(pg)
+        pg.fill("[aria-label='Search quick dial']", "cous"); expect(pg.locator(".li-row")).to_have_count(1); pg.fill("[aria-label='Search quick dial']", "")
         assert not pg.errors, pg.errors
     # everyone else: the same page, nothing to edit
     sp = page(b, SAM, viewport={"width": 390, "height": 844}, device_scale_factor=2, has_touch=True, is_mobile=True)

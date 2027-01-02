@@ -109,7 +109,7 @@ with sync_playwright() as p:
     sa.locator(SPACE("general")).first.click(); sa.wait_for_selector(".composer textarea"); sa.fill(".composer textarea", "Anyone up for a race?"); sa.keyboard.press("Enter"); there(sa, ".chat >> text=Anyone up for a race?")
     sa.wait_for_timeout(500); shot(sa, "4-what-members-see")
     sa.click("[data-tut='friends']"); sa.locator(".dm-row:has-text('Riley')").first.click(); there(sa, ".friend-actions"); gone(sa, ".friend-actions >> text=/Message|Call|Start a party/"); shot(sa, "5-a-friend")
-    there(sa, ".friend-actions >> text=Favorite")
+    there(sa, ".friend-actions >> text=Pin")
     # making a server offers only what's left
     mom.keyboard.press("Escape"); mom.click("[title='Create a server']"); expect(mom.locator(".start-tile b", has_text="Chat")).to_have_count(1); gone(mom, ".start-tile:has-text('Voice & Video')"); there(mom, ".start-tile:has-text('Show')"); mom.keyboard.press("Escape")
 

@@ -27,6 +27,12 @@ pub async fn migrate(pool: &SqlitePool) -> anyhow::Result<()> {
             PRIMARY KEY (user_id, target)
         );
         -- whose list has been started from the DMs they already had
+        CREATE TABLE IF NOT EXISTS list_prefs (
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            list TEXT NOT NULL,
+            data TEXT NOT NULL,
+            PRIMARY KEY (user_id, list)
+        );
         CREATE TABLE IF NOT EXISTS quick_dial_started (
             user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE
         );",
@@ -158,6 +164,67 @@ pub async fn used(State(state): State<Shared>, auth: AuthUser, Path(target): Pat
     sqlx::query("UPDATE quick_dial SET uses = uses + 1 WHERE user_id = ? AND target = ?").bind(&auth.id).bind(&target).execute(&state.db).await?;
     // (no news to your other devices: a list must not reorder under your thumb)
     Ok(Json(json!({ "ok": true })))
+}
+
+// ------------------------------------------------------------------ how your lists are arranged
+
+/// The three lists you can arrange: Friends → People, Friends → Parties, and quick dial.
+const LISTS: [&str; 3] = ["friends", "parties", "dial"];
+const SORTS: [&str; 4] = ["custom", "name", "used", "online"];
+
+/// What one list remembers. (Quick dial's pins are on quick_dial itself, and a friend's pin is
+/// the old favorite mark: `pins` here is only their order, and for parties which ones.)
+#[derive(Default, serde::Serialize, Deserialize, Clone)]
+#[serde(default)]
+pub struct Prefs {
+    pins: Vec<String>,
+    order: Vec<String>,
+    sort_pins: Option<String>,
+    sort_rest: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct PrefsChange {
+    pins: Option<Vec<String>>,
+    order: Option<Vec<String>>,
+    sort_pins: Option<String>,
+    sort_rest: Option<String>,
+}
+
+async fn all_prefs(state: &Shared, uid: &str) -> ApiResult<Value> {
+    let rows: Vec<(String, String)> = sqlx::query_as("SELECT list, data FROM list_prefs WHERE user_id = ?").bind(uid).fetch_all(&state.db).await?;
+    let mut by: HashMap<String, Prefs> = rows.into_iter().map(|(l, d)| (l, serde_json::from_str(&d).unwrap_or_default())).collect();
+    Ok(json!(LISTS.iter().map(|l| (*l, by.remove(*l).unwrap_or_default())).collect::<HashMap<_, _>>()))
+}
+
+/// GET /api/lists
+pub async fn lists(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json<Value>> {
+    Ok(Json(all_prefs(&state, &auth.id).await?))
+}
+
+/// PUT /api/lists/{list} — change only what's sent.
+pub async fn arrange(State(state): State<Shared>, auth: AuthUser, Path(list): Path<String>, Json(r): Json<PrefsChange>) -> ApiResult<Json<Value>> {
+    if !LISTS.contains(&list.as_str()) {
+        return Err(AppError::not_found());
+    }
+    for ids in [&r.pins, &r.order].into_iter().flatten() {
+        if ids.len() > 2000 || ids.iter().any(|i| i.len() > 40) {
+            return Err(AppError::bad("too many"));
+        }
+    }
+    if [&r.sort_pins, &r.sort_rest].into_iter().flatten().any(|s| !SORTS.contains(&s.as_str())) {
+        return Err(AppError::bad("no such order"));
+    }
+    let old: Option<String> = sqlx::query_scalar("SELECT data FROM list_prefs WHERE user_id = ? AND list = ?").bind(&auth.id).bind(&list).fetch_optional(&state.db).await?;
+    let mut p: Prefs = old.and_then(|d| serde_json::from_str(&d).ok()).unwrap_or_default();
+    p.pins = r.pins.unwrap_or(p.pins);
+    p.order = r.order.unwrap_or(p.order);
+    p.sort_pins = r.sort_pins.or(p.sort_pins);
+    p.sort_rest = r.sort_rest.or(p.sort_rest);
+    sqlx::query("INSERT INTO list_prefs (user_id, list, data) VALUES (?1,?2,?3) ON CONFLICT(user_id, list) DO UPDATE SET data = ?3").bind(&auth.id).bind(&list).bind(serde_json::to_string(&p).unwrap_or_default()).execute(&state.db).await?;
+    let v = all_prefs(&state, &auth.id).await?;
+    state.hub.send_user(&auth.id, "LISTS_UPDATE", &v);
+    Ok(Json(v))
 }
 
 // ------------------------------------------------------------------ inbox

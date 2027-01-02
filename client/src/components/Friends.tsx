@@ -28,6 +28,8 @@ import { ChatView } from "./ChatView";
 import { Avatar, Icon, PartyAvatar } from "./common";
 import { ProfileCard, useProfile } from "./Profile";
 import { RowActions } from "./Talk";
+import { Arranged, ListSearch, MoreButton, type RowTools } from "./Arrange";
+import { arrange, useLists } from "../lists";
 import { addPerson, dmWith, openDm, setDial, useTalkLists, loadDial } from "../talk";
 import { openTalk } from "../walkie";
 import { useReach } from "./Walkie";
@@ -65,41 +67,21 @@ export function FriendsSidebar() {
   useEffect(() => {
     loadDial();
   }, []);
-  const groups = useMemo(() => {
-    const all = Object.values(friends).map((f) => ({
-      ...f,
-      user: { ...f.user, ...users[f.user.id] },
-    }));
-    const byName = (a: Friend, b: Friend) =>
-      (a.user.display_name || a.user.username).localeCompare(
-        b.user.display_name || b.user.username,
-      );
-    const fr = all.filter((f) => f.state === "friend").sort(byName);
-    const on = (f: Friend) => (presences[f.user.id] || "offline") !== "offline";
+  const dial = useTalkLists((t) => t.dial);
+  const pinOrder = useLists((l) => l.friends.pins);
+  const [query, setQuery] = useState("");
+  const { requests, items } = useMemo(() => {
+    const all = Object.values(friends).map((f) => ({ ...f, user: { ...f.user, ...users[f.user.id] } }));
     return {
-      requests: all
-        .filter((f) => f.state !== "friend")
-        .sort((a, b) =>
-          a.state === b.state
-            ? b.since - a.since
-            : a.state === "incoming"
-              ? -1
-              : 1,
-        ),
-      favorites: fr.filter((f) => f.favorite),
-      online: fr.filter((f) => !f.favorite && on(f)),
-      offline: fr.filter((f) => !f.favorite && !on(f)),
+      requests: all.filter((f) => f.state !== "friend").sort((a, b) => (a.state === b.state ? b.since - a.since : a.state === "incoming" ? -1 : 1)),
+      items: all
+        .filter((f) => f.state === "friend")
+        .map((f) => ({ id: f.user.id, name: f.user.display_name || f.user.username, uses: dial?.[f.user.id]?.uses ?? 0, online: (presences[f.user.id] || "offline") !== "offline", f })),
     };
-  }, [friends, users, presences]);
+  }, [friends, users, presences, dial]);
 
-  const row = (f: Friend) => (
-    <FriendRow
-      key={f.user.id}
-      f={f}
-      active={selected === f.user.id}
-      status={presences[f.user.id] || "offline"}
-      game={games[f.user.id]}
-    />
+  const row = (f: Friend, tools?: RowTools) => (
+    <FriendRow key={f.user.id} f={f} tools={tools} active={selected === f.user.id} status={presences[f.user.id] || "offline"} game={games[f.user.id]} />
   );
   return (
     <>
@@ -125,28 +107,19 @@ export function FriendsSidebar() {
           <FriendsParties />
         ) : (
           <>
-        {groups.requests.length > 0 && (
-          <div className="dm-section">Requests — {groups.requests.length}</div>
-        )}
-        {groups.requests.map(row)}
-        {groups.favorites.length > 0 && <div className="dm-section">Favorites</div>}
-        {groups.favorites.map((f) => (
-          <FavoriteRow key={f.user.id} f={f} active={selected === f.user.id} status={presences[f.user.id] || "offline"} />
-        ))}
-        <div className="dm-section">Online — {groups.online.length}</div>
-        {groups.online.map(row)}
-        {groups.online.length === 0 && (
-          <p className="muted small pad">Nobody else is on right now.</p>
-        )}
-        {groups.offline.length > 0 && (
-          <div className="dm-section">Offline — {groups.offline.length}</div>
-        )}
-        {groups.offline.map(row)}
-        {Object.keys(friends).length === 0 && (
-          <p className="muted small pad">
-            Nobody here yet.{mayAdd && " Press + Add to send a request."}
-          </p>
-        )}
+            {items.length > 0 && <ListSearch value={query} onChange={setQuery} label={`Search ${peopleName.toLowerCase()}`} />}
+            {requests.length > 0 && <div className="dm-section">Requests — {requests.length}</div>}
+            {requests.map((f) => row(f))}
+            <Arranged
+              list="friends"
+              items={items}
+              pinned={(x) => !!x.f.favorite}
+              pinOrder={pinOrder}
+              savePinOrder={(pins) => arrange("friends", { pins })}
+              query={query}
+              row={(x, tools) => row(x.f, tools)}
+            />
+            {Object.keys(friends).length === 0 && <p className="muted small pad">Nobody here yet.{mayAdd && " Press + Add to send a request."}</p>}
           </>
         )}
       </div>
@@ -168,32 +141,51 @@ function FriendsParties() {
   const channels = useStore((s) => s.channels);
   const dial = useTalkLists((t) => t.dial);
   const mayStart = useAllowed("make_parties");
-  const parties = Object.values(channels)
+  const presences = useStore((s) => s.presences);
+  const me = useStore((s) => s.me?.id);
+  const pins = useLists((l) => l.parties.pins);
+  const page = useStore((s) => (s.page?.kind === "party" ? s.page.id : null));
+  const [query, setQuery] = useState("");
+  const items = Object.values(channels)
     .filter((c) => c.kind === "party")
-    .sort((a, b) => a.name.localeCompare(b.name));
+    .map((c) => ({ id: c.id, name: c.name, uses: dial?.[c.id]?.uses ?? 0, online: !!c.recipients?.some((r) => r.id !== me && (presences[r.id] || "offline") !== "offline"), c }));
   return (
     <>
-      {parties.map((c) => {
-        const on = !dial?.[c.id]?.off;
-        return (
-          <div key={c.id} className="dm-row qd-row party-row" data-cid={c.id} onClick={() => openPage("party", c.id)} onContextMenu={(e) => openMenu(e, partyMenuItems(c))}>
-            <PartyAvatar iconId={c.icon_file_id} />
-            <div className="grow qd-name">
-              <div className="ellipsis">{c.name}</div>
-              <div className="muted small ellipsis">{(c.recipients || []).map((r) => r.display_name).join(", ")}</div>
+      {items.length > 0 && <ListSearch value={query} onChange={setQuery} label="Search parties" />}
+      <Arranged
+        list="parties"
+        items={items}
+        pinned={(x) => pins.includes(x.id)}
+        pinOrder={pins}
+        savePinOrder={(ids) => arrange("parties", { pins: ids })}
+        query={query}
+        row={({ c }, tools) => {
+          const on = !dial?.[c.id]?.off;
+          const pin = pins.includes(c.id);
+          const menu = (e: React.MouseEvent) =>
+            tools.menu(
+              e,
+              [
+                { label: pin ? "Unpin" : "Pin to the top", onClick: () => arrange("parties", { pins: pin ? pins.filter((i) => i !== c.id) : [...pins, c.id] }) },
+                { label: on ? "Take off quick dial" : "Add to quick dial", onClick: () => void setDial(c.id, { on: !on }) },
+              ],
+              [{ separator: true, label: "" }, ...partyMenuItems(c)],
+            );
+          return (
+            <div className={"dm-row qd-row li-row party-row" + (page === c.id ? " active" : "") + (tools.dragging ? " dragging" : "")} data-cid={c.id} onClick={() => openPage("party", c.id)} onContextMenu={menu}>
+              {tools.handle}
+              <PartyAvatar iconId={c.icon_file_id} />
+              <div className="grow qd-name">
+                <div className="ellipsis">{c.name}</div>
+                <div className="muted small ellipsis">{(c.recipients || []).map((r) => r.display_name).join(", ")}</div>
+              </div>
+              <RowActions channel={c} name={c.name} dialId={c.id} />
+              <MoreButton name={c.name} onClick={menu} />
             </div>
-            <button
-              className={"icon-btn dial-star" + (on ? " on" : "")}
-              title={on ? "Take off quick dial" : "Put on quick dial"}
-              aria-pressed={on}
-              onClick={(e) => (e.stopPropagation(), void setDial(c.id, { on: !on }))}
-            >
-              {on ? "★" : "☆"}
-            </button>
-          </div>
-        );
-      })}
-      {parties.length === 0 && <p className="muted small pad">A party is a few people with their own chat and voice room.{mayStart && " Press + Add to make one."}</p>}
+          );
+        }}
+      />
+      {items.length === 0 && <p className="muted small pad">A party is a few people with their own chat and voice room.{mayStart && " Press + Add to make one."}</p>}
     </>
   );
 }
@@ -294,43 +286,22 @@ export function FriendsAddModal() {
   );
 }
 
-/** A favorite: pinned at the top, with Message, Walkie and Call one tap away. The star puts
- *  them on Talk's quick dial too. */
-function FavoriteRow({ f, active, status }: { f: Friend; active: boolean; status: string }) {
-  const channel = useStore((s) => dmWith(f.user.id, s.channels));
-  const onDial = useTalkLists((t) => !!t.dial?.[f.user.id]?.on);
-  const dmsOn = useFeature("dms");
-  return (
-    <div className={"dm-row qd-row fav-row" + (active ? " active" : "")} onClick={() => openFriend(f.user.id)} onContextMenu={(e) => openMenu(e, friendMenu(f))}>
-      <Avatar user={f.user} size={36} status />
-      <div className="grow qd-name">
-        <div className="ellipsis">{f.user.display_name}</div>
-        <div className="muted small ellipsis">{status === "offline" ? "Offline" : status === "dnd" ? "Do not disturb" : status === "idle" ? "Away" : "Online"}</div>
-      </div>
-      {dmsOn && (
-        <button
-          type="button"
-          className={"qd-star" + (onDial ? " on" : "")}
-          aria-pressed={onDial}
-          title={onDial ? "On your quick dial. Tap to take them off" : "Put on your quick dial"}
-          aria-label={onDial ? `Take ${f.user.display_name} off quick dial` : `Put ${f.user.display_name} on quick dial`}
-          onClick={(e) => {
-            e.stopPropagation();
-            if (onDial) void setDial(f.user.id, { on: false });
-            else void addPerson(f.user.id).then(() => toast(`${f.user.display_name} is on your quick dial`));
-          }}
-        >
-          {onDial ? "★" : "☆"}
-        </button>
-      )}
-      {dmsOn && <RowActions userId={f.user.id} channel={channel} name={f.user.display_name} dialId={f.user.id} />}
-    </div>
-  );
+/** Pin a friend to the top of Friends, or put them on quick dial: the first things in their menu. */
+const pinItem = (f: Friend) => ({ label: f.favorite ? "Unpin" : "Pin to the top", onClick: () => void setFavorite(f, !f.favorite) });
+function dialItems(userId: string, name: string) {
+  if (!featureOn("dms")) return [];
+  const on = !!useTalkLists.getState().dial?.[userId]?.on;
+  return [
+    {
+      label: on ? "Take off quick dial" : "Add to quick dial",
+      onClick: () => void (on ? setDial(userId, { on: false }) : addPerson(userId).then(() => toast(`${name} is on your quick dial`))),
+    },
+  ];
 }
 
 export const setFavorite = (f: Friend, on: boolean) =>
   api(`/api/friends/${f.user.id}/favorite`, { method: "PUT", body: { favorite: on } })
-    .then(() => toast(on ? `${f.user.display_name} pinned to Favorites` : `${f.user.display_name} unpinned`))
+    .then(() => toast(on ? `${f.user.display_name} pinned to the top` : `${f.user.display_name} unpinned`))
     .catch((e) => toast(e.message, "error"));
 
 function FriendRow({
@@ -338,8 +309,11 @@ function FriendRow({
   active,
   status,
   game,
+  tools,
 }: {
   f: Friend;
+  /** (a friend: where they sit in your list is yours) */
+  tools?: RowTools;
   active: boolean;
   status: string;
   game?: string;
@@ -360,15 +334,20 @@ function FriendRow({
               : status === "idle"
                 ? "Away"
                 : "Online";
+  const menu = (e: React.MouseEvent) => {
+    if (!tools) return (e.preventDefault(), e.stopPropagation(), openMenu(e, friendMenu(f)));
+    tools.menu(e, [pinItem(f), ...dialItems(f.user.id, f.user.display_name)], friendMenu(f));
+  };
   return (
     <div
-      className={"dm-row qd-row" + (active ? " active" : "")}
+      className={"dm-row qd-row li-row" + (active ? " active" : "") + (tools?.dragging ? " dragging" : "")}
       data-uid={f.user.id}
       onClick={() => openFriend(f.user.id)}
-      onContextMenu={(e) => openMenu(e, friendMenu(f))}
+      onContextMenu={menu}
     >
+      {tools?.handle}
       <Avatar user={f.user} size={32} status={f.state === "friend"} />
-      <div className="grow" style={{ minWidth: 0 }}>
+      <div className="grow qd-name">
         <div className="ellipsis">{f.user.display_name}</div>
         <div
           className={
@@ -382,6 +361,7 @@ function FriendRow({
         </div>
       </div>
       {f.state === "friend" && dmsOn && <RowActions userId={f.user.id} channel={channel} name={f.user.display_name} dialId={f.user.id} />}
+      {tools && <MoreButton name={f.user.display_name} onClick={menu} />}
       {f.state === "incoming" && (
         <span className="row gap-s" onClick={(e) => e.stopPropagation()}>
           <button
@@ -455,7 +435,6 @@ function friendMenuMain(f: Friend) {
           { label: "Urgent call", danger: true, onClick: () => urgentCall({ userId: f.user.id, name: f.user.display_name }) },
         ]
       : []),
-    { label: f.favorite ? "Remove from Favorites" : "Add to Favorites", onClick: () => setFavorite(f, !f.favorite) },
     ...(featureOn("parties") ? [{ label: "Start a party with them", onClick: () => openModal({ kind: "party", with: [f.user.id] }) }] : []),
     { separator: true, label: "" },
     {
@@ -636,8 +615,8 @@ export function FriendProfile({ userId }: { userId?: string } = {}) {
                 <Icon name="phone" size={16} /> Call
               </button>
             )}
-            <button className={"btn" + (f.favorite ? " on" : "")} onClick={() => setFavorite(f, !f.favorite)} title={f.favorite ? "Unpin from Favorites" : "Pin to the top of the list"}>
-              {f.favorite ? "★ Favorite" : "☆ Favorite"}
+            <button className={"btn" + (f.favorite ? " on" : "")} onClick={() => setFavorite(f, !f.favorite)} title={f.favorite ? "Unpin" : "Pin to the top of the list"}>
+              {f.favorite ? "📌 Pinned" : "📌 Pin"}
             </button>
             {partiesOn && (
               <button className="btn" onClick={() => openModal({ kind: "party", with: [user.id] })}>
@@ -649,6 +628,7 @@ export function FriendProfile({ userId }: { userId?: string } = {}) {
               title="More"
               onClick={(e) =>
                 openMenu(e, [
+                  ...dialItems(user.id, user.display_name),
                   ...(mayCall ? [{ label: "Urgent call", danger: true, onClick: () => urgentCall({ userId: user.id, name: user.display_name }) }] : []),
                   {
                     label: `Remove ${user.display_name}`,

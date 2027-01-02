@@ -303,6 +303,7 @@ pub fn gate(uid: &str, method: &Method, path: &str) -> Option<&'static str> {
         ("kids", ..) | ("kid-requests", ..) => when(read, OFF),
         ("friends", "", _) if !read => when(l.friends, "Sending friend requests is turned off for your account."),
         ("friends", ..) => None,
+        ("lists", ..) => None, // (how their own lists are arranged)
         ("parties", "", _) => when(l.make_parties, "Starting parties is turned off for your account."),
         ("parties", ..) => None,
         ("games", "admin" | "store" | "updates" | "servers", _) if !read => Some(OFF),

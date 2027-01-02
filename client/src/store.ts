@@ -664,6 +664,9 @@ export function handleEvent(t: string, d: any) {
     case "WHATS_NEW":
       import("./whatsnew").then((q) => q.absorbWhatsNew(d));
       break;
+    case "LISTS_UPDATE":
+      import("./lists").then((l) => l.absorbLists(d));
+      break;
     case "TALK_UPDATE":
       import("./talk").then((t) => t.absorbDial(d));
       break;

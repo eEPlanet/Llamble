@@ -309,6 +309,8 @@ pub fn router(state: Shared) -> Router<Shared> {
         .route("/api/shows/{id}/start", post(crate::shows::start))
         .route("/api/shows/{id}/state", post(crate::shows::set_state))
         .route("/api/shows/{id}/chunk", post(crate::shows::upload_chunk).layer(DefaultBodyLimit::max(64 * 1024 * 1024)))
+        .route("/api/lists", get(crate::talk::lists))
+        .route("/api/lists/{list}", put(crate::talk::arrange))
         .route("/api/talk", get(crate::talk::get))
         .route("/api/talk/inbox", get(crate::talk::inbox))
         .route("/api/talk/pins", put(crate::talk::order))
