@@ -157,7 +157,8 @@ export function Shell() {
           className="nav-pane"
           onClickCapture={(e) => {
             const row = (e.target as Element).closest(".channel, .dm-row");
-            if (mobile && row && !row.querySelector(".soon-tag") && !(e.target as Element).closest(".row-walkie, .qd-row")) setTimeout(() => showMobileNav(false), 0);
+            // (a friend opens a page; the other quick-dial style rows open a window over the list, or go there themselves)
+            if (mobile && row && !row.querySelector(".soon-tag") && !(e.target as Element).closest(".row-walkie, .qd-row button, .qd-acts, .qd-row:not([data-uid], .fav-row)")) setTimeout(() => showMobileNav(false), 0);
           }}
         >
           <GuildBar />

@@ -270,8 +270,11 @@ def lobby(w):
 
 
 ws.drain(0.2); assert gcall(SAM, {"op": "host", "game": "race", "origin": PARTY})["ok"]; L = lobby(ws)["id"]
+ok(voice(SAM, PARTY))
+until(lambda: post(SAM, "/api/games/voice", {"lobby": L}).status_code == 400, "only the call's people: the party's call is their voice")
 assert gcall(RILEY, {"op": "join", "id": L})["ok"]
-ok(voice(SAM, PARTY)); no(post(SAM, "/api/games/voice", {"lobby": L}), 400)  # the party's call is their voice
+until(lambda: post(SAM, "/api/games/voice", {"lobby": L}).status_code == 200, "someone not on the call joined: the lobby's channel")
+assert token_sources(ok(post(SAM, "/api/games/voice", {"lobby": L}))["token"])["room"] == f"game-{L}"
 turn(dms=False, parties=False, voice_rooms=False)
 until(lambda: feats()["in_use"]["calls"] == 0, "out of the call")
 assert feats()["in_use"]["games"] == 2, "the lobby stays"

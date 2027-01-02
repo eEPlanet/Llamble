@@ -1495,7 +1495,7 @@ body.pop-body > .pop { height: 100vh; }
 .call-strip-end { flex: none; width: 52px; border: 0; background: rgba(0, 0, 0, 0.22); color: #fff; display: flex; align-items: center; justify-content: center; cursor: pointer; }
 .call-strip-end:hover { background: #d83c3e; }
 .return-call { font-variant-numeric: tabular-nums; gap: 6px; display: inline-flex; align-items: center; }
-.profile-actions { display: flex; gap: 10px; margin-top: 8px; } .profile-actions .btn { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+.profile-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 8px; } .profile-actions .btn { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
 .dial-save { margin-top: 16px; display: inline-flex; gap: 6px; align-items: center; }
 
 /* Voice messages */

@@ -58,6 +58,7 @@ def talk(pg):
 
 fits = lambda pg: pg.evaluate("(() => { const m = document.querySelector('.modal'); return m.scrollWidth <= m.clientWidth && m.getBoundingClientRect().right <= innerWidth })()")
 
+ok(requests.post(B + "/api/friends", headers=H(T), json={"username": "sam"})); ok(requests.put(f"{B}/api/friends/{uid(T)}", headers=H(SAM)))
 with sync_playwright() as p:
     b = p.chromium.launch(executable_path=os.environ.get("CHROMIUM") or None)
     for size, kw in (("phone", dict(viewport={"width": 390, "height": 844}, device_scale_factor=2, has_touch=True, is_mobile=True)), ("computer", dict(viewport={"width": 1280, "height": 860}))):
@@ -83,6 +84,12 @@ with sync_playwright() as p:
         rail(pg, "friends"); pg.get_by_role("tab", name="Parties").click()
         expect(pg.locator(".party-row")).to_have_count(2 if size == "phone" else 3); shot(pg, f"{size}-3-friends-parties")
         pg.locator(".party-row", has_text="Cousins").locator(".qd-name").click(); expect(pg.locator(".party-page")).to_be_visible(); pg.click(".party-close")
+        # a friend's name opens their profile, on a phone too (the list gets out of the way), and fits
+        pg.get_by_role("tab", name="People").click(); pg.locator(".qd-row[data-uid]", has_text="Sam").locator(".qd-name, .grow").first.click()
+        expect(pg.locator(".friend-card h2")).to_be_visible()
+        if size == "phone":
+            expect(pg.locator(".friends-head")).not_to_be_in_viewport(); shot(pg, "phone-friend-profile"); pg.click(".m-menu")
+        pg.get_by_role("tab", name="Parties").click()
         pg.click(".friends-add-btn"); expect(pg.locator(".friends-add-modal .talk-way")).to_have_count(3); shot(pg, f"{size}-4-friends-add"); assert fits(pg)
         pg.click(".friends-invite"); pg.wait_for_selector("text=How many people")
         for _ in range(2): pg.click("[aria-label='More people']")
