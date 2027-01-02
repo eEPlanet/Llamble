@@ -91,11 +91,21 @@ with sync_playwright() as p:
     # the other device says Got it: gone here too
     other = page(O, True); expect(card(other)).to_be_visible(); other.locator(".wn-foot button").tap()
     expect(card(bran)).to_have_count(0); expect(bran.locator(".user-panel .wn-dot")).to_have_count(0); other.close()
-    # News on Home has them, with the same button
+    # News on Home: what's been seen is gone from it
     news = lambda i: bran.locator(".hb-newspaper", has_text=NOTES[i]["headline"])
+    for i in NOTES: expect(news(i)).to_have_count(0)
+    # unseen ones are there (no card in the way), with the same button, and leave once read or dismissed
+    def unsee(cards):
+        db.execute("DELETE FROM whats_new_seen WHERE user_id = ?", (uid(O),)); db.commit()
+        ok(requests.patch(B + "/api/whats-new", headers=H(O), json={"cards": cards})); bran.reload(); bran.wait_for_selector(".hb-newspaper")
+    unsee(False)
     for i in NOTES: expect(news(i)).to_have_count(0 if i == "server-duties" else 1)
     news("walkie").scroll_into_view_if_needed(); shot(bran, "pc-news")
+    news("silence").get_by_role("button", name="Got it").click(); expect(news("silence")).to_have_count(0)
+    bran.reload(); bran.wait_for_selector(".hb-newspaper"); expect(news("silence")).to_have_count(0); expect(news("walkie")).to_have_count(1)
     news("walkie").get_by_role("button", name="Show me").click(); tour(bran, "walkie", "pc")
+    expect(news("walkie")).to_have_count(0)
+    ok(requests.patch(B + "/api/whats-new", headers=H(O), json={"cards": True}))
     # Settings → What's new: every note, every stop
     def open_page(pg):
         pg.locator("button[title='User Settings']").click(); pg.locator(".settings-nav button", has_text="What's new").click(); pg.wait_for_selector(".wn-page")
@@ -122,12 +132,13 @@ with sync_playwright() as p:
     st = {"enabled": True, "fetched_at": 1, "error": None, "items": [
         {"id": "llamble:1", "scope": "llamble", "guild_id": None, "author": None, "title": "Walkie is here", "body": "We built it for families.", "image": None, "pinned": False, "created_at": int(time.time() * 1000), "edited_at": None, "important": False, "note": "walkie"},
         {"id": "llamble:2", "scope": "llamble", "guild_id": None, "author": None, "title": "Something newer", "body": "This version doesn't have it yet.", "image": None, "pinned": False, "created_at": int(time.time() * 1000) - 9e8, "edited_at": None, "important": False, "note": "not-here-yet"}]}
-    bran.route("**/api/news/llamble", lambda route: route.fulfill(json=st)); bran.reload(); bran.wait_for_selector(".hb-newspaper")
+    bran.route("**/api/news/llamble", lambda route: route.fulfill(json=st)); unsee(False)
     post = bran.locator(".hb-newspaper", has_text="Walkie is here"); expect(post).to_have_count(1)
     expect(news("walkie")).to_have_count(0); expect(news("silence")).to_have_count(1)
     expect(bran.locator(".hb-newspaper", has_text="Something newer").get_by_role("button", name="Show me")).to_have_count(0)
     post.scroll_into_view_if_needed(); shot(bran, "pc-news-post")
     post.get_by_role("button", name="Show me").click(); lit(bran, "walkie", NOTES["walkie"]["stops"][0]); bran.keyboard.press("Escape")
+    ok(requests.patch(B + "/api/whats-new", headers=H(O), json={"cards": True}))
 
     # ---- who gets what: an instance admin, someone who only runs a server, and a member (Maya, above)
     ana = page(A); expect(card(ana)).to_contain_text("4 new things"); expect(card(ana)).to_contain_text("Instance admins")

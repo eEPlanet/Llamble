@@ -8,13 +8,13 @@ import { can, useStore } from "../store";
 import { P, type NewsItem, type User } from "../types";
 import { toast } from "../ui";
 import { Avatar } from "./common";
-import { noteText, showMe, useMyNotes, useWhatsNew } from "../whatsnew";
+import { markSeen, noteText, showMe, useMyNotes, useWhatsNew } from "../whatsnew";
 
 export function canWriteInstanceNews(me: User | null | undefined): boolean {
   return !!me && (me.is_admin || me.instance_role === "master" || me.instance_role === "admin" || !!me.news_writer);
 }
 
-/** A What's new note stays in News this long (always in Settings → What's new). */
+/** A What's new note stays in News until they've seen it, this long at most (always in Settings → What's new). */
 const NOTE_DAYS = 30;
 
 /** Which news a board shows: Home = instance + my servers (that I follow) + Llamble; a server = its own. */
@@ -45,7 +45,7 @@ export function NewsSection({ scope, view = "all" }: { scope: string; view?: New
       // what the last updates brought, unless a post is about the same thing
       for (const n of notes) {
         const w = came?.[n.id];
-        if (!w?.since || Date.now() - w.at > NOTE_DAYS * 864e5 || llamble.items.some((i) => i.note === n.id)) continue;
+        if (!w?.since || w.seen || Date.now() - w.at > NOTE_DAYS * 864e5 || llamble.items.some((i) => i.note === n.id)) continue;
         out.push({ id: "note:" + n.id, scope: "llamble", guild_id: null, author: null, title: n.headline, body: noteText(n).join("\n\n"), image: null, pinned: false, created_at: w.at, edited_at: null, note: n.id });
       }
     }
@@ -140,9 +140,16 @@ function NewsCard({ n, serverName, onEdit }: { n: NewsItem; serverName?: string;
           <span className="hb-news-by">🦙 The Llamble project</span>
         )}
         {note && (
-          <button className="hb-news-show" onClick={() => showMe(note)}>
-            Show me
-          </button>
+          <span className="hb-news-tools hb-news-note">
+            {n.id.startsWith("note:") && (
+              <button className="hb-linkbtn" onClick={() => markSeen([note.id])}>
+                Got it
+              </button>
+            )}
+            <button className="hb-news-show" onClick={() => showMe(note)}>
+              Show me
+            </button>
+          </span>
         )}
         {(mine || admin) && n.scope !== "llamble" && (
           <span className="hb-news-tools">

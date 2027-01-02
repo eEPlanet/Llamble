@@ -2866,6 +2866,7 @@ button.first-opt, .first-opt-head { cursor: pointer; }
 .settings-nav button .wn-dot { float: right; margin-top: 6px; }
 .hb-news-tag-new { background: #d9e6ff; color: #1d3f78; }
 .hb-news-show { padding: 9px 14px; border-radius: 999px; background: #2c5a17; color: #fff; font: 700 13px/1 system-ui, sans-serif; }
+.hb-news-note { align-items: center; gap: 14px; }
 
 /* the mic, silent and Just friends buttons by your name invert too */
 .user-panel .icon-btn.lit, .user-panel .icon-btn.green { background: var(--lit-bg); color: var(--lit-fg) !important; border-radius: 50%; }
