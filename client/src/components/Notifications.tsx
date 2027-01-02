@@ -11,6 +11,7 @@ import { clearNotice, markRead, openCardChat, useNotices, type Notice } from "..
 import { openFriend, openHome, selectChannel, useStore } from "../store";
 import { openModal, toast, useUI } from "../ui";
 import { Avatar, GuildIcon } from "./common";
+import { installFromStore } from "./GameHub";
 import { reasonLabel } from "../safety";
 
 function ago(t: number): string {
@@ -98,6 +99,10 @@ function describe(n: Notice): { text: string; who?: any; guild?: any; open?: () 
         who: d.about,
         open: () => openModal({ kind: "userSettings", tab: "reports" }),
       };
+    case "game_request":
+      return { text: `${d.by} asks you to add ${d.title}, so people here can play it together`, open: () => openModal({ kind: "userSettings", tab: "gamesadmin" }) };
+    case "game_added":
+      return { text: `${d.title} was added here. You can play it now.` };
     case "server_removed":
       return { text: `You were ${d.banned ? "banned from" : "removed from"} ${d.guild?.name || "a server"}`, guild: d.guild };
     case "app":
@@ -206,6 +211,11 @@ function NoticeRow({ n, compact }: { n: Notice; compact?: boolean }) {
                 Decline
               </button>
             </>
+          )}
+          {n.kind === "game_request" && (
+            <button className="btn small primary" disabled={busy} onClick={() => act(() => installFromStore(d.slug))}>
+              Add
+            </button>
           )}
           {n.kind === "friend_request" && (
             <>

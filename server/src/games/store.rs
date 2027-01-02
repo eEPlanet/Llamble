@@ -6,6 +6,7 @@
 //! it has linked their own account (account.rs): their copies and the seat packs they lend are
 //! what let people play it.
 
+use crate::api::notifications::{clear_ref, notify_once};
 use super::{manager, require_enabled};
 use crate::error::{new_id, now_ms, random_token, ApiResult, AppError};
 use crate::state::{AuthUser, Shared};
@@ -377,6 +378,9 @@ pub async fn browse(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Js
     let cat: Value = http().get(format!("{}/api/catalog", store_url())).send().await.map_err(|_| AppError::bad("Couldn't reach the Llamble Store"))?.json().await.map_err(|_| AppError::bad("The store's answer wasn't readable"))?;
     let mut installed: Vec<String> = sqlx::query_scalar("SELECT DISTINCT id FROM game_packages").fetch_all(&state.db).await?;
     installed.extend(crate::apps::installed_ids(&state).await);
+    // what people here own (from their linked Llamble accounts): an owner's game may be added,
+    // so they can host it together (Bran, Jan 2)
+    let held: Vec<(String, Option<String>)> = sqlx::query_as("SELECT DISTINCT package_id, owner_id FROM game_licenses WHERE owner_kind != 'instance' AND source != 'file'").fetch_all(&state.db).await?;
     let items: Vec<Value> = cat["items"]
         .as_array()
         .cloned()
@@ -387,6 +391,9 @@ pub async fn browse(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Js
         .map(|mut i| {
             let here = i["package"].as_str().map(|p| installed.iter().any(|x| x == p)).unwrap_or(false);
             i["installed"] = json!(here);
+            let pkg = i["package"].as_str().unwrap_or_default().to_string();
+            i["mine"] = json!(held.iter().any(|(p, o)| *p == pkg && o.as_deref() == Some(auth.id.as_str())));
+            i["owned_here"] = json!(held.iter().any(|(p, _)| *p == pkg));
             i
         })
         .collect();
@@ -449,7 +456,15 @@ pub async fn install(State(state): State<Shared>, auth: AuthUser, Json(r): Json<
             }
         }
     }
+    // the request is dealt with: clear the admins' notice and tell whoever asked
+    let asked: Vec<(String, String)> = sqlx::query_as("SELECT user_id, title FROM game_suggestions WHERE slug = ?").bind(&r.slug).fetch_all(&state.db).await.unwrap_or_default();
     let _ = sqlx::query("DELETE FROM game_suggestions WHERE slug = ?").bind(&r.slug).execute(&state.db).await;
+    clear_request(&state, &r.slug).await;
+    for (user, title) in asked {
+        if user != auth.id {
+            notify_once(&state, &user, "game_added", &format!("game:{}", r.slug), json!({ "title": title })).await;
+        }
+    }
     Ok(Json(info))
 }
 
@@ -596,9 +611,15 @@ pub async fn suggest(State(state): State<Shared>, auth: AuthUser, Json(r): Json<
             .execute(&state.db)
             .await?;
     }
-    let ids = manager_ids(&state).await;
-    let name = crate::models::get_user(&state.db, &auth.id).await.map(|u| u.display_name).unwrap_or_default();
-    state.hub.send_users(&ids, "GAME_SUGGESTION", &json!({ "slug": r.slug, "title": r.title, "by": name }));
+    // a notice that stays until an admin adds or dismisses it (a pop-up alone is missed)
+    if exists.is_none() {
+        let ids = manager_ids(&state).await;
+        let name = crate::models::get_user(&state.db, &auth.id).await.map(|u| u.display_name).unwrap_or_default();
+        for id in &ids {
+            notify_once(&state, id, "game_request", &format!("game:{}", r.slug), json!({ "slug": r.slug, "title": r.title, "by": name })).await;
+        }
+        state.hub.send_users(&ids, "GAME_SUGGESTION", &json!({ "slug": r.slug, "title": r.title, "by": name }));
+    }
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -606,6 +627,20 @@ pub async fn dismiss_suggestion(State(state): State<Shared>, auth: AuthUser, Pat
     if !manager(&state, &auth) {
         return Err(AppError::forbidden());
     }
+    let slug: Option<String> = sqlx::query_scalar("SELECT slug FROM game_suggestions WHERE id = ?").bind(&id).fetch_optional(&state.db).await?;
     sqlx::query("DELETE FROM game_suggestions WHERE id = ?").bind(&id).execute(&state.db).await?;
+    if let Some(slug) = slug {
+        let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM game_suggestions WHERE slug = ?").bind(&slug).fetch_one(&state.db).await?;
+        if left == 0 {
+            clear_request(&state, &slug).await;
+        }
+    }
     Ok(Json(json!({ "ok": true })))
+}
+
+/// Take a game's add request off every admin's Notifications.
+async fn clear_request(state: &Shared, slug: &str) {
+    for id in manager_ids(state).await {
+        clear_ref(state, &id, "game_request", &format!("game:{slug}")).await;
+    }
 }

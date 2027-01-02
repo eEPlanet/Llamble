@@ -171,5 +171,41 @@ pf = ok(requests.post(B + "/api/games/play/parts.full", headers=H(W)))
 assert pf.get("from") == "store" and requests.get(S + pf["url"]).content == FILES["client/web/index.html"], pf
 assert ok(requests.get(B + "/api/games/admin/space", headers=H(A)))["bytes"] == 0
 
+# Bran, Jan 2: a game that isn't free for every Llamble, which the person owns (their own copy):
+# Get games says so, and an admin can add it here
+PAID = "parts.paid"
+fake_store.products["parts-paid"] = {"title": "Parts Paid", "package": PAID, "version": "1.0.0", "free": False, "min_seats": 1, "seats": 1,
+                                     "server_part": True, "bytes": fake_store.signed_package(game(PAID), FILES)}
+def listed():
+    return {i["slug"]: i for i in ok(requests.get(B + "/api/games/store", headers=H(A)))["items"]}["parts-paid"]
+fake_store.next_account["email"] = "boss@example.com"
+link = ok(requests.post(B + "/api/games/account/link", headers=H(A), json={"server": B}))["url"]
+assert "Linked" in requests.get(link).text
+assert listed()["mine"] is False
+assert requests.post(B + "/api/games/store/install", headers=H(A), json={"slug": "parts-paid"}).status_code == 400, "nobody owns it"
+fake_store.own("boss@example.com", "parts-paid", "PARTS-P1", kind="personal")
+ok(requests.post(B + "/api/games/account/refresh", headers=H(A)))
+assert listed()["mine"] is True and listed()["installed"] is False, listed()
+# someone else here owns another: the admin sees that too
+fake_store.products["parts-theirs"] = dict(fake_store.products["parts-paid"], title="Parts Theirs", package="parts.theirs",
+                                           bytes=fake_store.signed_package(game("parts.theirs"), FILES))
+fake_store.next_account["email"] = "uma@example.com"
+link = ok(requests.post(B + "/api/games/account/link", headers=H(U), json={"server": B}))["url"]
+assert "Linked" in requests.get(link).text
+fake_store.own("uma@example.com", "parts-theirs", "PARTS-P2", kind="personal")
+ok(requests.post(B + "/api/games/account/refresh", headers=H(U)))
+theirs = {i["slug"]: i for i in ok(requests.get(B + "/api/games/store", headers=H(A)))["items"]}["parts-theirs"]
+assert theirs["owned_here"] is True and theirs["mine"] is False, theirs
+# the owner asks: the admin gets a notice that stays until it's dealt with
+def notes(who, kind):
+    return [n for n in ok(requests.get(B + "/api/notifications", headers=H(who))) if n["kind"] == kind]
+ok(requests.post(B + "/api/games/suggest", headers=H(U), json={"slug": "parts-theirs", "title": "Parts Theirs"}))
+assert len(notes(A, "game_request")) == 1 and not notes(U, "game_added"), notes(A, "game_request")
+ok(requests.post(B + "/api/games/store/install", headers=H(A), json={"slug": "parts-theirs"}))
+assert not notes(A, "game_request") and len(notes(U, "game_added")) == 1
+ok(requests.post(B + "/api/games/store/install", headers=H(A), json={"slug": "parts-paid"}))
+assert listed()["installed"] is True
+assert PAID in {p["id"] for p in ok(requests.get(B + "/api/games", headers=H(A)))["packages"]}
+
 print("games from the store: Add keeps only the server part; members add games with nothing to run, admins the rest; Just for me goes to your own account; a lobby shows who is still downloading, they are Ready only after, the host starts without them; Free up space removes player files old installs left (store games only), and they play from the store; players get store links for their build (web, Windows) at this Llamble's version; old installs still play from here")
 print("STORE PARTS OK")

@@ -3915,6 +3915,7 @@ export function GetGames() {
             <div>{i.title}</div>
             <div className="muted small">
               {i.free ? "Free" : `$${(i.price_cents / 100).toFixed(2)}`}
+              {i.mine ? " · you own it" : i.owned_here ? " · someone here owns it" : ""}
               {i.min_seats > 1 ? ` · comes with ${i.min_seats} seats` : ""}
               {i.tagline ? ` · ${i.tagline}` : ""}
             </div>
@@ -3937,14 +3938,18 @@ export function GetGames() {
             <button className="btn" title="Everyone on this Llamble can play it. Only the game's description is kept here; players download it from the Llamble Store." onClick={() => installFromStore(i.slug).then(load)}>
               For everyone here
             </button>
+          ) : i.owned_here && r.manager ? (
+            <button className="btn" title={addTitle} onClick={() => installFromStore(i.slug).then(load)}>
+              Add to this Llamble
+            </button>
           ) : (
             <>
               <a className="btn secondary" href={i.url} target="_blank" rel="noopener">
                 Store page
               </a>
               {!r.manager && (
-                <button className="btn" onClick={() => api("/api/games/suggest", { body: { slug: i.slug, title: i.title } }).then(() => toast("Suggested to the admins"))}>
-                  Suggest
+                <button className="btn" onClick={() => api("/api/games/suggest", { body: { slug: i.slug, title: i.title } }).then(() => toast(i.mine ? "Asked. You'll be told when it's added." : "Suggested to the admins"))}>
+                  {i.mine ? "Ask an admin to add it" : "Suggest"}
                 </button>
               )}
             </>
@@ -3954,6 +3959,8 @@ export function GetGames() {
     </div>
   );
 }
+
+const addTitle = "Puts the game's server on this Llamble so people here can host it. Each plays their own copy, or a seat someone lends.";
 
 /** "Just for me": the game goes into your own Llamble account (free ones; a paid one opens its
  *  store page), then its page opens here. Nothing is added to this Llamble. */
@@ -3986,7 +3993,10 @@ export function MyLicenses({ only }: { only?: "app" | "game" } = {}) {
   const list = only ? all.filter((l) => isApp(l) === (only === "app")) : all;
   const [acct, setAcct] = useState<any>(null);
   const [open, setOpen] = useState<string | null>(null);
+  // games you own that aren't on this Llamble yet (only an admin can add them)
+  const [toAdd, setToAdd] = useState<Record<string, string>>({});
   const load = () => {
+    if (only !== "app") api("/api/games/store").then((r) => setToAdd(r.manager ? Object.fromEntries(r.items.filter((i: any) => i.mine && !i.installed && i.kind === "game").map((i: any) => [i.package, i.slug])) : {})).catch(() => {});
     api("/api/games/licenses").then((r) => setList(r.licenses.filter((l: any) => l.mine))).catch(() => {});
     api("/api/games/account").then(setAcct).catch(() => {});
   };
@@ -4043,6 +4053,11 @@ export function MyLicenses({ only }: { only?: "app" | "game" } = {}) {
                 ))}
             {open === l.id && <LendEditor l={l} act={act} close={() => setOpen(null)} />}
           </div>
+          {toAdd[l.package] && (
+            <button className="btn small" title={addTitle} onClick={() => installFromStore(toAdd[l.package]).then(load)}>
+              Add to this Llamble
+            </button>
+          )}
           {l.license_kind !== "personal" && !l.lent && (!l.lent_elsewhere || multi(l)) && (
             <button className="btn small secondary" onClick={() => (l.license_kind === "seats" ? setOpen(open === l.id ? null : l.id) : act(l.id, { action: "offer" }))}>
               Lend to this Llamble
