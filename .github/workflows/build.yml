@@ -86,7 +86,7 @@ jobs:
           ls /tmp/home*.png >/dev/null 2>&1 || exit 0
           mkdir -p /tmp/shots && cp /tmp/home*.png /tmp/shots/ && cd /tmp/shots
           git init -q && git checkout -q -b ci-screenshots
-          git config user.name "llamble-ci" && git config user.email "ci@users.noreply.github.com"
+          git config user.name "OutcomeGit" && git config user.email "149603200+OutcomeGit@users.noreply.github.com"
           git add . && git commit -qm "Home screenshots for ${GITHUB_SHA}"
           git push -qf "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" ci-screenshots
 
