@@ -117,6 +117,15 @@ export function GuildIcon({ name, iconId, size = 48 }: { name: string; iconId: s
   return <span className="guild-initials">{initials}</span>;
 }
 
+/** A party's picture, or the party mark when it has none. */
+export function PartyAvatar({ iconId, size = 36 }: { iconId?: string | null; size?: number }) {
+  return (
+    <div className="party-av pic" style={{ width: size, height: size }}>
+      {iconId ? <img src={avatarUrl(iconId)} alt="" draggable={false} /> : <Icon name="users" size={size * 0.5} />}
+    </div>
+  );
+}
+
 export function BotTag() {
   return <span className="bot-tag">AI</span>;
 }

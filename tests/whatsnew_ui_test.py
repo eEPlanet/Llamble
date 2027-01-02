@@ -62,11 +62,13 @@ with sync_playwright() as p:
 
     # ---- Maya, a member, on a phone: two notes, neither about running the instance
     maya = page(M, True)
-    expect(card(maya)).to_contain_text("2 new things"); expect(card(maya)).not_to_contain_text("Backups")
+    expect(card(maya)).to_contain_text("3 new things"); expect(card(maya)).not_to_contain_text("Backups")
     shot(maya, "phone-card-two")
     card(maya).locator(".wn-row", has_text="Walkie").get_by_role("button").tap()
     tour(maya, "walkie", "phone")
-    # Walkie is seen: what's left is a card about one thing
+    # Walkie is seen: what's left is a card about two things, then one
+    expect(card(maya)).to_contain_text("2 new things")
+    card(maya).locator(".wn-row", has_text="Party pages").get_by_role("button").tap(); tour(maya, "party-pages", "phone")
     expect(card(maya)).to_contain_text("one bell for everything"); shot(maya, "phone-card-one")
     card(maya).get_by_role("button", name="Show me").tap(); tour(maya, "silence", "phone")
     maya.wait_for_timeout(2500); expect(card(maya)).to_have_count(0)
@@ -75,7 +77,7 @@ with sync_playwright() as p:
     # ---- the owner, on a computer
     bran = page(O)
     expect(bran.locator(".user-panel .wn-dot")).to_be_visible()
-    expect(card(bran)).to_contain_text("5 new things"); shot(bran, "pc-card-many")
+    expect(card(bran)).to_contain_text("6 new things"); shot(bran, "pc-card-many")
     # a call comes in: it steps aside until that's over
     ok(requests.post(f"{B}/api/channels/{dm}/voice", headers=H(M))); ok(requests.post(f"{B}/api/channels/{dm}/ring", headers=H(M), json={}))
     expect(bran.locator(".call-screen")).to_be_visible(); expect(card(bran)).to_have_count(0)
@@ -100,7 +102,7 @@ with sync_playwright() as p:
     for i in NOTES:
         if i == "server-duties": continue  # (the owner has the instance's own note about that)
         open_page(bran)
-        if i == "walkie": expect(bran.locator(".wn-page .wn-row")).to_have_count(5); shot(bran, "pc-page")
+        if i == "walkie": expect(bran.locator(".wn-page .wn-row")).to_have_count(6); shot(bran, "pc-page")
         bran.locator(".wn-page .wn-row", has_text=NOTES[i]["short"]).get_by_role("button").click(); tour(bran, i, "pc" if i != "walkie" else None)
         if bran.locator(".settings").count(): bran.keyboard.press("Escape")
     # Back goes back, across pages too; Escape ends it and leaves the setting open; it's the real one
@@ -128,20 +130,20 @@ with sync_playwright() as p:
     post.get_by_role("button", name="Show me").click(); lit(bran, "walkie", NOTES["walkie"]["stops"][0]); bran.keyboard.press("Escape")
 
     # ---- who gets what: an instance admin, someone who only runs a server, and a member (Maya, above)
-    ana = page(A); expect(card(ana)).to_contain_text("3 new things"); expect(card(ana)).to_contain_text("Instance admins")
+    ana = page(A); expect(card(ana)).to_contain_text("4 new things"); expect(card(ana)).to_contain_text("Instance admins")
     for x in ("Backups", "Features", "on your server"): expect(card(ana)).not_to_contain_text(x)
-    lee = page(L); expect(card(lee)).to_contain_text("2 new things"); expect(card(lee)).not_to_contain_text("duties")
+    lee = page(L); expect(card(lee)).to_contain_text("3 new things"); expect(card(lee)).not_to_contain_text("duties")
     # the instance lets everyone make servers: told too, and shown where to make one
     allow = lambda who: ok(requests.put(B + "/api/admin/settings", headers=H(O), json={"guild_create": who}))
-    allow("all"); lee.reload(); expect(card(lee)).to_contain_text("3 new things"); expect(card(lee)).to_contain_text("Server admins")
+    allow("all"); lee.reload(); expect(card(lee)).to_contain_text("4 new things"); expect(card(lee)).to_contain_text("Server admins")
     card(lee).locator(".wn-row", has_text="on your server").get_by_role("button").click()
     lit(lee, "server-duties", {"at": ".new-server", "title": "It comes with a server"}); shot(lee, "pc-server-none-yet"); guide(lee).get_by_role("button", name="Done").click()
-    # a limited member can't make one whatever the instance says, and has no Walkie: Silence is all that's theirs
+    # a limited member can't make one whatever the instance says, and has no Walkie: Silence and parties are theirs
     chat = next(x["limits"] for x in ok(requests.get(B + "/api/admin/restrict", headers=H(O)))["sets"] if x["id"] == "chat")
     rc = ok(requests.post(B + "/api/admin/restrict/invites", headers=H(O), json={"limits": {**chat, "servers": {gid: None}}}))["code"]
     G = ok(requests.post(B + "/api/auth/register", json={"invite": rc, "username": "guest", "password": "demo-pass-123"}))["token"]
     db.execute("UPDATE users SET created_at = created_at - 86400000 WHERE username = 'guest'"); db.commit()
-    guest = page(G); expect(card(guest)).to_contain_text("one bell for everything"); open_page(guest); expect(guest.locator(".wn-page .wn-row")).to_have_count(1); guest.close()
+    guest = page(G); expect(card(guest)).to_contain_text("2 new things"); open_page(guest); expect(guest.locator(".wn-page .wn-row")).to_have_count(2); guest.close()
     allow("admin"); ok(requests.patch(B + "/api/whats-new", headers=H(L), json={"seen": ["silence"]}))
     db.execute("DELETE FROM whats_new_seen WHERE id = 'server-duties'"); db.commit(); lee.reload(); lee.wait_for_timeout(2500); expect(card(lee)).not_to_contain_text("your server")
     code = ok(requests.post(f"{B}/api/guilds/{sgid}/invites", headers=H(A), json={"max_uses": 5}))["code"]
@@ -155,16 +157,16 @@ with sync_playwright() as p:
     guide(lee).get_by_role("button", name="Done").click(); expect(guide(lee)).to_have_count(0); ana.close(); lee.close()
 
     # ---- a kid isn't told about Walkie (a parent sets theirs)
-    kid = page(K); expect(card(kid)).to_contain_text("one bell for everything"); expect(card(kid)).not_to_contain_text("Walkie:"); shot(kid, "kid-card")
+    kid = page(K); expect(card(kid)).to_contain_text("One bell"); expect(card(kid)).not_to_contain_text("Walkie:"); shot(kid, "kid-card")
     # ---- Sam turned Walkie off: the note doesn't say it's on; and the card's switch
-    ok(requests.patch(B + "/api/walkie", headers=H(S), json={"mode": "off"})); ok(requests.patch(B + "/api/whats-new", headers=H(S), json={"seen": ["silence"]}))
+    ok(requests.patch(B + "/api/walkie", headers=H(S), json={"mode": "off"})); ok(requests.patch(B + "/api/whats-new", headers=H(S), json={"seen": ["silence", "party-pages"]}))
     sam = page(S); expect(card(sam)).to_contain_text("stays off"); expect(card(sam)).not_to_contain_text("on for you now"); shot(sam, "pc-card-walkie-off")
     ok(requests.patch(B + "/api/walkie", headers=H(S), json={"mode": "on"})); sam.reload(); expect(card(sam)).to_contain_text("on for you now"); shot(sam, "pc-card-walkie")
     ok(requests.patch(B + "/api/whats-new", headers=H(S), json={"cards": False})); expect(card(sam)).to_have_count(0); expect(sam.locator(".user-panel .wn-dot")).to_be_visible()
     open_page(sam); expect(sam.locator(".wn-new")).to_have_count(1); expect(sam.locator(".wn-page")).not_to_contain_text("Backups")
     sam.locator(".wn-page .toggle").click(); sam.wait_for_timeout(500); sam.keyboard.press("Escape"); expect(sam.locator(".user-panel .wn-dot")).to_have_count(0)
     # ---- Walkie off for the whole instance: its note goes away
-    ok(requests.put(B + "/api/admin/features", headers=H(O), json={"walkie": False})); sam.reload(); open_page(sam); expect(sam.locator(".wn-page .wn-row")).to_have_count(1)
+    ok(requests.put(B + "/api/admin/features", headers=H(O), json={"walkie": False})); sam.reload(); open_page(sam); expect(sam.locator(".wn-page .wn-row")).to_have_count(2)
     # ---- the phone's page
     maya.reload(); maya.wait_for_selector(".guildbar", state="attached"); maya.locator(".m-menu").tap(); open_page(maya); shot(maya, "phone-page")
     assert not errors, errors

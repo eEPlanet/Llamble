@@ -36,6 +36,21 @@ pub async fn migrate(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
     // when it was first listed (for the "something new" dot on Open servers)
     crate::db::add_column(pool, "guilds", "listed_at", "INTEGER").await?;
     crate::db::add_column(pool, "invites", "add_friend", "INTEGER NOT NULL DEFAULT 0").await?;
+    // a link to join this Llamble (not a server's own invite), and the party made for it
+    crate::db::add_column(pool, "invites", "llamble", "INTEGER NOT NULL DEFAULT 0").await?;
+    crate::db::add_column(pool, "invites", "party_id", "TEXT").await?;
+    // restricted links made before this: say which party was made for each (the one its maker
+    // made in the moment before the link, and that the link's limits name)
+    crate::db::add_column(pool, "invites", "restrict_to", "TEXT").await?;
+    crate::db::add_column(pool, "channels", "owner_id", "TEXT").await?;
+    sqlx::query(
+        "UPDATE invites SET llamble = 1, party_id = (SELECT c.id FROM channels c WHERE c.kind = 'party' AND c.owner_id = invites.creator_id
+              AND c.created_at BETWEEN invites.created_at - 5000 AND invites.created_at AND instr(invites.restrict_to, c.id) > 0
+              ORDER BY c.created_at DESC LIMIT 1)
+         WHERE party_id IS NULL AND llamble = 0 AND restrict_to IS NOT NULL",
+    )
+    .execute(pool)
+    .await?;
     crate::db::add_column(pool, "invite_cards", "add_friend", "INTEGER NOT NULL DEFAULT 0").await?;
     crate::db::add_column(pool, "users", "invited_by", "TEXT").await?;
     sqlx::query(
@@ -372,9 +387,19 @@ pub async fn decide(State(state): State<Shared>, auth: AuthUser, Path((gid, uid,
 pub struct LlambleInvite {
     #[serde(default)]
     pub add_friend: bool,
+    /// how many people the link works for
+    #[serde(default)]
+    pub people: Option<i64>,
+    /// a party made for them (you and everyone who uses the link)
+    #[serde(default)]
+    pub party: Option<String>,
+    /// a new server made for them: {name, spaces}
+    #[serde(default)]
+    pub server: Option<crate::api::guilds::CreateGuild>,
 }
 
-/// POST /api/invites/llamble {add_friend} — a one-time link to join this Llamble (no server).
+/// POST /api/invites/llamble {add_friend, people?, party?, server?} — a link to join this
+/// Llamble. It runs out in 7 days.
 pub async fn create_llamble_invite(State(state): State<Shared>, auth: AuthUser, Json(req): Json<LlambleInvite>) -> ApiResult<Json<Value>> {
     if auth.is_kid {
         return Err(AppError::forbidden_msg("Ask a parent to invite people."));
@@ -382,31 +407,119 @@ pub async fn create_llamble_invite(State(state): State<Shared>, auth: AuthUser, 
     if !state.s().member_invites && !auth.is_admin {
         return Err(AppError::forbidden_msg("Only this Llamble's admins can invite people to it."));
     }
+    let people = req.people.unwrap_or(1);
+    if !(1..=crate::restrict::GROUP_MAX).contains(&people) {
+        return Err(AppError::bad(format!("one link can bring in 1 to {} people", crate::restrict::GROUP_MAX)));
+    }
+    // a restricted member's link carries their limits; it doesn't set up places
+    if crate::restrict::is(&auth.id) && (req.party.is_some() || req.server.is_some()) {
+        return Err(AppError::forbidden_msg("This account can't make places for an invite."));
+    }
+    let party = match req.party.map(|n| n.trim().chars().take(60).collect::<String>()) {
+        Some(n) if n.is_empty() => return Err(AppError::bad("give the party a name")),
+        p => p,
+    };
+    if let (Some(_), Some(why)) = (&party, crate::features::kind_off("party")) {
+        return Err(AppError::forbidden_msg(why));
+    }
+    if let Some(n) = &party {
+        crate::restrict::links_ok(&auth.id, &[n])?;
+    }
     let now = now_ms();
-    let open: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM invites WHERE creator_id = ? AND guild_id IS NULL AND grants_admin = 0 AND uses < max_uses AND (expires_at IS NULL OR expires_at > ?)")
+    let waiting: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(max_uses - uses), 0) FROM invites WHERE creator_id = ? AND (guild_id IS NULL OR llamble = 1) AND grants_admin = 0 AND uses < max_uses AND (expires_at IS NULL OR expires_at > ?)")
         .bind(&auth.id)
         .bind(now)
         .fetch_one(&state.db)
         .await?;
-    if open >= LLAMBLE_INVITE_MAX && !auth.is_admin {
-        return Err(AppError::bad("you have 10 unused invites already; wait for them to be used or expire"));
+    if waiting + people > LLAMBLE_INVITE_MAX && !auth.is_admin {
+        let left = (LLAMBLE_INVITE_MAX - waiting).max(0);
+        return Err(AppError::bad(format!("up to {LLAMBLE_INVITE_MAX} people can be waiting on your links, and you have room for {left}. Cancel a link, or wait for them to be used or run out.")));
+    }
+    // the server first: it's the step that can be refused
+    let mut made = json!({});
+    let mut gid: Option<String> = None;
+    if let Some(s) = req.server {
+        let v = crate::api::guilds::create_guild(State(state.clone()), auth.clone(), Json(s)).await?.0;
+        gid = v["guild"]["id"].as_str().map(String::from);
+        made["server"] = json!({ "id": gid, "name": v["guild"]["name"] });
+    }
+    let mut party_id = None;
+    if let Some(name) = party {
+        let id = crate::error::new_id();
+        sqlx::query("INSERT INTO channels (id, guild_id, kind, name, owner_id, created_at) VALUES (?, NULL, 'party', ?, ?, ?)").bind(&id).bind(&name).bind(&auth.id).bind(now).execute(&state.db).await?;
+        sqlx::query("INSERT INTO dm_members (channel_id, user_id) VALUES (?,?)").bind(&id).bind(&auth.id).execute(&state.db).await?;
+        state.hub.send_user(&auth.id, "CHANNEL_CREATE", &crate::api::messages::dm_payload(&state, &id).await?);
+        made["party"] = json!({ "id": id, "name": name });
+        party_id = Some(id);
     }
     let code = invite_code();
     let exp = now + LLAMBLE_INVITE_MS;
-    sqlx::query("INSERT INTO invites (code, guild_id, creator_id, max_uses, expires_at, grants_admin, created_at, add_friend, restrict_to) VALUES (?,NULL,?,1,?,0,?,?,?)")
+    sqlx::query("INSERT INTO invites (code, guild_id, creator_id, max_uses, expires_at, grants_admin, created_at, add_friend, restrict_to, llamble, party_id) VALUES (?,?,?,?,?,0,?,?,?,1,?)")
         .bind(&code)
+        .bind(&gid)
         .bind(&auth.id)
+        .bind(people)
         .bind(exp)
         .bind(now)
         .bind(req.add_friend)
         .bind(crate::restrict::inherited(&auth.id, None))
+        .bind(&party_id)
         .execute(&state.db)
         .await?;
-    Ok(Json(json!({ "code": code, "expires_at": exp, "max_uses": 1, "add_friend": req.add_friend })))
+    Ok(Json(json!({ "code": code, "expires_at": exp, "max_uses": people, "add_friend": req.add_friend, "made": made })))
+}
+
+/// Sign-up links that still work: the caller's own, or one party's (admins see every link of
+/// a party, others only what they made).
+pub async fn open_links(state: &Shared, auth: &AuthUser, party: Option<&str>) -> ApiResult<Vec<Value>> {
+    let rows: Vec<(String, i64, i64, Option<i64>, bool, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT i.code, i.uses, i.max_uses, i.expires_at, i.restrict_to IS NOT NULL, i.party_id, c.name, g.name
+         FROM invites i LEFT JOIN channels c ON c.id = i.party_id LEFT JOIN guilds g ON g.id = i.guild_id
+         WHERE (i.guild_id IS NULL OR i.llamble = 1) AND i.grants_admin = 0 AND i.uses < i.max_uses AND (i.expires_at IS NULL OR i.expires_at > ?1)
+           AND (CASE WHEN ?2 IS NULL THEN i.creator_id = ?3 ELSE i.party_id = ?2 AND (i.creator_id = ?3 OR ?4) END)
+         ORDER BY i.created_at DESC LIMIT 100",
+    )
+    .bind(now_ms())
+    .bind(party)
+    .bind(&auth.id)
+    .bind(auth.is_admin)
+    .fetch_all(&state.db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(code, uses, max, exp, restricted, pid, pname, gname)| json!({ "code": code, "uses": uses, "max_uses": max, "expires_at": exp, "restricted": restricted, "party_id": pid, "party": pname, "server": gname }))
+        .collect())
+}
+
+/// GET /api/invites/llamble — my sign-up links that still work.
+pub async fn my_links(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Json<Value>> {
+    Ok(Json(json!(open_links(&state, &auth, None).await?)))
+}
+
+/// A full member's link can come with a party: whoever signs up with it is in it. (A restricted
+/// link's places are put on with its limits, in restrict.rs.)
+async fn join_invite_party(state: &Shared, code: &str, uid: &str) {
+    let party: Option<String> = sqlx::query_scalar("SELECT party_id FROM invites WHERE code = ? AND restrict_to IS NULL").bind(code.trim()).fetch_optional(&state.db).await.ok().flatten().flatten();
+    let Some(party) = party else { return };
+    if crate::features::kind_off("party").is_some() {
+        return;
+    }
+    let r = sqlx::query("INSERT INTO dm_members (channel_id, user_id) SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM channels WHERE id = ?1 AND kind = 'party') AND (SELECT COUNT(*) FROM dm_members WHERE channel_id = ?1) < ?3")
+        .bind(&party)
+        .bind(uid)
+        .bind(crate::api::social::PARTY_MAX)
+        .execute(&state.db)
+        .await;
+    if r.map(|r| r.rows_affected() > 0).unwrap_or(false) {
+        if let Err(e) = crate::restrict::party_changed(state, &party, Some(uid)).await {
+            tracing::warn!("couldn't announce {uid} joining party {party}: {}", e.1);
+        }
+    }
 }
 
 /// After sign-up: remember who invited them, tell the inviter, and friend them if asked.
 pub async fn after_signup(state: &Shared, code: &str, uid: &str, guild_id: &Option<String>) {
+    join_invite_party(state, code, uid).await;
     let creator: Option<String> = sqlx::query_scalar("SELECT creator_id FROM invites WHERE code = ?").bind(code.trim()).fetch_optional(&state.db).await.ok().flatten().flatten();
     let Some(creator) = creator else { return };
     let _ = sqlx::query("UPDATE users SET invited_by = ? WHERE id = ?").bind(&creator).bind(uid).execute(&state.db).await;

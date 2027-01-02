@@ -28,6 +28,8 @@ export type ModalSpec =
   | { kind: "newDm" }
   | { kind: "talkAdd" }
   | { kind: "llambleInvite" }
+  | { kind: "partyPage"; partyId: string }
+  | { kind: "friendsAdd" }
   | { kind: "restrict"; user: import("./types").User; info: import("./components/Restricted").RestrictedInfo | null; done: () => void }
   | { kind: "discover"; guildId?: string }
   | { kind: "report"; userId: string; messageId?: string }

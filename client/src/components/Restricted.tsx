@@ -36,7 +36,7 @@ const ABOUT: Record<string, string> = {
   voice: "Talk in voice rooms. No text chat",
   look: "Read and listen, nothing else",
 };
-const START = [
+export const START = [
   { kind: "text", label: "💬 Chat", name: "general" },
   { kind: "voice", label: "🔊 Voice & Video", name: "General" },
   { kind: "watch", label: "🍿 Watch Party", name: "Watch Party" },

@@ -25,7 +25,7 @@ import { closeModal, openMenu, openModal, toast } from "../ui";
 import { joinVoice, useVoice } from "../voice";
 import { startCall } from "../calls";
 import { ChatView } from "./ChatView";
-import { Avatar, Icon } from "./common";
+import { Avatar, Icon, PartyAvatar } from "./common";
 import { ProfileCard, useProfile } from "./Profile";
 import { RowActions } from "./Talk";
 import { addPerson, dmWith, openDm, setDial, useTalkLists, loadDial } from "../talk";
@@ -34,7 +34,7 @@ import { useReach } from "./Walkie";
 import { SafetyLinks } from "./Safety";
 import { block, report, unblock } from "../safety";
 
-const PARTY_MAX = 25;
+export const PARTY_MAX = 25;
 
 async function message(userId: string) {
   try {
@@ -55,8 +55,12 @@ export function FriendsSidebar() {
   const presences = useStore((s) => s.presences);
   const games = useStore((s) => s.games);
   const selected = useStore((s) => s.selectedFriend);
-  const [name, setName] = useState("");
-  const [busy, setBusy] = useState(false);
+  const partiesOn = useFeature("parties");
+  const mayStart = useAllowed("make_parties");
+  const mayInvite = useMayInvite();
+  const [saved, setTab] = useState(localStorage.getItem("llamble.friendsTab") || "people");
+  const tab = partiesOn ? saved : "people";
+  const pickTab = (t: string) => (localStorage.setItem("llamble.friendsTab", t), setTab(t));
   const peopleName = usePeopleName();
   useEffect(() => {
     loadDial();
@@ -88,26 +92,6 @@ export function FriendsSidebar() {
     };
   }, [friends, users, presences]);
 
-  const add = async () => {
-    if (!name.trim()) return;
-    setBusy(true);
-    try {
-      const f: Friend = await api("/api/friends", {
-        body: { username: name.trim() },
-      });
-      toast(
-        f.state === "friend"
-          ? `You and ${f.user.display_name} are friends now`
-          : `Friend request sent to ${f.user.display_name}`,
-      );
-      setName("");
-    } catch (e: any) {
-      toast(e.message, "error");
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const row = (f: Friend) => (
     <FriendRow
       key={f.user.id}
@@ -119,30 +103,28 @@ export function FriendsSidebar() {
   );
   return (
     <>
-      <div className="sidebar-header static">{peopleName}</div>
-      {mayAdd && <form
-        className="friends-add"
-        onSubmit={(e) => {
-          e.preventDefault();
-          add();
-        }}
-      >
-        <input
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          placeholder="Add by username"
-          maxLength={40}
-        />
-        <button
-          className="icon-btn"
-          title="Send friend request"
-          disabled={busy || !name.trim()}
-        >
-          <Icon name="plus" size={18} />
-        </button>
-      </form>}
-      <InviteToLlamble />
+      <div className="sidebar-header static friends-head">
+        <span className="grow">{peopleName}</span>
+        {(mayAdd || mayInvite || (partiesOn && mayStart)) && (
+          <button className="btn small friends-add-btn" onClick={() => openModal({ kind: "friendsAdd" })}>
+            + Add
+          </button>
+        )}
+      </div>
+      {partiesOn && (
+        <div className="friends-tabs" role="tablist">
+          {["people", "parties"].map((t) => (
+            <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? "on" : ""} onClick={() => pickTab(t)}>
+              {t === "people" ? "People" : "Parties"}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="channel-scroll">
+        {tab === "parties" ? (
+          <FriendsParties />
+        ) : (
+          <>
         {groups.requests.length > 0 && (
           <div className="dm-section">Requests — {groups.requests.length}</div>
         )}
@@ -162,24 +144,153 @@ export function FriendsSidebar() {
         {groups.offline.map(row)}
         {Object.keys(friends).length === 0 && (
           <p className="muted small pad">
-            Nobody here yet.{mayAdd && " Type someone's username above to send a request."}
+            Nobody here yet.{mayAdd && " Press + Add to send a request."}
           </p>
+        )}
+          </>
         )}
       </div>
     </>
   );
 }
 
-/** "Invite someone to Llamble" (any member unless an admin turned it off; not kids). */
-export function InviteToLlamble() {
+/** May they make a link that signs people up? (Any member unless an admin turned it off; not
+ *  kids; a restricted member only if it's allowed for them.) */
+export function useMayInvite(): boolean {
   const me = useStore((s) => s.me);
   const on = useStore((s) => s.config.member_invites !== false);
   const allowed = useAllowed("invite");
-  if (!me || me.is_kid || !allowed || (!on && !me.is_admin)) return null;
+  return !!me && !me.is_kid && allowed && (on || me.is_admin);
+}
+
+/** Friends → Parties: every party you're in. Tap one for its page; the star is quick dial. */
+function FriendsParties() {
+  const channels = useStore((s) => s.channels);
+  const dial = useTalkLists((t) => t.dial);
+  const mayStart = useAllowed("make_parties");
+  const parties = Object.values(channels)
+    .filter((c) => c.kind === "party")
+    .sort((a, b) => a.name.localeCompare(b.name));
   return (
-    <button className="btn small link friends-invite" onClick={() => openModal({ kind: "llambleInvite" })}>
-      + Invite someone to Llamble
-    </button>
+    <>
+      {parties.map((c) => {
+        const on = !dial?.[c.id]?.off;
+        return (
+          <div key={c.id} className="dm-row qd-row party-row" data-cid={c.id} onClick={() => openModal({ kind: "partyPage", partyId: c.id })} onContextMenu={(e) => openMenu(e, partyMenuItems(c))}>
+            <PartyAvatar iconId={c.icon_file_id} />
+            <div className="grow qd-name">
+              <div className="ellipsis">{c.name}</div>
+              <div className="muted small ellipsis">{(c.recipients || []).map((r) => r.display_name).join(", ")}</div>
+            </div>
+            <button
+              className={"icon-btn dial-star" + (on ? " on" : "")}
+              title={on ? "Take off quick dial" : "Put on quick dial"}
+              aria-pressed={on}
+              onClick={(e) => (e.stopPropagation(), void setDial(c.id, { on: !on }))}
+            >
+              {on ? "★" : "☆"}
+            </button>
+          </div>
+        );
+      })}
+      {parties.length === 0 && <p className="muted small pad">A party is a few people with their own chat and voice room.{mayStart && " Press + Add to make one."}</p>}
+    </>
+  );
+}
+
+/** Friends → + Add: invite someone new, add a friend who's here, or make a party. */
+export function FriendsAddModal() {
+  const mayInvite = useMayInvite();
+  const mayAdd = useAllowed("friends");
+  const mayStart = useAllowed("make_parties");
+  const partiesOn = useFeature("parties");
+  const friends = useStore((s) => s.friends);
+  const users = useStore((s) => s.users);
+  const me = useStore((s) => s.me)!;
+  const [friend, setFriend] = useState(false);
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const add = async (body: { username: string } | { user_id: string }) => {
+    setBusy(true);
+    try {
+      const f: Friend = await api("/api/friends", { body });
+      toast(f.state === "friend" ? `You and ${f.user.display_name} are friends now` : `Friend request sent to ${f.user.display_name}`);
+      setName("");
+    } catch (e: any) {
+      toast(e.message, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (friend) {
+    const q = name.trim().replace(/^@/, "").toLowerCase();
+    const here = Object.values(users)
+      .filter((u) => u.id !== me.id && !u.is_bot && !friends[u.id]?.state && (!q || (u.display_name + " " + u.username).toLowerCase().includes(q)))
+      .sort((a, b) => a.display_name.localeCompare(b.display_name));
+    return (
+      <div className="modal party-modal">
+        <h2>Add a friend</h2>
+        <form className="friends-add" onSubmit={(e) => (e.preventDefault(), name.trim() && void add({ username: name.trim() }))}>
+          <input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="Add by username" maxLength={40} />
+          <button className="btn primary" title="Send friend request" disabled={busy || !name.trim()}>
+            Send
+          </button>
+        </form>
+        <div className="party-people">
+          {here.map((u) => (
+            <div key={u.id} className="party-person">
+              <Avatar user={u} size={28} status />
+              <span className="grow ellipsis">{u.display_name}</span>
+              <button className="btn small" disabled={busy} onClick={() => void add({ user_id: u.id })}>
+                Add
+              </button>
+            </div>
+          ))}
+        </div>
+        <div className="modal-actions">
+          <button className="btn" onClick={() => closeModal()}>
+            Done
+          </button>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="modal party-modal friends-add-modal">
+      <h2>Add</h2>
+      {mayInvite && (
+        <button className="talk-way first friends-invite" onClick={() => (closeModal(), openModal({ kind: "llambleInvite" }))}>
+          <Icon name="plus" size={20} />
+          <span>
+            <b>Invite someone to Llamble</b>
+            <span className="muted small">For people not here yet. Can make them a party or a server.</span>
+          </span>
+        </button>
+      )}
+      {mayAdd && (
+        <button className="talk-way" onClick={() => setFriend(true)}>
+          <Icon name="plus" size={20} />
+          <span>
+            <b>Add a friend</b>
+            <span className="muted small">Someone already on this instance</span>
+          </span>
+        </button>
+      )}
+      {partiesOn && mayStart && (
+        <button className="talk-way" onClick={() => (closeModal(), openModal({ kind: "party" }))}>
+          <Icon name="users" size={20} />
+          <span>
+            <b>Create a party</b>
+            <span className="muted small">From people already here</span>
+          </span>
+        </button>
+      )}
+      <div className="modal-actions">
+        <button className="btn" onClick={() => closeModal()}>
+          Cancel
+        </button>
+      </div>
+    </div>
   );
 }
 
@@ -953,7 +1064,7 @@ export function PartyMembers({ channel }: { channel: Channel }) {
           <span className="ellipsis grow">
             {u.display_name}
             {u.id === channel.owner_id && (
-              <span className="muted small"> · made it</span>
+              <span className="muted small"> · Leader</span>
             )}
           </span>
           {voice[u.id]?.channel_id === channel.id && (
@@ -983,7 +1094,7 @@ export function PartyMembers({ channel }: { channel: Channel }) {
   );
 }
 
-function partyRemove(channel: Channel, userId: string, name: string) {
+export function partyRemove(channel: Channel, userId: string, name: string) {
   openModal({
     kind: "confirm",
     title: `Remove ${name}?`,
@@ -994,6 +1105,35 @@ function partyRemove(channel: Channel, userId: string, name: string) {
       api(`/api/parties/${channel.id}/members/${userId}`, { method: "DELETE" })
         .then(() => toast(`${name} removed`))
         .catch((e) => toast(e.message, "error")),
+  });
+}
+
+export function leaveParty(channel: Channel) {
+  const me = useStore.getState().me!;
+  openModal({
+    kind: "confirm",
+    title: "Leave party",
+    body: `Are you sure you want to leave ${channel.name}? You can't get back in, and your messages in it will be deleted.`,
+    danger: true,
+    confirmLabel: "Leave",
+    onConfirm: async () => {
+      await api(`/api/parties/${channel.id}/members/${me.id}`, { method: "DELETE" });
+      selectChannel("@parties", null);
+    },
+  });
+}
+
+export function deleteParty(channel: Channel, links = 0) {
+  openModal({
+    kind: "confirm",
+    title: "Delete party",
+    body: `Delete ${channel.name} and its chat for everyone? You can always start a new one.` + (links ? " An invite link for this party is still out: people who use it will join Llamble without the party. Cancel the link first if that's not what you want." : ""),
+    danger: true,
+    confirmLabel: "Delete",
+    onConfirm: async () => {
+      await api(`/api/parties/${channel.id}`, { method: "DELETE" });
+      selectChannel("@parties", null);
+    },
   });
 }
 
@@ -1025,40 +1165,8 @@ export function partyMenuItems(channel: Channel) {
             }).then(() => {}),
         }),
     });
-  items.push({
-    label: "Leave party",
-    danger: true,
-    onClick: () =>
-      openModal({
-        kind: "confirm",
-        title: "Leave party",
-        body: `Are you sure you want to leave ${channel.name}? You can't get back in, and your messages in it will be deleted.`,
-        danger: true,
-        confirmLabel: "Leave",
-        onConfirm: async () => {
-          await api(`/api/parties/${channel.id}/members/${me.id}`, {
-            method: "DELETE",
-          });
-          selectChannel("@parties", null);
-        },
-      }),
-  });
-  if (owner)
-    items.push({
-      label: "Delete party",
-      danger: true,
-      onClick: () =>
-        openModal({
-          kind: "confirm",
-          title: "Delete party",
-          body: `Delete ${channel.name} and its chat for everyone? You can always start a new one.`,
-          danger: true,
-          confirmLabel: "Delete",
-          onConfirm: async () => {
-            await api(`/api/parties/${channel.id}`, { method: "DELETE" });
-            selectChannel("@parties", null);
-          },
-        }),
-    });
+  items.unshift({ label: "Party page", onClick: () => openModal({ kind: "partyPage", partyId: channel.id }) });
+  items.push({ label: "Leave party", danger: true, onClick: () => leaveParty(channel) });
+  if (owner) items.push({ label: "Delete party", danger: true, onClick: () => deleteParty(channel) });
   return items;
 }

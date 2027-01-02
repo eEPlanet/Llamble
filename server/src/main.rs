@@ -389,6 +389,7 @@ async fn janitor(state: Shared) {
              AND NOT EXISTS (SELECT 1 FROM gifs g WHERE g.file_id = f.id)
              AND NOT EXISTS (SELECT 1 FROM users u WHERE u.avatar_file_id = f.id)
              AND NOT EXISTS (SELECT 1 FROM guilds g2 WHERE g2.icon_file_id = f.id)
+             AND NOT EXISTS (SELECT 1 FROM channels c WHERE c.icon_file_id = f.id)
              AND NOT EXISTS (SELECT 1 FROM sounds s WHERE s.file_id = f.id)
              AND NOT EXISTS (SELECT 1 FROM news n WHERE n.image_file_id = f.id)
              AND NOT EXISTS (SELECT 1 FROM held_files h WHERE h.file_id = f.id)",

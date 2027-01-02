@@ -35,6 +35,7 @@ run relay_other_port LLAMBLE_HTTPS_PORT=8453 LLAMBLE_LIVEKIT_BIN=$T/fake_livekit
 # connect over the network address: relayed (localhost) visitors only get the per-account limit
 LAN_IP=$(hostname -I 2>/dev/null | awk "{print \$1}")
 run accounts -- accounts_test.py http://127.0.0.1:8099
+run party_pages LLAMBLE_JANITOR_S=1 -- party_pages_test.py http://127.0.0.1:8099
 run shows LLAMBLE_LIVEKIT_BIN=$T/fake_livekit.py FAKE_LK_OUT=/tmp/fake_lk2.yaml -- shows_test.py http://127.0.0.1:8099
 run soundboard LLAMBLE_LIVEKIT_BIN=$T/fake_livekit.py FAKE_LK_OUT=/tmp/fake_lk3.yaml -- soundboard_test.py http://127.0.0.1:8099
 IMP=$(mktemp -d); python3 -c "f=open('$IMP/unsloth_Qwen3-4B-Instruct-2507-GGUF_Qwen3-4B-Instruct-2507-Q4_K_M.gguf','wb'); f.write(b'GGUF'); f.truncate(60_000_000)"

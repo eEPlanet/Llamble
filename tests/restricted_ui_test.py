@@ -49,7 +49,7 @@ tile = lambda pg, n: pg.locator(".rs-tile").filter(has=pg.locator("b", has_text=
 
 def invite_window(pg):
     if not pg.locator("[title^='Friends'],[title^='People'],[data-tut='friends']").first.is_visible(): pg.click(".m-menu")
-    pg.locator("[data-tut='friends']").first.click(); pg.locator(".friends-invite").first.click()
+    pg.locator("[data-tut='friends']").first.click(); pg.click(".friends-add-btn"); pg.locator(".friends-invite").first.click()
     pg.wait_for_selector(".modal .rs-tile")
 
 
@@ -63,7 +63,7 @@ with sync_playwright() as p:
     mom = page(b, MOM, viewport={"width": 1280, "height": 900})
 
     # one person: Chat only, one server, a DM and a party
-    invite_window(mom); assert mom.locator(".modal .copy-row").count() == 1, "full member: the link as always"
+    invite_window(mom); expect(mom.locator(".modal button:has-text('Make invite link')")).to_be_visible()
     tile(mom, "Restricted member"); mom.wait_for_selector("text=Servers they can use")
     tick(mom, "Game Night")
     for q in ("Mom", "Weekend"):
@@ -109,7 +109,7 @@ with sync_playwright() as p:
     box.fill("Try this one https://example.com/game"); expect(ri.locator(".composer-limit")).to_be_visible(); box.press("Enter"); ri.wait_for_timeout(400)
     expect(box).to_have_value("Try this one https://example.com/game"); ri.screenshot(path=f"{OUT}/5-what-they-see.png")
     box.fill("Works again"); expect(ri.locator(".composer-limit")).to_have_count(0); box.press("Enter")
-    ri.click("[data-tut='friends']"); assert ri.locator(".friends-add, .friends-invite").count() == 0
+    ri.click("[data-tut='friends']"); assert ri.locator(".friends-add-btn, .friends-invite").count() == 0
 
     # Accounts
     def accounts():

@@ -920,6 +920,8 @@ pub async fn create_invite(State(state): State<Shared>, auth: AuthUser, Json(req
     let gid = t.limits.servers.keys().next().cloned();
     sqlx::query("INSERT INTO invites (code, guild_id, creator_id, max_uses, expires_at, created_at, restrict_to) VALUES (?,?,?,?,?,?,?)")
         .bind(&code).bind(&gid).bind(&auth.id).bind(people).bind(exp).bind(now_ms()).bind(json!(t).to_string()).execute(&state.db).await?;
+    // so the party (and the list of open links) can say which link is which
+    sqlx::query("UPDATE invites SET llamble = 1, party_id = ? WHERE code = ?").bind(made["party"]["id"].as_str()).bind(&code).execute(&state.db).await?;
     Ok(Json(json!({ "code": code, "expires_at": exp, "max_uses": people, "made": made })))
 }
 
@@ -1024,7 +1026,7 @@ async fn settle(state: &Shared, uid: &str, before: Option<&Limits>) -> ApiResult
 }
 
 /// A party's people changed: everyone in it hears, and someone new gets it in their list.
-async fn party_changed(state: &Shared, cid: &str, new: Option<&str>) -> ApiResult<()> {
+pub(crate) async fn party_changed(state: &Shared, cid: &str, new: Option<&str>) -> ApiResult<()> {
     let members: Vec<String> = sqlx::query_scalar("SELECT user_id FROM dm_members WHERE channel_id = ?").bind(cid).fetch_all(&state.db).await?;
     if members.is_empty() || crate::features::kind_off("party").is_some() {
         return Ok(());

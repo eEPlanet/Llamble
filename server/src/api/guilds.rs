@@ -955,7 +955,9 @@ pub async fn list_invites(State(state): State<Shared>, auth: AuthUser, Path(gid)
 
 pub async fn delete_invite(State(state): State<Shared>, auth: AuthUser, Path(code): Path<String>) -> ApiResult<Json<Value>> {
     let (gid, creator): (Option<String>, Option<String>) = sqlx::query_as("SELECT guild_id, creator_id FROM invites WHERE code = ?").bind(&code).fetch_one(&state.db).await?;
+    // your own link is always yours to cancel
     match &gid {
+        _ if creator.as_deref() == Some(auth.id.as_str()) => {}
         Some(g) => { require_guild(&state.db, g, &auth.id, perms::MANAGE_GUILD).await?; }
         None => if !auth.is_admin { return Err(AppError::forbidden()); },
     }
@@ -1047,7 +1049,7 @@ pub async fn create_instance_invite(State(state): State<Shared>, auth: AuthUser,
 }
 
 /// A field that can be left out (no change) or sent as null (clear it).
-fn double_option<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+pub(crate) fn double_option<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de>,

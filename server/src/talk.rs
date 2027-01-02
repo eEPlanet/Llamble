@@ -1,6 +1,7 @@
 //! Talk: the two lists behind the Talk button, and who has a Walkie screen open.
 //!
-//!  - Quick dial is yours to arrange: people you put there, and your parties. What you pin
+//!  - Quick dial is yours to arrange: people you put there, and your parties (until you take
+//!    one off). What you pin
 //!    stays in your order; the rest sorts by how much you use it.
 //!  - Inbox is every DM and party with something in it, and what in it is waiting for you.
 //!  - The Walkie screen asks who's there and for the last things said.
@@ -32,6 +33,8 @@ pub async fn migrate(pool: &SqlitePool) -> anyhow::Result<()> {
     )
     .execute(pool)
     .await?;
+    // your parties are on quick dial unless you took them off
+    crate::db::add_column(pool, "quick_dial", "hidden", "INTEGER NOT NULL DEFAULT 0").await?;
     Ok(())
 }
 
@@ -55,8 +58,8 @@ async fn start(state: &Shared, uid: &str) -> ApiResult<()> {
 }
 
 async fn list(state: &Shared, uid: &str) -> ApiResult<Value> {
-    let rows: Vec<(String, bool, Option<i64>, i64)> = sqlx::query_as("SELECT target, on_dial, pinned, uses FROM quick_dial WHERE user_id = ?").bind(uid).fetch_all(&state.db).await?;
-    let dial: Vec<Value> = rows.into_iter().map(|(id, on, pinned, uses)| json!({ "id": id, "on": on, "pinned": pinned, "uses": uses })).collect();
+    let rows: Vec<(String, bool, Option<i64>, i64, bool)> = sqlx::query_as("SELECT target, on_dial, pinned, uses, hidden FROM quick_dial WHERE user_id = ?").bind(uid).fetch_all(&state.db).await?;
+    let dial: Vec<Value> = rows.into_iter().map(|(id, on, pinned, uses, off)| json!({ "id": id, "on": on, "pinned": pinned, "uses": uses, "off": off })).collect();
     Ok(json!({ "dial": dial }))
 }
 
@@ -113,12 +116,12 @@ pub async fn set(State(state): State<Shared>, auth: AuthUser, Path(target): Path
     row(&state, &auth.id, &target).await?;
     if let Some(on) = r.on {
         // off the list is also off the pins
-        sqlx::query("UPDATE quick_dial SET on_dial = ?1, pinned = CASE WHEN ?1 THEN pinned ELSE NULL END WHERE user_id = ?2 AND target = ?3").bind(on).bind(&auth.id).bind(&target).execute(&state.db).await?;
+        sqlx::query("UPDATE quick_dial SET on_dial = ?1, hidden = NOT ?1, pinned = CASE WHEN ?1 THEN pinned ELSE NULL END WHERE user_id = ?2 AND target = ?3").bind(on).bind(&auth.id).bind(&target).execute(&state.db).await?;
     }
     match r.pinned {
         // pinned goes to the end, and stays where it is from then on
         Some(true) => {
-            sqlx::query("UPDATE quick_dial SET on_dial = 1, pinned = COALESCE(pinned, (SELECT COALESCE(MAX(pinned), 0) + 1 FROM quick_dial WHERE user_id = ?1)) WHERE user_id = ?1 AND target = ?2")
+            sqlx::query("UPDATE quick_dial SET on_dial = 1, hidden = 0, pinned = COALESCE(pinned, (SELECT COALESCE(MAX(pinned), 0) + 1 FROM quick_dial WHERE user_id = ?1)) WHERE user_id = ?1 AND target = ?2")
                 .bind(&auth.id)
                 .bind(&target)
                 .execute(&state.db)

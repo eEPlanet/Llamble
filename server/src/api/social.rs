@@ -44,6 +44,7 @@ pub async fn migrate(pool: &SqlitePool) -> anyhow::Result<()> {
     crate::db::add_column(pool, "friends", "favorite", "INTEGER NOT NULL DEFAULT 0").await?;
     // who made a party (can rename it, remove people, delete it)
     crate::db::add_column(pool, "channels", "owner_id", "TEXT").await?;
+    crate::db::add_column(pool, "channels", "icon_file_id", "TEXT").await?;
     Ok(())
 }
 
@@ -307,23 +308,58 @@ pub async fn create_party(State(state): State<Shared>, auth: AuthUser, Json(req)
 
 #[derive(Deserialize)]
 pub struct EditParty {
-    pub name: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    /// the party's picture; null takes it off
+    #[serde(default, deserialize_with = "crate::api::guilds::double_option")]
+    pub icon_file_id: Option<Option<String>>,
 }
 
+/// PATCH /api/parties/{id} {name?, icon_file_id?} — the leader's changes.
 pub async fn rename_party(State(state): State<Shared>, auth: AuthUser, Path(id): Path<String>, Json(req): Json<EditParty>) -> ApiResult<Json<Value>> {
     let (_, owner, members) = party(&state, &auth, &id).await?;
     if owner.as_deref() != Some(auth.id.as_str()) && !auth.is_admin {
-        return Err(AppError::forbidden_msg("only whoever made the party can rename it"));
+        return Err(AppError::forbidden_msg("only the party's leader can change it"));
     }
-    let name = req.name.trim().chars().take(60).collect::<String>();
-    crate::restrict::links_ok(&auth.id, &[&name])?;
-    if name.is_empty() {
-        return Err(AppError::bad("give the party a name"));
+    // both are checked before either is changed
+    let name = match req.name {
+        Some(n) => {
+            let n = n.trim().chars().take(60).collect::<String>();
+            crate::restrict::links_ok(&auth.id, &[&n])?;
+            if n.is_empty() {
+                return Err(AppError::bad("give the party a name"));
+            }
+            Some(n)
+        }
+        None => None,
+    };
+    if let Some(Some(file)) = &req.icon_file_id {
+        // your own upload, so nobody can make someone else's private file visible to a party
+        let mime: Option<String> = sqlx::query_scalar("SELECT mime FROM files WHERE id = ? AND uploader_id = ?").bind(file).bind(&auth.id).fetch_optional(&state.db).await?;
+        if !mime.map(|m| m.starts_with("image/") && m != "image/svg+xml").unwrap_or(false) {
+            return Err(AppError::bad("pick a picture for the party"));
+        }
     }
-    sqlx::query("UPDATE channels SET name = ? WHERE id = ?").bind(&name).bind(&id).execute(&state.db).await?;
-    let v = party_payload(&state, &id).await?;
+    if let Some(n) = name {
+        sqlx::query("UPDATE channels SET name = ? WHERE id = ?").bind(&n).bind(&id).execute(&state.db).await?;
+    }
+    if let Some(icon) = req.icon_file_id {
+        sqlx::query("UPDATE channels SET icon_file_id = ? WHERE id = ?").bind(icon).bind(&id).execute(&state.db).await?;
+    }
+    let mut v = party_payload(&state, &id).await?;
+    // (left out of the payload when there's none, so say so outright)
+    if v.get("icon_file_id").is_none() {
+        v["icon_file_id"] = Value::Null;
+    }
     state.hub.send_users(&members, "CHANNEL_UPDATE", &v);
     Ok(Json(v))
+}
+
+/// GET /api/parties/{id}/invites — sign-up links still out that bring people into this party.
+/// Only whoever made a link sees it (and admins): a restricted link is an admin's to hand out.
+pub async fn party_invites(State(state): State<Shared>, auth: AuthUser, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    party(&state, &auth, &id).await?;
+    Ok(Json(json!(crate::api::discover::open_links(&state, &auth, Some(&id)).await?)))
 }
 
 /// A party's people never change once it's made: to bring someone else in, start a new party

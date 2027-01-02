@@ -2930,3 +2930,34 @@ button.first-opt, .first-opt-head { cursor: pointer; }
 .wk-screen .wk-bars.idle { display: none; }
 @media (max-height: 860px) { .wk-screen .call-card { gap: 5px; } .wk-screen .call-card > .avatar, .wk-screen .wk-party { width: 68px !important; height: 68px !important; } .wk-screen .call-name { margin-top: 2px; font-size: 22px; } .wk-screen .wk-big { width: 140px; height: 140px; } }
 .call-screen.wk-screen { background: color-mix(in srgb, var(--bg-0) 97%, transparent); }
+
+/* ---- party pages, party pictures, Friends tabs (Jan 2027) ---- */
+.party-av.pic { border-radius: 30%; overflow: hidden; display: flex; align-items: center; justify-content: center; flex-shrink: 0; background: var(--bg-3); color: var(--text-strong); }
+.party-av.pic img { width: 100%; height: 100%; object-fit: cover; }
+.friends-head { display: flex; align-items: center; gap: 8px; }
+.friends-tabs { display: flex; gap: 6px; padding: 8px 8px 2px; }
+.friends-tabs button { flex: 1; border: 0; border-radius: 8px; padding: 7px; background: transparent; color: var(--muted); font-weight: 600; cursor: pointer; }
+.friends-tabs button.on { background: var(--bg-3); color: var(--text-strong); }
+.party-row { cursor: pointer; }
+.dial-star { font-size: 18px; }
+.dial-star.on { color: var(--text-strong); }
+.talk-way.first { box-shadow: inset 0 0 0 2px var(--lit-bg); }
+.friends-add-modal .friends-invite { display: flex; margin-left: 0; margin-right: 0; text-align: left; }
+.dial-add-more { display: flex; justify-content: center; flex-wrap: wrap; gap: 14px; margin-top: 10px; }
+.modal.party-page { position: relative; width: 420px; max-width: 100%; max-height: 90vh; overflow-y: auto; }
+.party-close { position: absolute; top: 10px; right: 10px; }
+.party-hero { display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; }
+.party-hero h2 { margin: 0; display: flex; align-items: center; gap: 6px; overflow-wrap: anywhere; }
+.party-acts { display: flex; gap: 10px; align-items: center; justify-content: center; margin-top: 6px; }
+.party-member { display: flex; align-items: center; gap: 10px; cursor: default; }
+.party-dial { display: flex; align-items: center; gap: 10px; margin-top: 14px; }
+.party-dial .grow { display: flex; flex-direction: column; }
+.party-end { display: flex; gap: 10px; margin-top: 16px; flex-wrap: wrap; }
+.link-card { background: var(--bg-2); border-radius: 10px; padding: 10px 12px; margin: 6px 0; display: flex; flex-direction: column; gap: 6px; }
+.for-them { display: flex; flex-direction: column; gap: 6px; padding: 8px 0; }
+.for-them input:not([type]) { width: 100%; }
+.open-links summary { cursor: pointer; margin-top: 10px; }
+/* people in a pick list are rows, not field captions */
+label.party-person { text-transform: none; font-size: 15px; font-weight: 400; letter-spacing: 0; color: var(--text); margin: 0; }
+label.party-dial { text-transform: none; font-size: 15px; font-weight: 400; letter-spacing: 0; color: var(--text); }
+.link-card .row { gap: 8px; }

@@ -7,7 +7,7 @@
 import { create } from "zustand";
 import { api } from "./api";
 import { canGiveDuties } from "./duties";
-import { talkTabs } from "./features";
+import { featureOn, talkTabs } from "./features";
 import { canMakeServers, openHome, openMessages, showMobileNav, useStore, type State } from "./store";
 import { isPhone } from "./phone";
 import { toast, useUI } from "./ui";
@@ -84,6 +84,7 @@ function forMe(n: Note, s: State): boolean | undefined {
   if (n.who === "server" && !myServer(s) && !canMakeServers(s)) return false;
   const other = n.unless && NOTES.find((x) => x.id === n.unless);
   if (other && forMe(other, s)) return false;
+  if (n.id === "party-pages" && !featureOn("parties", s)) return false;
   if (n.id === "walkie") {
     // (a kid's Walkie is set by a parent)
     if (!s.config.walkie?.on || me.is_kid || s.limits?.walkie === "off" || !talkTabs(s).length) return false;

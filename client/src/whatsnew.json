@@ -84,5 +84,14 @@
     "stops": [
       { "open": "server:staffduties", "at": ".staff-page .staff-bar", "title": "Give a duty", "text": "Pick what, who and how often. Everything you've given on this server shows on this page." }
     ]
+  },
+  {
+    "id": "party-pages",
+    "icon": "👥",
+    "title": "Party pages",
+    "headline": "Parties have their own pages",
+    "short": "Tap a party's name for its page. Parties are in Friends too.",
+    "text": ["Tap a party's name to see who's in it. Whoever made it can give it a picture and a new name. Your parties are also in Friends, where **+ Add** invites people, adds friends and makes parties."],
+    "stops": [{ "open": "home", "at": "[data-tut='friends']", "title": "Friends and parties", "text": "Your parties have their own tab in here, next to People." }]
   }
 ]

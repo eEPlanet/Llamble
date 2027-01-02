@@ -10,7 +10,8 @@ import { closeModal, openMenu, openModal, toast } from "../ui";
 import { useVoice } from "../voice";
 import { fmtMs } from "../voicemsg";
 import { openTalk } from "../walkie";
-import { Avatar, Icon } from "./common";
+import { Avatar, Icon, PartyAvatar } from "./common";
+import { useMayInvite } from "./Friends";
 import { VoicemailInbox } from "./VoiceMessage";
 import { useCallsIn } from "./Sidebar";
 import { useReach, WalkieButton } from "./Walkie";
@@ -27,6 +28,7 @@ interface Entry {
 }
 
 const statusWord = (p: string | undefined) => (!p || p === "offline" ? "Offline" : p === "idle" ? "Away" : p === "dnd" ? "Do not disturb" : "Online");
+export const peopleCount = (c?: Channel) => ((c?.recipients?.length ?? 0) === 1 ? "1 person" : `${c?.recipients?.length ?? 0} people`);
 const partyName = (c: Channel) => c.name || (c.recipients ?? []).map((r) => r.display_name).join(", ");
 
 function useEntries(): Entry[] {
@@ -60,7 +62,7 @@ function useEntries(): Entry[] {
     }
     if (partiesOn)
       for (const c of Object.values(channels))
-        if (c.kind === "party") out.push({ id: c.id, kind: "party", name: partyName(c), channel: c, pinned: dial?.[c.id]?.pinned ?? null, uses: dial?.[c.id]?.uses ?? 0 });
+        if (c.kind === "party" && !dial?.[c.id]?.off) out.push({ id: c.id, kind: "party", name: partyName(c), channel: c, pinned: dial?.[c.id]?.pinned ?? null, uses: dial?.[c.id]?.uses ?? 0 });
     return out;
   }, [dial, channels, users, me, blocked, dmsOn, partiesOn, family]);
 }
@@ -127,7 +129,7 @@ export function RowActions({ userId, channel, name, dialId }: { userId?: string;
   );
 }
 
-const showProfile = (e: { kind: Kind; id: string }) => openModal(e.kind === "party" ? { kind: "party", partyId: e.id } : { kind: "profile", userId: e.id, guildId: null });
+const showProfile = (e: { kind: Kind; id: string }) => openModal(e.kind === "party" ? { kind: "partyPage", partyId: e.id } : { kind: "profile", userId: e.id, guildId: null });
 
 function menuFor(e: Entry, pins: string[]) {
   const at = pins.indexOf(e.id);
@@ -141,8 +143,8 @@ function menuFor(e: Entry, pins: string[]) {
     { label: e.pinned != null ? "Unpin" : "Pin to the top", onClick: () => void setDial(e.id, { pinned: e.pinned == null }) },
     ...(at > 0 ? [{ label: "Move up", onClick: () => move(-1) }] : []),
     ...(at >= 0 && at < pins.length - 1 ? [{ label: "Move down", onClick: () => move(1) }] : []),
-    { label: e.kind === "party" ? "Party members" : "Profile", onClick: () => showProfile(e) },
-    ...(e.kind === "person" ? [{ label: "Take off quick dial", danger: true, onClick: () => void setDial(e.id, { on: false }) }] : []),
+    { label: e.kind === "party" ? "Party page" : "Profile", onClick: () => showProfile(e) },
+    { label: "Take off quick dial", danger: true, onClick: () => void setDial(e.id, { on: false }) },
   ];
 }
 
@@ -216,15 +218,13 @@ function DialRow({ e, pins, drag, dragging }: { e: Entry; pins: string[]; drag: 
   const presence = useStore((s) => (e.kind === "person" ? s.presences[e.id] : undefined));
   const live = useStore((s) => (e.user ? s.users[e.id] ?? e.user : undefined));
   const hold = useHoldRow(e, pins, drag);
-  const sub = e.kind === "party" ? `${(e.channel?.recipients?.length ?? 0) + 0} people` : statusWord(presence);
+  const sub = e.kind === "party" ? peopleCount(e.channel) : statusWord(presence);
   return (
     <div className={"dm-row qd-row" + (dragging ? " dragging" : "")} data-qd={e.id} data-cid={e.channel?.id} onClick={() => showProfile(e)} {...hold}>
       {e.kind === "person" ? (
         <Avatar user={live} size={36} status />
       ) : (
-        <div className="avatar-fallback round party-av qd-party">
-          <Icon name="users" size={18} />
-        </div>
+        <PartyAvatar iconId={e.channel?.icon_file_id} />
       )}
       <div className="grow qd-name">
         <div className="ellipsis">{e.kind === "person" ? live?.display_name : e.name}</div>
@@ -336,74 +336,93 @@ export const useMayAdd = () => {
 };
 export const addSheet = () => openModal({ kind: "talkAdd" });
 
-/** "+ Add person or party": which, then who. */
+/** "+ Add person or party": mostly picking ones you have. Inviting someone new and making a
+ *  party are at the bottom. */
 export function TalkAddModal() {
   const ways = useWays();
-  const [person, setPerson] = useState(!ways.party);
+  const mayInvite = useMayInvite();
   const friends = useStore((s) => s.friends);
   const users = useStore((s) => s.users);
+  const channels = useStore((s) => s.channels);
+  const partiesOn = useFeature("parties");
   const me = useStore((s) => s.me)!;
   const dial = useTalkLists((t) => t.dial);
   const [q, setQ] = useState("");
+  const [picked, setPicked] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const has = (text: string) => !q || text.toLowerCase().includes(q.toLowerCase());
+  const parties = useMemo(
+    () => (partiesOn ? Object.values(channels).filter((c) => c.kind === "party" && has(partyName(c))) : []),
+    [channels, partiesOn, q],
+  );
   const people = useMemo(() => {
+    if (!ways.person) return [];
     const all = new Map<string, User>();
     Object.values(users).forEach((u) => all.set(u.id, u));
     Object.values(friends).forEach((f) => f.state === "friend" && all.set(f.user.id, { ...f.user, ...users[f.user.id] }));
     return [...all.values()]
-      .filter((u) => u.id !== me.id && !u.is_bot && !dial?.[u.id]?.on && (!q || (u.display_name + " " + u.username).toLowerCase().includes(q.toLowerCase())))
+      .filter((u) => u.id !== me.id && !u.is_bot && !dial?.[u.id]?.on && has(u.display_name + " " + u.username))
       .sort((a, b) => Number(friends[b.id]?.state === "friend") - Number(friends[a.id]?.state === "friend") || a.display_name.localeCompare(b.display_name));
-  }, [friends, users, me.id, dial, q]);
-  const add = async (u: User) => {
-    await addPerson(u.id);
+  }, [friends, users, me.id, dial, q, ways.person]);
+  const toggle = (id: string) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
+  const add = async () => {
+    setBusy(true);
+    for (const id of picked) await (channels[id] ? setDial(id, { on: true }) : addPerson(id));
     closeModal();
-    toast(`${u.display_name} is on your quick dial`);
+    toast(picked.length === 1 ? "Added to your quick dial" : `${picked.length} added to your quick dial`);
   };
-  if (!person)
-    return (
-      <div className="modal party-modal">
-        <h2>Add to Talk</h2>
-        {ways.person && (
-          <button className="talk-way" onClick={() => setPerson(true)}>
-            <Icon name="plus" size={20} />
-            <span>
-              <b>Add a person</b>
-              <span className="muted small">Put someone on quick dial</span>
-            </span>
-          </button>
-        )}
-        <button className="talk-way" onClick={() => openModal({ kind: "party" })}>
-          <Icon name="users" size={20} />
-          <span>
-            <b>Start a party</b>
-            <span className="muted small">Talk with several people at once</span>
-          </span>
-        </button>
-        <div className="modal-actions">
-          <button className="btn" onClick={() => closeModal()}>
-            Cancel
-          </button>
-        </div>
-      </div>
-    );
+  const tick = (id: string) => <input type="checkbox" checked={picked.includes(id)} onChange={() => toggle(id)} />;
   return (
-    <div className="modal party-modal">
-      <h2>Add a person</h2>
-      <input className="party-search" autoFocus value={q} placeholder="Find someone" onChange={(e) => setQ(e.target.value)} />
+    <div className="modal party-modal dial-add">
+      <h2>Add to quick dial</h2>
+      <input className="party-search" value={q} placeholder={partiesOn ? "Find people and parties" : "Find someone"} onChange={(e) => setQ(e.target.value)} />
       <div className="party-people">
-        {people.length === 0 && <p className="muted small pad">Nobody else to add. Add friends first, or join a server with them.</p>}
+        {parties.length > 0 && <div className="dm-section">Parties</div>}
+        {parties.map((c) => {
+          const there = !dial?.[c.id]?.off;
+          return (
+            <label key={c.id} className={"party-person" + (picked.includes(c.id) ? " on" : "")}>
+              {there ? <span className="muted small">On it</span> : tick(c.id)}
+              <PartyAvatar iconId={c.icon_file_id} size={28} />
+              <span className="grow ellipsis">{partyName(c)}</span>
+              <span className="muted small">{peopleCount(c)}</span>
+            </label>
+          );
+        })}
+        {people.length > 0 && <div className="dm-section">People</div>}
         {people.map((u) => (
-          <button key={u.id} className="party-person pick" onClick={() => add(u)}>
+          <label key={u.id} className={"party-person" + (picked.includes(u.id) ? " on" : "")}>
+            {tick(u.id)}
             <Avatar user={u} size={28} status />
             <span className="grow ellipsis">{u.display_name}</span>
             {friends[u.id]?.state === "friend" && <span className="muted small">friend</span>}
-          </button>
+          </label>
         ))}
+        {people.length === 0 && parties.length === 0 && <p className="muted small pad">Nobody else to add.</p>}
       </div>
       <div className="modal-actions">
+        <span className="grow" />
         <button className="btn" onClick={() => closeModal()}>
           Cancel
         </button>
+        <button className="btn primary" disabled={busy || !picked.length} onClick={add}>
+          {picked.length > 1 ? `Add ${picked.length}` : "Add"}
+        </button>
       </div>
+      {(mayInvite || ways.party) && (
+        <div className="dial-add-more">
+          {mayInvite && (
+            <button className="btn small link" onClick={() => (closeModal(), openModal({ kind: "llambleInvite" }))}>
+              Invite someone to Llamble
+            </button>
+          )}
+          {ways.party && (
+            <button className="btn small link" onClick={() => (closeModal(), openModal({ kind: "party" }))}>
+              Create a party
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -459,9 +478,7 @@ function InboxLine({ row, chip }: { row: InboxRow; chip: Chip }) {
         }}
       >
         {ch.kind === "party" ? (
-          <div className="avatar-fallback round party-av qd-party">
-            <Icon name="users" size={18} />
-          </div>
+          <PartyAvatar iconId={ch.icon_file_id} />
         ) : (
           <Avatar user={user} size={36} status />
         )}

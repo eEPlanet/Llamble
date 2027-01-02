@@ -6,7 +6,7 @@ import { can, memberName, setMessages, useStore } from "../store";
 import { P, type Channel, type Message } from "../types";
 import { openMenu, openModal, toast, useUI } from "../ui";
 import { Composer, type ComposerHandle } from "./Composer";
-import { Avatar, BotTag, Icon, formatDay } from "./common";
+import { Avatar, BotTag, Icon, PartyAvatar, formatDay } from "./common";
 import { MessageItem } from "./MessageItem";
 import { openTalk, playRow, stopWalkie, useWalkieRow } from "../walkie";
 import { useCallsIn, userMenu } from "./Sidebar";
@@ -70,8 +70,17 @@ export function ChatView({ channel }: { channel: Channel }) {
           </span>
         ) : (
           <>
-            {party ? <Icon name="users" size={22} className="muted" /> : <span className="chat-head-emoji">💬</span>}
-            <span className="chat-title">{title}</span>
+            {party ? (
+              <span className="chat-person clickable" onClick={() => openModal({ kind: "partyPage", partyId: channel.id })}>
+                <PartyAvatar iconId={channel.icon_file_id} size={24} />
+                <span className="chat-title">{title}</span>
+              </span>
+            ) : (
+              <>
+                <span className="chat-head-emoji">💬</span>
+                <span className="chat-title">{title}</span>
+              </>
+            )}
           </>
         )}
         {channel.locked && <span className="muted small" title="Locked: only staff can come in">🔒 Locked</span>}
@@ -450,9 +459,7 @@ function ChannelStart({ channel }: { channel: Channel }) {
     <div className="channel-start">
       {channel.kind === "party" ? (
         <>
-          <div className="channel-start-icon">
-            <Icon name="users" size={40} />
-          </div>
+          <PartyAvatar iconId={channel.icon_file_id} size={80} />
           <h1>{channel.name}</h1>
           <p className="muted">The start of this party. Press Call up top to ring everyone.</p>
         </>

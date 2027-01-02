@@ -314,6 +314,15 @@ pub async fn can_view_file(state: &Shared, auth: &AuthUser, f: &FileRow) -> ApiR
     } else if limits.as_ref().map(|l| l.limits.watch != "off").unwrap_or(true) && (crate::api::watch::library_file_ok(state, &f.id).await || crate::api::watch::library_extra_ok(state, &f.id).await) {
         return Ok(true);
     }
+    // a party's picture is for the people in it
+    let party_picture: Option<i64> = sqlx::query_scalar("SELECT 1 FROM channels c JOIN dm_members d ON d.channel_id = c.id WHERE c.icon_file_id = ? AND d.user_id = ?")
+        .bind(&f.id)
+        .bind(&auth.id)
+        .fetch_optional(&state.db)
+        .await?;
+    if party_picture.is_some() {
+        return Ok(true);
+    }
     if public.is_some() || crate::api::news::can_view_image(state, &auth.id, &f.id).await || crate::api::greeting::is_greeting_file(state, &f.id).await {
         return Ok(true);
     }

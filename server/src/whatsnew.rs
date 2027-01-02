@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 /// The ids in client/src/whatsnew.json (a test below checks that they match).
-const NOTES: [&str; 6] = ["walkie", "silence", "features", "backups", "staff-duties", "server-duties"];
+const NOTES: [&str; 7] = ["walkie", "silence", "features", "backups", "staff-duties", "server-duties", "party-pages"];
 
 pub async fn migrate(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
     sqlx::raw_sql(

@@ -9,6 +9,8 @@ import type { Channel } from "./types";
 export interface Dial {
   id: string;
   on: boolean;
+  /** a party you took off quick dial */
+  off?: boolean;
   pinned: number | null;
   uses: number;
 }

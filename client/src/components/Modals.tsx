@@ -7,7 +7,8 @@ import { bannerCss, useProfile } from "./Profile";
 import { useShallow } from "zustand/react/shallow";
 import { KidChats } from "./Family";
 import { RecoveryCodeNotice } from "./Recovery";
-import { PartyModal, NewDmModal } from "./Friends";
+import { PartyModal, NewDmModal, FriendsAddModal, PARTY_MAX } from "./Friends";
+import { PartyPage } from "./PartyPage";
 import { TalkAddModal } from "./Talk";
 import { openTalk } from "../walkie";
 import { useReach } from "./Walkie";
@@ -15,11 +16,11 @@ import { dmWith, openDm } from "../talk";
 import { ShareModal } from "./Share";
 import { useEffect, useState, useMemo } from "react";
 import { api, media, session } from "../api";
-import { can, memberName, roleColor, selectChannel, useStore } from "../store";
+import { can, canMakeServers, memberName, roleColor, selectChannel, useStore } from "../store";
 import { P } from "../types";
 import { useGames } from "../gamehub";
 import { closeModal, copy, toast, useUI, type ModalSpec } from "../ui";
-import { Avatar, BotTag, Icon } from "./common";
+import { Avatar, BotTag, Icon, Toggle } from "./common";
 import { ScreenPicker } from "./VoiceView";
 import { DiscoverModal } from "./Discover";
 import { ServerSettings, UserSettings } from "./Settings";
@@ -28,7 +29,7 @@ import { SafetyLinks } from "./Safety";
 import { BugReportModal } from "./BugReport";
 import { SupportModal } from "./Help";
 import { BackupModal } from "./Backups";
-import { InviteKind, RestrictedInvite, RestrictModal } from "./Restricted";
+import { InviteKind, RestrictedInvite, RestrictModal, START } from "./Restricted";
 
 export function Modals() {
   const modals = useUI((s) => s.modals);
@@ -98,6 +99,10 @@ function ModalBody({ m }: { m: ModalSpec }) {
       return <ShareModal msg={m.msg} />;
     case "party":
       return <PartyModal partyId={m.partyId} with={m.with} />;
+    case "partyPage":
+      return <PartyPage partyId={m.partyId} />;
+    case "friendsAdd":
+      return <FriendsAddModal />;
     case "talkAdd":
       return <TalkAddModal />;
     case "newDm":
@@ -975,41 +980,182 @@ function LlambleInvite() {
   return restricted ? <RestrictedInvite kind={kind} link={inviteLink} /> : <FullInvite kind={kind} />;
 }
 
-function FullInvite({ kind }: { kind: React.ReactNode }) {
-  const [friend, setFriend] = useState(true);
-  const [inv, setInv] = useState<any>(null);
-  const [error, setError] = useState("");
-  useEffect(() => {
-    setError("");
-    api("/api/invites/llamble", { body: { add_friend: friend } })
-      .then(setInv)
-      .catch((e) => setError(e.message));
-  }, [friend]);
+/** A link someone's waiting on: what it makes them part of, and cancelling it. */
+export function InviteLinkRow({ link, cancelled }: { link: OpenLink; cancelled: () => void }) {
+  const left = link.max_uses - link.uses;
+  const what = [link.party && `the party ${link.party}`, link.server && `the server ${link.server}`].filter(Boolean).join(" and ");
   return (
-    <div className={kind ? "modal limits" : "modal"}>
+    <div className="link-card">
+      <div>
+        <b>{left === 1 ? "Works for 1 more person" : `Works for ${left} more people`}</b>
+        {link.restricted && <span className="muted small"> · restricted</span>}
+      </div>
+      <div className="muted small">
+        {what ? `Comes with ${what}. ` : ""}
+        {link.uses} joined.{link.expires_at ? ` Runs out ${new Date(link.expires_at).toLocaleDateString(undefined, { month: "short", day: "numeric" })}.` : ""}
+      </div>
+      <div className="row gap-s">
+        <button type="button" className="btn small" onClick={() => copy(inviteLink(link.code), "Invite link copied")}>
+          Copy link
+        </button>
+        <button
+          type="button"
+          className="btn small red"
+          onClick={() =>
+            api(`/api/invites/${link.code}`, { method: "DELETE" })
+              .then(() => (toast("Link cancelled"), cancelled()))
+              .catch((e) => toast(e.message, "error"))
+          }
+        >
+          Cancel link
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export interface OpenLink {
+  code: string;
+  uses: number;
+  max_uses: number;
+  expires_at: number | null;
+  restricted: boolean;
+  party_id: string | null;
+  party: string | null;
+  server: string | null;
+}
+
+function FullInvite({ kind }: { kind: React.ReactNode }) {
+  const me = useStore((s) => s.me)!;
+  const limited = useStore((s) => !!s.limits);
+  const partiesOn = useFeature("parties");
+  const watchOn = useStore((s) => s.config.watch?.on ?? false);
+  const serversOk = useStore((s) => canMakeServers(s));
+  // an admin's link can fill a party; others have 10 people waiting at most
+  const most = me.is_admin ? PARTY_MAX - 1 : 10;
+  const [people, setPeople] = useState(1);
+  const [friend, setFriend] = useState(true);
+  const [party, setParty] = useState<string | null>(null);
+  const [server, setServer] = useState<{ name: string; on: string[] } | null>(null);
+  const [made, setMade] = useState<any>(null);
+  const [links, setLinks] = useState<OpenLink[]>([]);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const load = () => api("/api/invites/llamble").then(setLinks).catch(() => {});
+  useEffect(() => {
+    load();
+  }, [made]);
+  const make = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      const spaces = START.filter((s) => server?.on.includes(s.kind)).map(({ kind, name }) => ({ kind, name }));
+      setMade(await api("/api/invites/llamble", { body: { add_friend: friend, people, party: party ?? undefined, server: server ? { name: server.name, spaces } : undefined } }));
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (made)
+    return (
+      <div className="modal limits">
+        <h2>Your invite link is ready</h2>
+        <p className="muted small">{made.max_uses > 1 ? `It works for ${made.max_uses} people` : "It works once"}, and runs out in 7 days. It's for people who don't have an account here yet.</p>
+        <label>Invite link</label>
+        <div className="copy-row">
+          <input readOnly aria-label="Invite link" value={inviteLink(made.code)} onFocus={(e) => e.target.select()} />
+          <button className="btn primary" onClick={() => copy(inviteLink(made.code), "Invite link copied")}>
+            Copy
+          </button>
+        </div>
+        <div className="muted small">
+          Code <b>{made.code}</b>
+          {!useStore.getState().config.public_domain && " · this home address only works on your network until Remote Access is on"}
+        </div>
+        {(made.made.server || made.made.party) && <p className="small">Made for them: {[made.made.server && `the server ${made.made.server.name}`, made.made.party && `the party ${made.made.party.name}`].filter(Boolean).join(" and ")}.</p>}
+        <div className="modal-foot">
+          <button className="btn primary" onClick={closeModal}>
+            Done
+          </button>
+        </div>
+      </div>
+    );
+  return (
+    <div className="modal limits">
       <h2>Invite someone to Llamble</h2>
       {kind}
-      <p className="muted small">A link that signs one person up for this Llamble. It doesn't add them to any server. It works once and runs out in 7 days.</p>
-      <AddAsFriends on={friend} set={setFriend} />
-      {inv && (
-        <>
-          <label>Invite link</label>
-          <div className="copy-row">
-            <input readOnly value={inviteLink(inv.code)} onFocus={(e) => e.target.select()} />
-            <button className="btn primary" onClick={() => copy(inviteLink(inv.code), "Invite link copied")}>
-              Copy
-            </button>
+      <div className="rs-head">How many people</div>
+      <div className="rs-sum">
+        <span>{people > 1 ? `One link that works for ${people} people` : "One link that works once"}</span>
+        <span className="rs-count">
+          <button type="button" className="btn small" aria-label="Fewer people" disabled={people <= 1} onClick={() => setPeople(people - 1)}>
+            −
+          </button>
+          <b>{people}</b>
+          <button type="button" className="btn small" aria-label="More people" disabled={people >= most} onClick={() => setPeople(people + 1)}>
+            +
+          </button>
+        </span>
+      </div>
+      <div className="rs-head">For them</div>
+      <div className="rs-group">
+        {partiesOn && !limited && (
+          <div className="for-them">
+            <div className="row gap-s">
+              <div className="grow">
+                <b>Make a party for them</b>
+                <div className="muted small">You and everyone who uses this link</div>
+              </div>
+              <Toggle on={party !== null} onChange={(v) => setParty(v ? "" : null)} />
+            </div>
+            {party !== null && <input autoFocus value={party} maxLength={60} placeholder="Name of the party" aria-label="Name of the party" onChange={(e) => setParty(e.target.value)} />}
           </div>
-          <div className="muted small">
-            Code <b>{inv.code}</b>
-            {!useStore.getState().config.public_domain && " · this home address only works on your network until Remote Access is on"}
+        )}
+        {serversOk && !limited && (
+          <div className="for-them">
+            <div className="row gap-s">
+              <div className="grow">
+                <b>Make a new server for them</b>
+                <div className="muted small">You own it. They join it with this link</div>
+              </div>
+              <Toggle on={!!server} onChange={(v) => setServer(v ? { name: "", on: ["text", "voice"] } : null)} />
+            </div>
+            {server && (
+              <>
+                <input autoFocus value={server.name} maxLength={60} placeholder="Name of the server" aria-label="Name of the server" onChange={(e) => setServer({ ...server, name: e.target.value })} />
+                <div className="muted small">Start with</div>
+                <div className="start-chips">
+                  {START.filter((s) => s.kind !== "watch" || watchOn).map((s) => {
+                    const on = server.on.includes(s.kind);
+                    return (
+                      <button type="button" key={s.kind} className={"start-chip" + (on ? " on" : "")} aria-pressed={on} onClick={() => setServer({ ...server, on: on ? server.on.filter((x) => x !== s.kind) : [...server.on, s.kind] })}>
+                        {s.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            )}
           </div>
-        </>
+        )}
+        <AddAsFriends on={friend} set={setFriend} />
+      </div>
+      {links.length > 0 && (
+        <details className="open-links">
+          <summary>Your links still out ({links.length})</summary>
+          {links.map((l) => (
+            <InviteLinkRow key={l.code} link={l} cancelled={load} />
+          ))}
+        </details>
       )}
       {error && <div className="form-error">{error}</div>}
       <div className="modal-foot">
-        <button className="btn primary" onClick={closeModal}>
-          Done
+        <button type="button" className="btn link" onClick={closeModal}>
+          Cancel
+        </button>
+        <button type="button" className="btn primary" disabled={busy || (party !== null && !party.trim()) || (!!server && !server.name.trim())} onClick={make}>
+          {busy ? "Making…" : "Make invite link"}
         </button>
       </div>
     </div>
