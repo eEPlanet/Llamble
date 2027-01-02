@@ -13,7 +13,7 @@ import { create } from "zustand";
 import { api, media, session } from "../api";
 import { can, useStore } from "../store";
 import { P, type Channel } from "../types";
-import { openModal, toast } from "../ui";
+import { openMenu, openModal, toast } from "../ui";
 import {
   enterSpace, loadPlaces, newLobby, playSolo, soloGame, launchGame, loadOwnGames, playOwnSlug, type OwnGame, type GameOption, type LobbyAccess, type LobbyChannel, type Places, type Reach,
   askToJoin, call, canPlay, checkGameUpdates, closeGame, okGameRating, updateGame, gameName, hostLobby, hubPackage, joinLobby, leaveLobby, lobbiesFrom, lobbyFilters, loadGames, myCall, openGame, openGameHub, openLauncher, showLobbyPage, passesFilters, pkg, RATINGS, ratingName, setLobbyFilters, reportGameArea, setFrameWindow, setGameFullscreen,
@@ -2683,7 +2683,8 @@ function prog(a: any): number {
 
 // ---------------------------------------------------------------- side panel hubs
 
-/** The game hubs in the server list: games being played here that you can play, and yours. */
+/** The one game controller in the server list, there only while a lobby is open (yours, or one
+ *  you could play in). Play itself lives in the Home menu. */
 export function GameHubButtons() {
   const s = useGames();
   const selected = useStore((x) => x.selectedGuild);
@@ -2700,17 +2701,22 @@ export function GameHubButtons() {
   if (!s.enabled || !allowed) return null;
   const hubs = shownHubs(s);
   if (!hubs.length) return null;
+  const here = selected.startsWith("@game:");
+  const mine = !inRoom && !!lobbyVoice && s.lobby?.id === lobbyVoice;
+  const go = (e: React.MouseEvent) => {
+    if (hubs.length === 1) openGameHub(hubs[0].id);
+    else openMenu(e, hubs.map((p) => ({ label: p.playing ? `${p.name} · ${p.playing} playing` : p.name, onClick: () => openGameHub(p.id) })));
+  };
+  const title = hubs.length === 1 ? `${hubs[0].name}: a lobby is open` : `${hubs.length} games have open lobbies`;
   return (
     <>
-      {hubs.map((p) => (
-        <div key={p.id} className="guild-wrap">
-          {!inRoom && !!lobbyVoice && s.lobby?.package === p.id && s.lobby.id === lobbyVoice && <span className="guild-pill active voice" title="You're in this game's lobby voice" />}
-          <button className={"guild-btn game-hub-btn" + (selected === "@game:" + p.id ? " active" : "")} title={`${p.name}${p.playing ? ` · ${p.playing} playing` : ""}`} onClick={() => openGameHub(p.id)}>
-            <Icon name="gamepad" size={22} />
-            {s.lobby?.package === p.id && <span className="discover-dot" />}
-          </button>
-        </div>
-      ))}
+      <div className="guild-wrap">
+        {mine && <span className="guild-pill active voice" title="You're in a game lobby's voice" />}
+        <button className={"guild-btn game-hub-btn" + (here ? " active" : "")} title={title} aria-label={title} onClick={go}>
+          <Icon name="gamepad" size={22} />
+          <span className="discover-dot" />
+        </button>
+      </div>
       <div className="guild-sep" />
     </>
   );

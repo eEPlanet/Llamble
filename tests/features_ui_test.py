@@ -104,7 +104,7 @@ with sync_playwright() as p:
     there(mom, "h2:has-text('Features on this instance')"); expect(mom.locator(".ft-foot button")).to_be_disabled()
 
     # Sam had the DM open: it goes by itself, and so do Talk and the voice spaces. Play and chat stay.
-    gone(sa, TALK); gone(sa, "text=See you at eight"); there(sa, ".play-rail")
+    gone(sa, TALK); gone(sa, "text=See you at eight"); sa.click(".guild-logo"); there(sa, ".sidebar .channel:has-text('Play')"); gone(sa, ".game-hub-btn")
     sa.click(".guild-btn[title='Game Night']"); there(sa, SPACE("general")); gone(sa, SPACE("Hangout")); there(sa, SPACE("Quiz show")); there(sa, SPACE("Movie Night"))
     sa.locator(SPACE("general")).first.click(); sa.wait_for_selector(".composer textarea"); sa.fill(".composer textarea", "Anyone up for a race?"); sa.keyboard.press("Enter"); there(sa, ".chat >> text=Anyone up for a race?")
     sa.wait_for_timeout(500); shot(sa, "4-what-members-see")
@@ -120,14 +120,14 @@ with sync_playwright() as p:
     there(mom, TALK); mom.click(TALK); mom.click(".dm-row:has-text('Max') .row-msg"); there(mom, "text=Can I play one more?")
 
     # a lobby: voice of its own, then none, always its chat
-    sa.click(".play-rail"); sa.wait_for_selector(".game-hub-btn, .tile-art"); assert post(SAM, "/api/games/call", {"package": PK, "msg": {"op": "host", "game": "race"}})["ok"]
+    sa.click(".guild-logo"); sa.click(".sidebar .channel:has-text('Play')"); sa.wait_for_selector(".game-hub-btn, .tile-art"); assert post(SAM, "/api/games/call", {"package": PK, "msg": {"op": "host", "game": "race"}})["ok"]
     sa.locator(".game-hub-btn").first.click(); there(sa, ".lobby-voices"); there(sa, ".lobby-side")
     features(mom); sw(mom, "lobby_voice").click(); save(mom, "Turn off voice in game lobbies?"); mom.locator(".modal").last.locator("button.red").click()
     gone(sa, ".lobby-voices"); there(sa, ".lobby-side"); box = sa.locator(".lobby-cols input[placeholder], .lobby-cols textarea").last
     box.fill("Ready when you are"); box.press("Enter"); there(sa, ".lobby-cols >> text=Ready when you are"); sa.wait_for_timeout(300); shot(sa, "7-lobby")
 
     # the phone: the same, and the page itself in one column
-    ph.wait_for_timeout(500); gone(ph, TALK); there(ph, ".play-rail")
+    ph.wait_for_timeout(500); gone(ph, TALK)
     mp = page(b, MOM, viewport={"width": 390, "height": 844}, device_scale_factor=2, has_touch=True, is_mobile=True)
     features(mp); assert mp.evaluate("document.documentElement.scrollWidth <= innerWidth"); tall(mp, ".settings-body", "2-features-phone")
 
@@ -137,7 +137,7 @@ with sync_playwright() as p:
     sa.select_option(".qd-filter", "party"); sa.click(".dm-row:has-text('Weekend Crew') .row-msg"); there(sa, "text=Pizza first")
     # calls alone: chats stay, their call buttons and voicemail go
     sw(mom, "calls").click(); sw(mom, "walkie").click(); sw(mom, "games").click(); sw(mom, "apps").click(); save(mom, "Turn off 4 features?"); mom.locator(".modal").last.locator("button.red").click()
-    gone(sa, ".row-call"); gone(sa, ".chat-header button:has-text('Call')"); tabs(sa, "Quick dial", "Inbox"); gone(sa, ".play-rail"); gone(sa, ".game-hub-btn")
-    there(sa, "text=Pizza first"); sa.click(".guild-logo"); gone(sa, ".channel:has-text('Apps')")
+    gone(sa, ".row-call"); gone(sa, ".chat-header button:has-text('Call')"); tabs(sa, "Quick dial", "Inbox"); gone(sa, ".game-hub-btn")
+    there(sa, "text=Pizza first"); sa.click(".guild-logo"); gone(sa, ".channel:has-text('Apps')"); gone(sa, ".sidebar .channel:has-text('Play')")
     assert not mom.errors + sa.errors + kid.errors + ph.errors + mp.errors, (mom.errors, sa.errors, kid.errors, ph.errors, mp.errors)
 print("features_ui ok")

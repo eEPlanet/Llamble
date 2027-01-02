@@ -44,6 +44,12 @@ APP = """
 window.llambleNative = new Proxy({platform: 'win32'}, {get: (t, k) => k in t ? t[k] : typeof k === 'string' && /^on[A-Z]/.test(k) ? () => () => {} : ['version','setUnread','flash','focus','isFocused','setTitle'].includes(k) ? async () => true : undefined});
 window.opened = []; window.open = (u) => { window.opened.push(u); return null; };
 """
+def play_page(pg):
+    """Play is in the Home menu."""
+    if not pg.locator(".guild-logo").is_visible(): pg.locator(".m-menu").first.click()
+    pg.locator(".guild-logo").click()
+    pg.locator(".sidebar .channel", has_text="Play").click()
+
 try:
     home, play = serve(HOME), serve(PLAY, LLAMBLE_PLAY="1", LLAMBLE_PLAY_SIGNUPS_PER_DAY="9")
     add(HOME, home, "both.game", "Both Game")
@@ -126,12 +132,12 @@ try:
         pg.get_by_role("button", name="Log In").click()
         pg.locator(".shell").wait_for(timeout=10000); pg.wait_for_timeout(1500)
         for _ in range(3): pg.keyboard.press("Escape")
-        pg.locator(".play-rail").click(); pg.wait_for_timeout(1500)
+        play_page(pg); pg.wait_for_timeout(1500)
         assert pg.locator("[data-group=here]").get_by_text("Both Game", exact=True).count() == 1
         assert pg.locator("[data-group=play]").count() == 0, "nothing about Play while it isn't there"
         address(pg, ".library-title")
         ok(requests.put(PLAY + "/api/play/settings", headers=H(play), json={"signups_open": True}))
-        pg.reload(); pg.locator(".play-rail").click()
+        pg.reload(); play_page(pg)
         pg.locator("[data-group=play]").get_by_role("button", name="Get started").click()
         assert pg.get_by_label("Invite code").count() == 0, "sign-ups are open: no code"
         pg.get_by_text("I am 18 or over").click()
@@ -155,14 +161,14 @@ try:
         assert ls(pg, "llamble.server") == HOME and ls(pg, "llamble.at") is None
         # signed out of Play from there: back home, still signed in here
         pg.evaluate("localStorage.getItem('llamble.token')")
-        pg.locator(".play-rail").click(); pg.get_by_role("button", name="Go to Llamble Play").click()
+        play_page(pg); pg.get_by_role("button", name="Go to Llamble Play").click()
         pg.locator(".play-shell").wait_for(timeout=10000); pg.wait_for_timeout(800)
         pg.locator(".play-tab", has_text="You").click(); pg.get_by_role("button", name="Sign out").click()
         pg.locator(".guildbar").wait_for(timeout=10000)
         assert ls(pg, "llamble.play") and not json.loads(ls(pg, "llamble.play"))["token"]
         # a Play sign-in that ended elsewhere asks again and signs nobody out here
         pg.evaluate(f"localStorage.setItem('llamble.play', JSON.stringify({{server: '{PLAY}', token: 'old'}}))"); pg.reload()
-        pg.locator(".play-rail").click()
+        play_page(pg)
         pg.get_by_role("button", name="Get started").wait_for(timeout=8000)
         assert pg.locator(".guildbar").count() == 1
         assert not pg.errors, pg.errors
@@ -171,8 +177,7 @@ try:
         assert ph.evaluate("[...document.querySelectorAll('.first-run button, .first-run p')].every((e) => e.getBoundingClientRect().right <= innerWidth - 16)")
         ph.evaluate("document.querySelector('.play-address').style.display = 'none'"); shot(ph, "6-phone-first")
         ph.evaluate(f"localStorage.setItem('llamble.server', '{HOME}'); localStorage.setItem('llamble.token', '{home}')"); ph.reload(); ph.wait_for_timeout(2500)
-        if ph.locator(".play-rail").is_visible() is False: ph.locator(".m-menu").click()
-        ph.locator(".play-rail").click(); ph.wait_for_timeout(1500)
+        play_page(ph); ph.wait_for_timeout(1500)
         assert ph.locator(".play-search").is_visible()
         shot(ph, "7-phone-play")
     print("PLAY LINK UI OK")

@@ -1,6 +1,5 @@
 import { PartyPage } from "./PartyPage";
 import { canOpenServerSettings } from "../duties";
-import { useAllowed } from "../limits";
 import { talkTabs, useFeature } from "../features";
 import { SpaceTypeView } from "./SpaceTypes";
 import { AppLobbyView, AppPlacePicker, AppRail, AppSpaceView, AppsPage, AppView } from "./Apps";
@@ -21,8 +20,8 @@ import { canMakeServers, usePeopleName } from "../store";
 import { openServersSeen } from "./Discover";
 import { GameAsks, GameFrame, GameHubButtons, GameHubView, GameInvitePicker, GameInvites, GameLauncher, GameSpaceView, GamesPage, StartLobbySheet } from "./GameHub";
 import { isGameHub } from "../gamehub";
-import { atPlay, homeLlamble, leavePlay, usePlayLink } from "../playlink";
-import { can, canInvite, currentChannelId, homeOf, isMessages, isUnread, onEvent, openFriend, openGamesPage, openGuildView, openHome, openMessages, selectChannel, showMobileNav, useStore } from "../store";
+import { atPlay, homeLlamble, leavePlay } from "../playlink";
+import { can, canInvite, currentChannelId, homeOf, isMessages, isUnread, onEvent, openFriend, openGuildView, openHome, openMessages, selectChannel, showMobileNav, useStore } from "../store";
 import { isPhone, useIsPhone, wireSwipe } from "../phone";
 import { boardHasNew, useAnyBoardNew, useBoardHasNew } from "../boardnew";
 import { Board, useUnreadNotes } from "./Home";
@@ -406,7 +405,6 @@ function GuildBar() {
         </button>
       </div>
       <div className="guild-sep" />
-      <PlayButton />
       <GameHubButtons />
       {appsOn && <AppRail />}
       {order.map((id) => {
@@ -454,24 +452,6 @@ function GuildBar() {
       )}
       {(!limits || limits.find_servers) && <OpenServersButton />}
     </nav>
-  );
-}
-
-/** Play: the games library, one press from anywhere. */
-function PlayButton() {
-  const gamesOn = useStore((s) => !!(s.config as any)?.games?.on);
-  const onPlay = usePlayLink((p) => !!p.token);
-  const kid = useStore((s) => !!s.me?.is_kid);
-  const here = useStore((s) => s.selectedGuild === "@home" && s.homePage === "games");
-  const allowed = useAllowed("games");
-  if (!allowed || (!gamesOn && (!onPlay || kid))) return null;
-  return (
-    <div className="guild-wrap">
-      <span className={"guild-pill" + (here ? " active" : "")} />
-      <button className={"guild-btn dms play-rail" + (here ? " active" : "")} title="Play: your games" aria-label="Play" onClick={() => (openGamesPage(), isPhone() && showMobileNav(false))}>
-        <Icon name="gamepad" size={22} />
-      </button>
-    </div>
   );
 }
 
