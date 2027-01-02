@@ -100,9 +100,11 @@ function describe(n: Notice): { text: string; who?: any; guild?: any; open?: () 
         open: () => openModal({ kind: "userSettings", tab: "reports" }),
       };
     case "game_request":
-      return { text: `${d.by} asks you to add ${d.title}, so people here can play it together`, open: () => openModal({ kind: "userSettings", tab: "gamesadmin" }) };
+      return { text: `${d.by} asks you to add ${d.title}'s server${d.owners > 1 ? ` (${d.owners} people here own it)` : ""}${d.asking > 1 ? `. ${d.asking} people want it` : ""}`, open: () => openModal({ kind: "userSettings", tab: "gamesadmin" }) };
     case "game_added":
       return { text: `${d.title} was added here. You can play it now.` };
+    case "game_declined":
+      return { text: `The request to add ${d.title}'s server was turned down. You can ask again.` };
     case "server_removed":
       return { text: `You were ${d.banned ? "banned from" : "removed from"} ${d.guild?.name || "a server"}`, guild: d.guild };
     case "app":
@@ -213,9 +215,14 @@ function NoticeRow({ n, compact }: { n: Notice; compact?: boolean }) {
             </>
           )}
           {n.kind === "game_request" && (
-            <button className="btn small primary" disabled={busy} onClick={() => act(() => installFromStore(d.slug))}>
-              Add
-            </button>
+            <>
+              <button className="btn small primary" disabled={busy} onClick={() => act(() => installFromStore(d.slug))}>
+                Add
+              </button>
+              <button className="btn small" disabled={busy} onClick={() => act(() => api(`/api/games/suggestions/${encodeURIComponent(d.slug)}`, { method: "DELETE" }))}>
+                Turn down
+              </button>
+            </>
           )}
           {n.kind === "friend_request" && (
             <>

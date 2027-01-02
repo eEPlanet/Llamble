@@ -204,6 +204,35 @@ assert len(notes(A, "game_request")) == 1 and not notes(U, "game_added"), notes(
 ok(requests.post(B + "/api/games/store/install", headers=H(A), json={"slug": "parts-theirs"}))
 assert not notes(A, "game_request") and len(notes(U, "game_added")) == 1
 ok(requests.post(B + "/api/games/store/install", headers=H(A), json={"slug": "parts-paid"}))
+# a game with a server someone owns: they host it on their PC before an admin adds it
+def hostable(pid):
+    m = game(pid)
+    m["hosting"] = ["dedicated", "player_hosted"]
+    m["server"] = {"type": "dedicated", "protocol": "llamble-rt/1",
+                   "builds": {"linux-x64": "server/linux/s", "windows-x64": "server/windows/s.exe"}}
+    m["games"][0]["server"] = "dedicated"
+    return m
+SERVER = {"server/linux/s": b"linux-server", "server/windows/s.exe": b"windows-server", **FILES}
+fake_store.products["parts-host"] = dict(fake_store.products["parts-paid"], title="Parts Host", package="parts.host",
+                                         bytes=fake_store.signed_package(hostable("parts.host"), SERVER))
+fake_store.own("uma@example.com", "parts-host", "PARTS-P3", kind="personal")
+ok(requests.post(B + "/api/games/account/refresh", headers=H(U)))
+assert requests.post(B + "/api/games/store/install", headers=H(W), json={"slug": "parts-host", "host": True}).status_code == 403
+ok(requests.post(B + "/api/games/store/install", headers=H(U), json={"slug": "parts-host", "host": True}))
+item = {i["slug"]: i for i in ok(requests.get(B + "/api/games/store", headers=H(U)))["items"]}["parts-host"]
+assert item["hosted_only"] is True and item["installed"] is True, item
+assert notes(A, "game_request"), "the admin is flagged when an owner hosts it"
+# turned down: the asker is told, the notice goes, and asking again brings it back
+ok(requests.delete(B + "/api/games/suggestions/parts-host", headers=H(A)))
+assert not notes(A, "game_request") and notes(U, "game_declined")
+ok(requests.post(B + "/api/games/play/parts.host", headers=H(U)))
+assert not notes(A, "game_request"), "playing doesn't nag after a no"
+ok(requests.post(B + "/api/games/suggest", headers=H(U), json={"slug": "parts-host", "title": "Parts Host", "package": "parts.host"}))
+assert notes(A, "game_request")[0]["data"]["owners"] == 1
+# the admin adds the server: no longer hosted-only, notice gone, asker told
+ok(requests.post(B + "/api/games/store/install", headers=H(A), json={"slug": "parts-host"}))
+item = {i["slug"]: i for i in ok(requests.get(B + "/api/games/store", headers=H(U)))["items"]}["parts-host"]
+assert item["hosted_only"] is False and not notes(A, "game_request"), item
 assert listed()["installed"] is True
 assert PAID in {p["id"] for p in ok(requests.get(B + "/api/games", headers=H(A)))["packages"]}
 

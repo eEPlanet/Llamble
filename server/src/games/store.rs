@@ -119,8 +119,8 @@ pub async fn admin_get(State(state): State<Shared>, auth: AuthUser) -> ApiResult
             managers.push(json!({ "id": id, "name": u.display_name, "username": u.username }));
         }
     }
-    let suggestions: Vec<(String, String, String, String, String, i64)> =
-        sqlx::query_as("SELECT g.id, g.slug, g.title, COALESCE(NULLIF(u.display_name, ''), u.username), g.note, g.created_at FROM game_suggestions g JOIN users u ON u.id = g.user_id ORDER BY g.created_at DESC LIMIT 50")
+    let suggestions: Vec<(String, String, String, String, String, i64, i64)> =
+        sqlx::query_as("SELECT g.id, g.slug, g.title, COALESCE(NULLIF(u.display_name, ''), u.username), g.note, g.created_at, (SELECT COUNT(DISTINCT owner_id) FROM game_licenses l WHERE l.package_id = g.package AND l.owner_kind = 'user') FROM game_suggestions g JOIN users u ON u.id = g.user_id WHERE g.declined = 0 ORDER BY g.created_at DESC LIMIT 50")
             .fetch_all(&state.db)
             .await?;
     Ok(Json(json!({
@@ -131,7 +131,7 @@ pub async fn admin_get(State(state): State<Shared>, auth: AuthUser) -> ApiResult
         "autojoin": s.game_waitlist_autojoin, "managers": managers, "max_rating": s.games_max_rating,
         "hosting": s.games_hosting, "relay_only": s.games_relay_only, "hosting_exceptions": s.games_hosting_exceptions,
         "updates": s.games_updates, "lobby_reach": s.games_lobby_reach, "warm_minutes": s.games_warm_minutes, "lobby_idle_minutes": s.games_lobby_idle_minutes,
-        "suggestions": suggestions.into_iter().map(|(id, slug, title, by, note, at)| json!({ "id": id, "slug": slug, "title": title, "by": by, "note": note, "at": at })).collect::<Vec<_>>(),
+        "suggestions": suggestions.into_iter().map(|(id, slug, title, by, note, at, owners)| json!({ "id": id, "slug": slug, "title": title, "by": by, "note": note, "at": at, "owners": owners })).collect::<Vec<_>>(),
     })))
 }
 
@@ -378,6 +378,7 @@ pub async fn browse(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Js
     let cat: Value = http().get(format!("{}/api/catalog", store_url())).send().await.map_err(|_| AppError::bad("Couldn't reach the Llamble Store"))?.json().await.map_err(|_| AppError::bad("The store's answer wasn't readable"))?;
     let mut installed: Vec<String> = sqlx::query_scalar("SELECT DISTINCT id FROM game_packages").fetch_all(&state.db).await?;
     installed.extend(crate::apps::installed_ids(&state).await);
+    let hosted: Vec<String> = sqlx::query_scalar("SELECT id FROM game_packages WHERE active = 1 AND json_extract(manifest, '$.hosted_only') = 1").fetch_all(&state.db).await?;
     // what people here own (from their linked Llamble accounts): an owner's game may be added,
     // so they can host it together (Bran, Jan 2)
     let held: Vec<(String, Option<String>)> = sqlx::query_as("SELECT DISTINCT package_id, owner_id FROM game_licenses WHERE owner_kind != 'instance' AND source != 'file'").fetch_all(&state.db).await?;
@@ -392,6 +393,7 @@ pub async fn browse(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Js
             let here = i["package"].as_str().map(|p| installed.iter().any(|x| x == p)).unwrap_or(false);
             i["installed"] = json!(here);
             let pkg = i["package"].as_str().unwrap_or_default().to_string();
+            i["hosted_only"] = json!(hosted.contains(&pkg));
             i["mine"] = json!(held.iter().any(|(p, o)| *p == pkg && o.as_deref() == Some(auth.id.as_str())));
             i["owned_here"] = json!(held.iter().any(|(p, _)| *p == pkg));
             i
@@ -404,6 +406,9 @@ pub async fn browse(State(state): State<Shared>, auth: AuthUser) -> ApiResult<Js
 #[derive(Deserialize)]
 pub struct InstallReq {
     pub slug: String,
+    /// add it only to host it on players' PCs (someone who owns it; no server is kept here)
+    #[serde(default)]
+    pub host: bool,
 }
 
 /// One click: the store adds the game to this Llamble (free games), sends its signed package,
@@ -443,6 +448,9 @@ pub async fn install(State(state): State<Shared>, auth: AuthUser, Json(r): Json<
         }
         _ => require_enabled(&state)?,
     }
+    if r.host {
+        return add_to_host(&state, &auth, &r.slug, &bytes).await;
+    }
     if !is_manager && !nothing_to_run(&bytes) {
         return Err(AppError::forbidden_msg("This game runs a server or referee on this Llamble, so an admin adds it. Suggest it to them."));
     }
@@ -466,6 +474,43 @@ pub async fn install(State(state): State<Shared>, auth: AuthUser, Json(r): Json<
         }
     }
     Ok(Json(info))
+}
+
+/// "Host on my PC": someone who owns a game adds it so friends can play while no admin has
+/// added its server. Nothing of it runs or is kept here but the signed manifest, so it needs
+/// no admin. Requests to add the server stay open.
+async fn add_to_host(state: &Shared, auth: &AuthUser, slug: &str, bytes: &[u8]) -> ApiResult<Json<Value>> {
+    if auth.is_kid {
+        return Err(AppError::forbidden_msg("Ask a parent or an admin to add this game"));
+    }
+    let package = manifest_id(bytes).ok_or_else(|| AppError::bad("The store didn't send the game"))?;
+    let owns: Option<i64> = sqlx::query_scalar("SELECT 1 FROM game_licenses WHERE package_id = ? AND owner_kind = 'user' AND owner_id = ?").bind(&package).bind(&auth.id).fetch_optional(&state.db).await?;
+    if owns.is_none() {
+        return Err(AppError::forbidden_msg("Only someone who owns this game can host it before an admin adds it"));
+    }
+    if let Some((_, m)) = super::active(state, &package).await {
+        if m["hosted_only"].as_bool() != Some(true) {
+            return Err(AppError::bad("It's already added here"));
+        }
+    }
+    let info = super::install_bytes_as(state, &auth.id, bytes, Some(slug)).await?;
+    if let Some((_, m)) = super::active(state, &package).await {
+        flag_hosted_use(state, &auth.id, &package, &m).await;
+    }
+    Ok(Json(info))
+}
+
+fn manifest_id(bytes: &[u8]) -> Option<String> {
+    use std::io::Read;
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).ok()?;
+    let mut buf = vec![];
+    z.by_name("llamble-game.json").ok()?.read_to_end(&mut buf).ok()?;
+    serde_json::from_slice::<Value>(&buf).ok()?["id"].as_str().map(str::to_string)
+}
+
+/// How many people here own a copy of a game.
+async fn owners(state: &Shared, package: &str) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(DISTINCT owner_id) FROM game_licenses WHERE package_id = ? AND owner_kind = 'user'").bind(package).fetch_one(&state.db).await.unwrap_or(0)
 }
 
 /// The part of a game the store sent this Llamble has no files at all: no server, no referee,
@@ -591,6 +636,8 @@ pub struct SuggestReq {
     pub title: String,
     #[serde(default)]
     pub note: String,
+    #[serde(default)]
+    pub package: String,
 }
 
 /// A member suggests a game to the people who can add it.
@@ -599,27 +646,13 @@ pub async fn suggest(State(state): State<Shared>, auth: AuthUser, Json(r): Json<
     if auth.is_kid {
         return Err(AppError::forbidden());
     }
-    let exists: Option<String> = sqlx::query_scalar("SELECT id FROM game_suggestions WHERE slug = ? AND user_id = ?").bind(&r.slug).bind(&auth.id).fetch_optional(&state.db).await?;
-    if exists.is_none() {
-        sqlx::query("INSERT INTO game_suggestions (id, slug, title, user_id, note, created_at) VALUES (?, ?, ?, ?, ?, ?)")
-            .bind(new_id())
-            .bind(r.slug.chars().take(80).collect::<String>())
-            .bind(r.title.chars().take(80).collect::<String>())
-            .bind(&auth.id)
-            .bind(r.note.chars().take(300).collect::<String>())
-            .bind(now_ms())
-            .execute(&state.db)
-            .await?;
+    // asking again about one still waiting reminds the admins, at most once a day
+    let last: Option<i64> = sqlx::query_scalar("SELECT created_at FROM game_suggestions WHERE slug = ? AND user_id = ? AND declined = 0").bind(&r.slug).bind(&auth.id).fetch_optional(&state.db).await?;
+    if last.is_some_and(|t| now_ms() - t < 24 * 3600 * 1000) {
+        return Ok(Json(json!({ "ok": true, "already": true })));
     }
-    // a notice that stays until an admin adds or dismisses it (a pop-up alone is missed)
-    if exists.is_none() {
-        let ids = manager_ids(&state).await;
-        let name = crate::models::get_user(&state.db, &auth.id).await.map(|u| u.display_name).unwrap_or_default();
-        for id in &ids {
-            notify_once(&state, id, "game_request", &format!("game:{}", r.slug), json!({ "slug": r.slug, "title": r.title, "by": name })).await;
-        }
-        state.hub.send_users(&ids, "GAME_SUGGESTION", &json!({ "slug": r.slug, "title": r.title, "by": name }));
-    }
+    let package: String = r.package.chars().take(120).collect();
+    flag(&state, &auth.id, &r.slug, &r.title, &package, &r.note).await?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -627,10 +660,15 @@ pub async fn dismiss_suggestion(State(state): State<Shared>, auth: AuthUser, Pat
     if !manager(&state, &auth) {
         return Err(AppError::forbidden());
     }
-    let slug: Option<String> = sqlx::query_scalar("SELECT slug FROM game_suggestions WHERE id = ?").bind(&id).fetch_optional(&state.db).await?;
-    sqlx::query("DELETE FROM game_suggestions WHERE id = ?").bind(&id).execute(&state.db).await?;
+    // `id` is one request, or a game's address (every request for it, from the notice)
+    let slug: Option<String> = sqlx::query_scalar("SELECT slug FROM game_suggestions WHERE id = ? OR slug = ?").bind(&id).bind(&id).fetch_optional(&state.db).await?;
+    let asked: Vec<(String, String, String)> = sqlx::query_as("SELECT user_id, slug, title FROM game_suggestions WHERE (id = ? OR slug = ?) AND declined = 0").bind(&id).bind(&id).fetch_all(&state.db).await?;
+    sqlx::query("UPDATE game_suggestions SET declined = 1 WHERE id = ? OR slug = ?").bind(&id).bind(&id).execute(&state.db).await?;
+    for (user, slug, title) in asked {
+        notify_once(&state, &user, "game_declined", &format!("game:{slug}"), json!({ "title": title })).await;
+    }
     if let Some(slug) = slug {
-        let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM game_suggestions WHERE slug = ?").bind(&slug).fetch_one(&state.db).await?;
+        let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM game_suggestions WHERE slug = ? AND declined = 0").bind(&slug).fetch_one(&state.db).await?;
         if left == 0 {
             clear_request(&state, &slug).await;
         }
@@ -642,5 +680,45 @@ pub async fn dismiss_suggestion(State(state): State<Shared>, auth: AuthUser, Pat
 async fn clear_request(state: &Shared, slug: &str) {
     for id in manager_ids(state).await {
         clear_ref(state, &id, "game_request", &format!("game:{slug}")).await;
+    }
+}
+
+/// Record that someone wants a game (or its server) added, and tell the people who can. The
+/// request stays until it's added; turned down, it stays counted but waits to be asked again.
+async fn flag(state: &Shared, user: &str, slug: &str, title: &str, package: &str, note: &str) -> ApiResult<()> {
+    let slug: String = slug.chars().take(80).collect();
+    let title: String = title.chars().take(80).collect();
+    sqlx::query("DELETE FROM game_suggestions WHERE slug = ? AND user_id = ?").bind(&slug).bind(user).execute(&state.db).await?;
+    sqlx::query("INSERT INTO game_suggestions (id, slug, title, user_id, note, created_at, package) VALUES (?, ?, ?, ?, ?, ?, ?)")
+        .bind(new_id())
+        .bind(&slug)
+        .bind(&title)
+        .bind(user)
+        .bind(note.chars().take(300).collect::<String>())
+        .bind(now_ms())
+        .bind(package)
+        .execute(&state.db)
+        .await?;
+    let ids = manager_ids(state).await;
+    let name = crate::models::get_user(&state.db, user).await.map(|u| u.display_name).unwrap_or_default();
+    let n = owners(state, package).await;
+    let asking: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM game_suggestions WHERE slug = ?").bind(&slug).fetch_one(&state.db).await.unwrap_or(1);
+    // a notice that stays until an admin adds it or turns it down (a pop-up alone is missed)
+    for id in &ids {
+        notify_once(state, id, "game_request", &format!("game:{slug}"), json!({ "slug": slug, "title": title, "by": name, "owners": n, "asking": asking })).await;
+    }
+    state.hub.send_users(&ids, "GAME_SUGGESTION", &json!({ "slug": slug, "title": title, "by": name }));
+    Ok(())
+}
+
+/// Someone is using a game that's only hosted on players' PCs: flag it once for them.
+pub async fn flag_hosted_use(state: &Shared, user: &str, package: &str, m: &Value) {
+    let Some(slug) = m["hosted_slug"].as_str() else { return };
+    if manager_ids(state).await.iter().any(|x| x == user) {
+        return;
+    }
+    let seen: Option<i64> = sqlx::query_scalar("SELECT 1 FROM game_suggestions WHERE slug = ? AND user_id = ?").bind(slug).bind(user).fetch_optional(&state.db).await.ok().flatten();
+    if seen.is_none() {
+        let _ = flag(state, user, slug, m["name"].as_str().unwrap_or(slug), package, "").await;
     }
 }

@@ -93,6 +93,8 @@ CREATE TABLE IF NOT EXISTS game_suggestions (
     )
     .execute(&state.db)
     .await;
+    let _ = sqlx::query("ALTER TABLE game_suggestions ADD COLUMN package TEXT NOT NULL DEFAULT ''").execute(&state.db).await;
+    let _ = sqlx::query("ALTER TABLE game_suggestions ADD COLUMN declined INTEGER NOT NULL DEFAULT 0").execute(&state.db).await;
     let _ = sqlx::query("ALTER TABLE game_licenses ADD COLUMN min_seats INTEGER NOT NULL DEFAULT 1").execute(&state.db).await;
     account::init(state).await;
     licenses::init(state).await;
@@ -464,6 +466,12 @@ pub async fn install(State(state): State<Shared>, auth: AuthUser, body: Bytes) -
 }
 
 pub async fn install_bytes(state: &Shared, by: &str, body: &[u8]) -> ApiResult<Value> {
+    install_bytes_as(state, by, body, None).await
+}
+
+/// `host_slug`: the game is added only to be hosted on players' PCs (its store address): the
+/// signed manifest is kept and no file of it, so nothing of it can run here (Bran, Jan 2).
+pub async fn install_bytes_as(state: &Shared, by: &str, body: &[u8], host_slug: Option<&str>) -> ApiResult<Value> {
     let state = state.clone();
     let (m, publisher, files, signed_manifest, sig) = open_package(&state, body).await.map_err(AppError::bad)?;
     // an app (kind "app"): its own server and data, installed with the apps
@@ -480,9 +488,26 @@ pub async fn install_bytes(state: &Shared, by: &str, body: &[u8]) -> ApiResult<V
     if !safe(&id) || !safe(&version) {
         return Err(AppError::bad("The package's id or version isn't valid"));
     }
+    // an update of a hosted-only game (no person doing it) stays hosted-only
+    let mut host_slug = host_slug.map(str::to_string);
+    if host_slug.is_none() && by.is_empty() {
+        host_slug = active(&state, &id).await.and_then(|(_, old)| old["hosted_slug"].as_str().map(str::to_string));
+    }
+    let mut kept = m.clone();
+    if let Some(slug) = &host_slug {
+        let hostable = !licenses::is_addon(&m)
+            && !crate::spaces::is_space(&m)
+            && m["games"].as_array().is_some_and(|g| !g.is_empty() && g.iter().all(|g| hosting::hosting_of(&m, g["id"].as_str().unwrap_or("")).iter().any(|h| h == "player_hosted")))
+            && [&m["server"]["builds"], &m["server"]["dedicated"]["builds"]].iter().any(|b| b["windows-x64"].is_string());
+        if !hostable {
+            return Err(AppError::bad("This game can't be hosted on a player's PC. An admin adds its server."));
+        }
+        kept["hosted_only"] = json!(true);
+        kept["hosted_slug"] = json!(slug);
+    }
     let dir = package_dir(&state, &id, &version);
     let _ = tokio::fs::remove_dir_all(&dir).await;
-    for (name, data) in &files {
+    for (name, data) in files.iter().filter(|_| host_slug.is_none()) {
         let path = dir.join("files").join(name);
         if !path.starts_with(dir.join("files")) {
             return Err(AppError::bad("unsafe path in package"));
@@ -509,7 +534,7 @@ pub async fn install_bytes(state: &Shared, by: &str, body: &[u8]) -> ApiResult<V
     sqlx::query("INSERT OR REPLACE INTO game_packages (id, version, manifest, publisher, active, installed_at, installed_by) VALUES (?, ?, ?, ?, 1, ?, ?)")
         .bind(&id)
         .bind(&version)
-        .bind(m.to_string())
+        .bind(kept.to_string())
         .bind(&publisher)
         .bind(now)
         .bind(by)
@@ -711,6 +736,10 @@ pub async fn play_url(State(state): State<Shared>, auth: AuthUser, Path(id): Pat
     if crate::spaces::is_space(&m) {
         return Err(AppError::bad("This opens as a space in a server"));
     }
+    // played while it's only hosted on players' PCs: the admins hear who's waiting for the server
+    if m["hosted_only"].as_bool() == Some(true) && !auth.is_kid {
+        store::flag_hosted_use(&state, &auth.id, &id, &m).await;
+    }
     let platform = q.platform.unwrap_or_else(|| "web".into());
     if !CLIENT_PLATFORMS.contains(&platform.as_str()) {
         return Err(AppError::bad("Unknown platform"));
@@ -743,6 +772,44 @@ pub async fn play_url(State(state): State<Shared>, auth: AuthUser, Path(id): Pat
 pub fn host_build_base(state: &Shared, user: &str, id: &str, version: &str, platform: &str) -> String {
     let payload = format!("{}|{}|{}|{}|server:{}", user, id, version, now_ms() + 12 * 3600 * 1000, platform);
     format!("/games/play/{}.{}/", B64.encode(payload.as_bytes()), sign(state, &payload))
+}
+
+/// A hosted-only game's server build isn't kept here: it's fetched from the store for the
+/// host and held in memory only. The host's app checks it against the signed manifest.
+async fn pass_through(state: &Shared, slug: &str, version: &str, path: &str) -> Response {
+    type Files = std::sync::Arc<std::collections::HashMap<String, axum::body::Bytes>>;
+    static HELD: once_cell::sync::Lazy<tokio::sync::Mutex<std::collections::HashMap<String, Files>>> = once_cell::sync::Lazy::new(Default::default);
+    let gone = || (StatusCode::BAD_GATEWAY, "couldn't get the server from the Llamble Store").into_response();
+    let key = format!("{slug}@{version}");
+    let mut held = HELD.lock().await;
+    if !held.contains_key(&key) {
+        let Ok(t) = store::token(state).await else { return gone() };
+        let url = format!("{}/api/instance/package/{}?parts=server", store::store_url(), slug);
+        let Ok(r) = store::http().get(url).bearer_auth(&t).send().await else { return gone() };
+        if !r.status().is_success() {
+            return gone();
+        }
+        let Ok(bytes) = r.bytes().await else { return gone() };
+        let Ok(mut z) = zip::ZipArchive::new(std::io::Cursor::new(&bytes[..])) else { return gone() };
+        let mut files = std::collections::HashMap::new();
+        for i in 0..z.len() {
+            let Ok(mut e) = z.by_index(i) else { return gone() };
+            let Some(name) = e.name().strip_prefix("files/").map(str::to_string) else { continue };
+            let mut buf = vec![];
+            if std::io::Read::read_to_end(&mut e, &mut buf).is_err() {
+                return gone();
+            }
+            files.insert(name, axum::body::Bytes::from(buf));
+        }
+        if held.len() >= 4 {
+            held.clear();
+        }
+        held.insert(key.clone(), std::sync::Arc::new(files));
+    }
+    match held.get(&key).and_then(|f| f.get(path)) {
+        Some(b) => ([(axum::http::header::CONTENT_TYPE, "application/octet-stream")], b.clone()).into_response(),
+        None => (StatusCode::NOT_FOUND, "not found").into_response(),
+    }
 }
 
 /// The folders a server build lives in for `platform` (the dedicated server's, the referee's).
@@ -811,6 +878,9 @@ pub async fn serve(State(state): State<Shared>, Path((token, path)): Path<(Strin
         let Some(m) = manifest_of(&state, id, version).await else { return bad() };
         if !server_dirs(&m, sp).iter().any(|d| path.starts_with(d.as_str())) {
             return bad();
+        }
+        if let Some(slug) = m["hosted_slug"].as_str() {
+            return pass_through(&state, slug, version, &path).await;
         }
         dir.join("files").join(&path)
     } else {

@@ -92,6 +92,10 @@ pub fn server_choices(instance: &str) -> Vec<&'static str> {
 
 /// How a game may be hosted (see the module comment). The first is its preference.
 pub fn hosting_of(m: &Value, game: &str) -> Vec<String> {
+    // added without its server (an owner hosting it until an admin adds it): players' PCs only
+    if m["hosted_only"].as_bool() == Some(true) {
+        return vec!["player_hosted".into()];
+    }
     let g = game_of(m, game).cloned().unwrap_or(Value::Null);
     let explicit = g["hosting"].as_array().or(m["hosting"].as_array());
     if let Some(a) = explicit {

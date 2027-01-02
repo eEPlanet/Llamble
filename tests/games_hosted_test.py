@@ -487,4 +487,41 @@ demo_env = dict(os.environ, LLAMBLE_TRUST_STORE_KEY=fake_store.PUB)
 demo = subprocess.run(["node", os.path.join(HERE, "hosted_demo.cjs"), B, json.dumps({"host": W, "direct": X, "relayed": Y, "package": DEMO, "admin": A})], capture_output=True, text=True, timeout=120, env=demo_env)
 print(demo.stdout)
 assert demo.returncode == 0, demo.stdout[-2000:] + demo.stderr[-2000:]
+# ---- added only to be hosted: nothing of it is kept here; the host gets the server from the store
+admin(hosting="llamble", relay_only=False)
+OWN = "own.race"
+fake_store.products["own-race"] = {"title": "Own Race", "package": OWN, "version": "1.0.0", "free": False, "min_seats": 1, "seats": 1, "server_part": True,
+    "bytes": fake_store.signed_package(dict(rt_manifest(OWN, ["dedicated", "player_hosted"]),
+        server=dict(rt_manifest(OWN)["server"], builds={"linux-x64": "server/linux/dot-server", "windows-x64": "server/windows/dot.exe"})),
+        dict(RT_FILES, **{"server/windows/dot.exe": b"MZ"}))}
+fake_store.next_account["email"] = "wren@example.com"
+assert "Linked" in requests.get(ok(requests.post(B + "/api/games/account/link", headers=H(W), json={"server": B}))["url"]).text
+fake_store.own("wren@example.com", "own-race", "OWN-1", kind="personal")
+ok(requests.post(B + "/api/games/account/refresh", headers=H(W)))
+ok(requests.post(B + "/api/games/store/install", headers=H(W), json={"slug": "own-race", "host": True}))
+assert library()[OWN]
+ew, hw = Ear(W), Host(W)
+time.sleep(0.3)
+assert call(W, {"op": "host", "game": "race"}, OWN)["ok"]
+ew.wait("GAME", lambda m: m["op"] == "lobby" and m["lobby"].get("id"), "lobby")
+call(W, {"op": "add_bot", "slot": 1}, OWN)
+call(W, {"op": "set_option", "key": "x", "value": 1}, OWN)
+X2 = Ear(X)
+fake_store.next_account["email"] = "xena@example.com"
+assert "Linked" in requests.get(ok(requests.post(B + "/api/games/account/link", headers=H(X), json={"server": B}))["url"]).text
+fake_store.own("xena@example.com", "own-race", "OWN-2", kind="personal")
+ok(requests.post(B + "/api/games/account/refresh", headers=H(X)))
+LID = [m["lobby"] for m in ew.of("GAME") if m["op"] == "lobby"][-1]["id"]
+call(X, {"op": "join", "id": LID}, OWN); call(X, {"op": "ready", "on": True}, OWN)
+r = call(W, {"op": "start"}, OWN)
+assert r["ok"], r
+st = until(lambda: hw.starts and hw.starts[-1], "the host is told to start")
+assert requests.get(B + st["base"] + "server/linux/dot-server").content == RT_FILES["server/linux/dot-server"]
+assert requests.get(B + st["base"] + "llamble-game.json").status_code == 200
+assert requests.get(B + st["base"] + "client/web/index.html").status_code == 404
+sv = until(lambda: [x for x in servers() if x["package"] == OWN], "running")
+assert sv[0]["kind"] == "player_hosted" and sv[0]["pid"] is None, sv
+for e in (ew, X2): e.close()
+hw.kill_all(); hw.close()
+
 print("games_hosted_test: all good")

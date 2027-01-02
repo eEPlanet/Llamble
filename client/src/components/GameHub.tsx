@@ -3569,13 +3569,13 @@ export function GamesAdmin() {
           {a.suggestions.map((g: any) => (
             <div key={g.id} className="perm-row">
               <span className="grow">
-                {g.title} <span className="muted small">· {g.by}{g.note ? ` · "${g.note}"` : ""}</span>
+                {g.title} <span className="muted small">· {g.by}{g.owners > 1 ? ` · ${g.owners} people here own it` : ""}{g.note ? ` · "${g.note}"` : ""}</span>
               </span>
               <button className="btn small" onClick={() => installFromStore(g.slug).then(load)}>
                 Add it
               </button>
               <button className="btn small secondary" onClick={() => api(`/api/games/suggestions/${g.id}`, { method: "DELETE" }).then(load)}>
-                Dismiss
+                Turn down
               </button>
             </div>
           ))}
@@ -3607,6 +3607,23 @@ export function GamesAdmin() {
       )}
     </div>
   );
+}
+
+function askForGame(i: any) {
+  api("/api/games/suggest", { body: { slug: i.slug, title: i.title, package: i.package || "" } })
+    .then((x: any) => toast(x.already ? "Already asked today. The admins still have it." : i.mine ? "Asked. You'll be told what they decide." : "Suggested to the admins"))
+    .catch((e: any) => toast(e.message, "error"));
+}
+
+/** An owner adds a game just to host it from a player's PC (no server is kept on the instance). */
+async function hostOnMyPc(slug: string) {
+  try {
+    const r = await api("/api/games/store/install", { body: { slug, host: true } });
+    toast(`${r.name} is ready. Open a lobby and host from the Windows app.`);
+    loadGames();
+  } catch (e: any) {
+    toast(e.message, "error");
+  }
 }
 
 export async function installFromStore(slug: string) {
@@ -3932,7 +3949,22 @@ export function GetGames() {
               Just for me
             </button>
           )}
-          {i.installed ? (
+          {i.hosted_only ? (
+            <>
+              <span className="muted small">Hosted on players' PCs</span>
+              {r.manager ? (
+                <button className="btn" title={addTitle} onClick={() => installFromStore(i.slug).then(load)}>
+                  Add the server
+                </button>
+              ) : (
+                !r.kid && (
+                  <button className="btn secondary" onClick={() => askForGame(i)}>
+                    Ask again for the server
+                  </button>
+                )
+              )}
+            </>
+          ) : i.installed ? (
             <span className="muted small">Here for everyone</span>
           ) : i.free && (r.manager || (i.just_for_me && !r.kid)) ? (
             <button className="btn" title="Everyone on this Llamble can play it. Only the game's description is kept here; players download it from the Llamble Store." onClick={() => installFromStore(i.slug).then(load)}>
@@ -3940,16 +3972,21 @@ export function GetGames() {
             </button>
           ) : i.owned_here && r.manager ? (
             <button className="btn" title={addTitle} onClick={() => installFromStore(i.slug).then(load)}>
-              Add to this Llamble
+              Add to this instance
             </button>
           ) : (
             <>
               <a className="btn secondary" href={i.url} target="_blank" rel="noopener">
                 Store page
               </a>
+              {!r.manager && i.mine && !r.kid && i.kind === "game" && (
+                <button className="btn" title="Friends who own it can play while you host, on the Llamble Windows app. Nothing of it runs on this instance." onClick={() => hostOnMyPc(i.slug).then(load)}>
+                  Host on my PC
+                </button>
+              )}
               {!r.manager && (
-                <button className="btn" onClick={() => api("/api/games/suggest", { body: { slug: i.slug, title: i.title } }).then(() => toast(i.mine ? "Asked. You'll be told when it's added." : "Suggested to the admins"))}>
-                  {i.mine ? "Ask an admin to add it" : "Suggest"}
+                <button className="btn secondary" onClick={() => askForGame(i)}>
+                  {i.mine ? "Ask an admin to add the server" : "Suggest"}
                 </button>
               )}
             </>
@@ -3960,7 +3997,7 @@ export function GetGames() {
   );
 }
 
-const addTitle = "Puts the game's server on this Llamble so people here can host it. Each plays their own copy, or a seat someone lends.";
+const addTitle = "Puts the game's server on this instance so people here can host it. Each plays their own copy, or a seat someone lends.";
 
 /** "Just for me": the game goes into your own Llamble account (free ones; a paid one opens its
  *  store page), then its page opens here. Nothing is added to this Llamble. */
