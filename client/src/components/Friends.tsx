@@ -15,7 +15,7 @@ import {
   currentChannelId,
   homeOf,
   isUnread,
-  openFriend,
+  openFriend, openPage,
   openGuildView,
   selectChannel,
   useStore,
@@ -176,7 +176,7 @@ function FriendsParties() {
       {parties.map((c) => {
         const on = !dial?.[c.id]?.off;
         return (
-          <div key={c.id} className="dm-row qd-row party-row" data-cid={c.id} onClick={() => openModal({ kind: "partyPage", partyId: c.id })} onContextMenu={(e) => openMenu(e, partyMenuItems(c))}>
+          <div key={c.id} className="dm-row qd-row party-row" data-cid={c.id} onClick={() => openPage("party", c.id)} onContextMenu={(e) => openMenu(e, partyMenuItems(c))}>
             <PartyAvatar iconId={c.icon_file_id} />
             <div className="grow qd-name">
               <div className="ellipsis">{c.name}</div>
@@ -489,13 +489,16 @@ async function call(userId: string) {
 }
 
 /** A friend's page in the main window (or a hello when nobody's picked). */
-export function FriendProfile() {
-  const id = useStore((s) => s.selectedFriend);
+export function FriendProfile({ userId }: { userId?: string } = {}) {
+  const picked = useStore((s) => s.selectedFriend);
+  const id = userId ?? picked;
   const mayMessage = useCanMessage(id || "");
   const mayCall = useCanCall();
   const partiesOn = useFeature("parties");
-  const f = useStore((s) => (id ? s.friends[id] : undefined));
+  const friend = useStore((s) => (id ? s.friends[id] : undefined));
   const live = useStore((s) => (id ? s.users[id] : undefined));
+  // (someone on your quick dial or in your Inbox needn't be a friend)
+  const f = friend ?? (userId && live ? ({ user: live, state: "none" } as any) : undefined);
   const status = useStore((s) =>
     id ? s.presences[id] || "offline" : "offline",
   );
@@ -710,6 +713,19 @@ export function FriendProfile() {
           >
             Decline
           </button>
+        </div>
+      ) : f.state === "none" ? (
+        <div className="friend-actions">
+          {mayMessage && (
+            <button className="btn primary" onClick={() => message(user.id)}>
+              <Icon name="chat" size={16} /> Message
+            </button>
+          )}
+          {mayCall && (
+            <button className="btn green" onClick={() => call(user.id)}>
+              <Icon name="phone" size={16} /> Call
+            </button>
+          )}
         </div>
       ) : (
         <div className="friend-actions">

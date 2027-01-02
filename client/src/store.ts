@@ -82,6 +82,8 @@ export interface State {
   mobileMain: boolean;
   /** the friend whose page is open under Friends */
   selectedFriend: string | null;
+  /** a person's or party's page opened from Talk or Friends (shown while `at` is still where you are) */
+  page: { kind: "person" | "party"; id: string; at: string } | null;
   /** notes I can see (Home's "For you" and boards I've opened) */
   notes: Record<string, Note>;
   highlights: Record<string, Highlight>;
@@ -130,6 +132,7 @@ export const useStore = create<State>(() => ({
   homePage: "board",
   mobileMain: true,
   selectedFriend: null,
+  page: null,
   notes: {},
   highlights: {},
   news: {},
@@ -155,7 +158,7 @@ export function selectChannel(guildId: string, channelId: string | null) {
   // picking a channel leaves that server's Notes/Highlights view
   const guildView = channelId ? { ...get().guildView, [guildId]: undefined } : get().guildView;
   // opening a chat shows it (on a phone: the chat itself, not the list it's in)
-  set({ selectedGuild: guildId, lastChannel, guildView, ...(channelId ? { mobileMain: true } : {}) });
+  set({ page: null, selectedGuild: guildId, lastChannel, guildView, ...(channelId ? { mobileMain: true } : {}) });
 }
 
 export type BoardFilter = "all" | "notes" | "highlights" | "news" | "notifications";
@@ -176,7 +179,7 @@ export function openVoicemail() {
   localStorage.setItem("llamble.lastGuild", "@voicemail");
   localStorage.setItem("llamble.msgTab", "@voicemail");
   // phones stay on the list (the voicemails play right in it)
-  set({ selectedGuild: "@voicemail", talkList: "inbox", mobileMain: false });
+  set({ page: null, selectedGuild: "@voicemail", talkList: "inbox", mobileMain: false });
 }
 
 /** The Messages button: back to the tab you were last on (Direct, Parties or Voicemail). */
@@ -248,11 +251,17 @@ export function homeOf(ch: { guild_id?: string | null; kind?: string } | undefin
 /** Open a friend's page under Friends. */
 export function openFriend(userId: string | null) {
   localStorage.setItem("llamble.lastGuild", "@friends");
-  set({ selectedGuild: "@friends", selectedFriend: userId });
+  set({ page: null, selectedGuild: "@friends", selectedFriend: userId });
+}
+
+/** A person's or party's page, full size, without leaving the list it was opened from. */
+export function openPage(kind: "person" | "party", id: string) {
+  set({ page: { kind, id, at: get().selectedGuild }, mobileMain: true });
 }
 
 export function currentChannelId(s: State = get()): string | null {
   const g = s.selectedGuild;
+  if (s.page?.at === g) return null;
   if (g === "@home" || g === "@friends" || g === "@voicemail" || s.guildView[g]) return null;
   const c = s.lastChannel[g];
   // (an app lobby is the same lobby wherever it's opened from: its own page, or a server it was added to)

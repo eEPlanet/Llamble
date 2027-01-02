@@ -23,6 +23,7 @@ join = lambda u, n: ok(requests.post(B + "/api/auth/register", json={"invite": i
 SAM, JO = join("sam", "Sam"), join("jo", "Jo")
 uid = lambda t: ok(requests.get(B + "/api/users/@me", headers=H(t)))["id"]
 sam = uid(SAM)
+ok(requests.put(f"{B}/api/talk/dial/{sam}", headers=H(T), json={"on": True}))
 ok(requests.post(B + "/api/parties", headers=H(T), json={"name": "Weekend Crew", "user_ids": [sam, uid(JO)]}))
 cousins = ok(requests.post(B + "/api/parties", headers=H(T), json={"name": "Cousins", "user_ids": [sam]}))["id"]
 img = Image.new("RGB", (300, 300), (217, 138, 78)); d = ImageDraw.Draw(img)
@@ -56,6 +57,10 @@ def talk(pg):
     pg.wait_for_selector(".qd-row")
 
 
+def back(pg, size):
+    if size == "phone": pg.click(".m-menu")
+
+
 fits = lambda pg: pg.evaluate("(() => { const m = document.querySelector('.modal'); return m.scrollWidth <= m.clientWidth && m.getBoundingClientRect().right <= innerWidth })()")
 
 ok(requests.post(B + "/api/friends", headers=H(T), json={"username": "sam"})); ok(requests.put(f"{B}/api/friends/{uid(T)}", headers=H(SAM)))
@@ -65,14 +70,14 @@ with sync_playwright() as p:
         pg = page(b, T, **kw)
         # the name opens the party's page (it used to open "New party with more people")
         talk(pg); pg.locator(".qd-row", has_text="Cousins").first.locator(".qd-name").click()
-        expect(pg.locator(".party-page h2")).to_contain_text("Cousins"); assert fits(pg)
+        expect(pg.locator(".party-page h2")).to_contain_text("Cousins")
         if size == "phone":
             pg.locator(".party-page input[type=file]").set_input_files(PIC)
             expect(pg.locator(".party-page .party-hero .party-av img")).to_be_visible()
         expect(pg.locator(".party-member")).to_have_count(2)
         shot(pg, f"{size}-1-party-page")
         # take it off quick dial, and pick it again from Add
-        pg.locator(".party-dial .toggle").click(); pg.click(".party-close")
+        pg.locator(".party-dial .toggle").click(); back(pg, size)
         expect(pg.locator(".qd-row", has_text="Cousins")).to_have_count(0)
         pg.get_by_role("button", name="+ Add person or party").click()
         add = pg.locator(".dial-add"); expect(add.locator(".party-person", has_text="Weekend Crew")).to_contain_text("On it")
@@ -83,7 +88,12 @@ with sync_playwright() as p:
         pg.goto(B + "/"); pg.wait_for_selector(".guild-logo", state="attached"); pg.wait_for_timeout(800)
         rail(pg, "friends"); pg.get_by_role("tab", name="Parties").click()
         expect(pg.locator(".party-row")).to_have_count(2 if size == "phone" else 3); shot(pg, f"{size}-3-friends-parties")
-        pg.locator(".party-row", has_text="Cousins").locator(".qd-name").click(); expect(pg.locator(".party-page")).to_be_visible(); pg.click(".party-close")
+        pg.locator(".party-row", has_text="Cousins").locator(".qd-name").click(); expect(pg.locator(".party-page.full")).to_be_visible(); shot(pg, f"{size}-party-full"); back(pg, size)
+        # quick dial: the same full pages, not a little card
+        talk(pg); pg.locator(".qd-row", has_text="Sam").first.locator(".qd-name").click()
+        expect(pg.locator(".friend-card h2")).to_have_text("Sam"); expect(pg.locator(".modal")).to_have_count(0); shot(pg, f"{size}-talk-profile"); back(pg, size)
+        pg.locator(".qd-row", has_text="Cousins").first.locator(".qd-name").click(); expect(pg.locator(".party-page.full")).to_be_visible(); back(pg, size)
+        rail(pg, "friends"); pg.get_by_role("tab", name="Parties").click()
         # a friend's name opens their profile, on a phone too (the list gets out of the way), and fits
         pg.get_by_role("tab", name="People").click(); pg.locator(".qd-row[data-uid]", has_text="Sam").locator(".qd-name, .grow").first.click()
         expect(pg.locator(".friend-card h2")).to_be_visible()
@@ -104,7 +114,6 @@ with sync_playwright() as p:
         pg.locator(".party-row", has_text=f"Neighbors {size}").locator(".qd-name").click()
         expect(pg.locator(".link-card")).to_contain_text("Works for 3 more people"); shot(pg, f"{size}-6-party-link")
         pg.click(".link-card button:has-text('Cancel link')"); expect(pg.locator(".link-card")).to_have_count(0)
-        pg.click(".party-close")
         assert not pg.errors, pg.errors
     # everyone else: the same page, nothing to edit
     sp = page(b, SAM, viewport={"width": 390, "height": 844}, device_scale_factor=2, has_touch=True, is_mobile=True)

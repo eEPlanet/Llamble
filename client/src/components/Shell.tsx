@@ -1,3 +1,4 @@
+import { PartyPage } from "./PartyPage";
 import { canOpenServerSettings } from "../duties";
 import { useAllowed } from "../limits";
 import { talkTabs, useFeature } from "../features";
@@ -64,6 +65,7 @@ export function Shell() {
   const peopleNameForBack = usePeopleName();
   const homePage = useStore((s) => s.homePage);
   const mobileMain = useStore((s) => s.mobileMain);
+  const page = useStore((s) => s.page);
   const mobile = useIsPhone();
   // phones: the member list slides over the chat when asked for, so it starts closed
   useEffect(() => {
@@ -216,6 +218,8 @@ export function Shell() {
             ) : (
               <ChatView key={channel.id} channel={channel} />
             )
+          ) : page?.at === selectedGuild ? (
+            page.kind === "party" ? <PartyPage partyId={page.id} full /> : <FriendProfile userId={page.id} />
           ) : selectedGuild === "@friends" ? (
             <FriendProfile />
           ) : selectedGuild === "@voicemail" ? (

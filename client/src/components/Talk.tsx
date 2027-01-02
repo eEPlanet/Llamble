@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { familyOnly, useFeature } from "../features";
 import { useAllowed } from "../limits";
-import { isUnread, selectChannel, useStore } from "../store";
+import { isUnread, openPage, selectChannel, useStore } from "../store";
 import { addPerson, loadDial, loadInbox, openChat, openDm, orderPins, setDial, used, useTalkLists, dmWith, type InboxRow } from "../talk";
 import type { Channel, User } from "../types";
 import { closeModal, openMenu, openModal, toast } from "../ui";
@@ -129,7 +129,7 @@ export function RowActions({ userId, channel, name, dialId }: { userId?: string;
   );
 }
 
-const showProfile = (e: { kind: Kind; id: string }) => openModal(e.kind === "party" ? { kind: "partyPage", partyId: e.id } : { kind: "profile", userId: e.id, guildId: null });
+const showProfile = (e: { kind: Kind; id: string }) => openPage(e.kind, e.id);
 
 function menuFor(e: Entry, pins: string[]) {
   const at = pins.indexOf(e.id);

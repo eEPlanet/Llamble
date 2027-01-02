@@ -14,7 +14,7 @@ import { useCallsIn } from "./Sidebar";
 import { peopleCount } from "./Talk";
 import { WalkieButton } from "./Walkie";
 
-export function PartyPage({ partyId }: { partyId: string }) {
+export function PartyPage({ partyId, full }: { partyId: string; full?: boolean }) {
   const ch = useStore((s) => s.channels[partyId]);
   const me = useStore((s) => s.me)!;
   const users = useStore((s) => s.users);
@@ -32,7 +32,7 @@ export function PartyPage({ partyId }: { partyId: string }) {
   }, [partyId, ch?.recipients?.length]);
   // (deleted, or you're no longer in it)
   useEffect(() => {
-    if (!ch) closeModal();
+    if (!ch) full ? useStore.setState({ page: null, mobileMain: false }) : closeModal();
   }, [!ch]);
   if (!ch || !partiesOn) return null;
   const lead = ch.owner_id === me.id;
@@ -55,11 +55,13 @@ export function PartyPage({ partyId }: { partyId: string }) {
       .then(() => setName(null))
       .catch((e) => toast(e.message, "error"));
   const onDial = !dial?.[partyId]?.off;
-  return (
-    <div className="modal party-page">
-      <button className="icon-btn party-close" title="Close" onClick={closeModal}>
-        <Icon name="x" size={18} />
-      </button>
+  const body = (
+    <div className={full ? "friend-card party-page full" : "modal party-page"}>
+      {!full && (
+        <button className="icon-btn party-close" title="Close" onClick={closeModal}>
+          <Icon name="x" size={18} />
+        </button>
+      )}
       <div className="party-hero">
         <PartyAvatar iconId={ch.icon_file_id} size={112} />
         {lead && (
@@ -151,4 +153,5 @@ export function PartyPage({ partyId }: { partyId: string }) {
       </div>
     </div>
   );
+  return full ? <div className="friend-page">{body}</div> : body;
 }

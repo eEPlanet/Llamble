@@ -2961,3 +2961,4 @@ button.first-opt, .first-opt-head { cursor: pointer; }
 label.party-person { text-transform: none; font-size: 15px; font-weight: 400; letter-spacing: 0; color: var(--text); margin: 0; }
 label.party-dial { text-transform: none; font-size: 15px; font-weight: 400; letter-spacing: 0; color: var(--text); }
 .link-card .row { gap: 8px; }
+.friend-card.party-page.full { padding: 24px 20px; height: max-content; }
